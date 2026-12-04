@@ -20,21 +20,30 @@ swift test
 
 `./scripts/bundle.sh` builds a release binary and packages `build/Axiom.app` along with the `./build/axiom` CLI launcher.
 
-## v0.1.0 Capabilities
+## v0.2.0 Capabilities
 
 - UTF-8 rope text buffer with line and UTF-16 indexing, undo/redo coalescing, and dirty state tracking.
 - Multi-cursor editing, word/line selection, clipboard copy/cut/paste, and IME composition via `NSTextInputClient`.
 - GPU-accelerated Metal text renderer with a CoreText glyph atlas, pixel-snapped font metrics, tab stop expansion, and 2-cell wide glyph support (CJK and emoji).
 - Smooth trackpad and mouse-wheel scrolling with finite horizontal and vertical clamping.
-- Native AppKit multi-window shell with transparent titlebar, status bar, file open/save/save-as, font zoom, and `Axiom Dark` / `Axiom Light` themes.
-- TOML configuration loader reading `~/.config/axiom/config.toml` with safe defaults.
+- Workspace file tree sidebar powered by `AxiomFS` with FSEvents directory watching (`Cmd+B` / `Cmd+1`).
+- Fuzzy Quick Open (`Cmd+P`) across indexed workspace files.
+- Multi-tab editing (`Cmd+T`, `Cmd+W`, `Cmd+Shift+[`, `Cmd+Shift+]`).
+- Syntax highlighting via `AxiomSyntax` for Swift, Rust, C, C++, ARM64 Assembly, TOML, JSON, and Markdown.
+- Built-in `axiom-dark` and `axiom-light` themes, plus custom TOML themes loaded from `~/.config/axiom/themes/`.
+- Live configuration and theme reload when `~/.config/axiom/config.toml` or theme files change on disk.
 
 ## Keyboard Shortcuts
 
 | Action | Shortcut |
 | :--- | :--- |
 | New Window | `Cmd+N` |
+| New Tab | `Cmd+T` |
+| Close Tab | `Cmd+W` |
+| Previous / Next Tab | `Cmd+Shift+[` / `Cmd+Shift+]` |
 | Open File | `Cmd+O` |
+| Quick Open | `Cmd+P` |
+| Toggle / Focus Sidebar | `Cmd+B` / `Cmd+1` |
 | Save | `Cmd+S` |
 | Save As | `Cmd+Shift+S` |
 | Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` |
@@ -47,17 +56,24 @@ swift test
 
 ## Configuration
 
-Axiom reads user settings from `~/.config/axiom/config.toml` on launch. Missing or invalid keys fall back to defaults.
+Axiom reads user settings from `~/.config/axiom/config.toml` on launch and reloads them automatically when the file changes. Missing or invalid keys fall back to defaults.
 
 ```toml
+[appearance]
 font_family = "SF Mono"
 font_size = 13.0
 line_height_multiplier = 1.35
+theme = "axiom-dark" # "axiom-dark", "axiom-light", or a custom theme name
+
+[editor]
 tab_width = 4
 insert_spaces = true
+auto_indent = true
 show_line_numbers = true
-theme = "axiom-dark" # or "axiom-light"
+highlight_current_line = true
 ```
+
+Custom themes can be placed in `~/.config/axiom/themes/<name>.toml` with `[theme]`, `[colors]`, and `[syntax]` tables. Omitted colors inherit from `axiom-dark` or `axiom-light` based on `is_dark`.
 
 ## License
 
