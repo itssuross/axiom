@@ -16,6 +16,7 @@ public final class WorkspaceController {
     public var onActiveTabChanged: (() -> Void)?
 
     private var watcher: FileSystemWatcher?
+    private var configWatcher: FileSystemWatcher?
     private var watchGeneration: UInt64 = 0
 
     public var activeEditor: EditorController {
@@ -24,11 +25,12 @@ public final class WorkspaceController {
 
     public init(config: AxiomConfig = EditorController.loadDefaultConfig()) {
         self.config = config
-        self.theme = EditorTheme.named(config.theme)
+        self.theme = EditorTheme.resolve(named: config.theme)
         let initialTab = EditorController(config: config)
         initialTab.theme = self.theme
         self.tabs = [initialTab]
         self.activeTabIndex = 0
+        startConfigWatcher()
     }
 
     public func openDirectory(url: URL) throws {
@@ -148,6 +150,25 @@ public final class WorkspaceController {
         onActiveTabChanged?()
     }
 
+    public func reloadConfiguration(
+        configURL: URL = AxiomConfig.defaultConfigURL,
+        themesDirectory: URL = EditorTheme.defaultThemesDirectory
+    ) {
+        let updatedConfig = EditorController.loadDefaultConfig(from: configURL)
+        let updatedTheme = EditorTheme.resolve(named: updatedConfig.theme, themesDirectory: themesDirectory)
+        config = updatedConfig
+        theme = updatedTheme
+        for tab in tabs {
+            tab.config = updatedConfig
+            tab.document.tabWidth = updatedConfig.tabWidth
+            tab.document.insertSpaces = updatedConfig.insertSpaces
+            tab.document.autoIndent = updatedConfig.autoIndent
+            tab.theme = updatedTheme
+            tab.notifyStateChanged()
+        }
+        onWorkspaceChanged?()
+    }
+
     public func toggleTheme() {
         theme = theme.isDark ? .axiomLight : .axiomDark
         config.theme = theme.name
@@ -157,6 +178,28 @@ public final class WorkspaceController {
             tab.notifyStateChanged()
         }
         onWorkspaceChanged?()
+    }
+
+    private func startConfigWatcher() {
+        let configDirectory = AxiomConfig.defaultConfigURL.deletingLastPathComponent()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: configDirectory.path, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        else {
+            return
+        }
+
+        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] paths in
+            let relevant = paths.contains { path in
+                path.hasSuffix("/config.toml") || path.hasSuffix(".toml")
+            }
+            guard relevant, let controller = self else { return }
+            Task { @MainActor in
+                controller.reloadConfiguration()
+            }
+        }
+        watcher.start()
+        configWatcher = watcher
     }
 
     private func makeEditorController() -> EditorController {
