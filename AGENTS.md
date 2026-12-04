@@ -8,6 +8,7 @@
 ## Code Style
 - Write clean, self-documenting Swift.
 - **No unnecessary comments.** Add comments only for genuinely non-obvious invariants, `unsafe`/Darwin FFI contracts, or subtle algorithmic constraints.
+- Use plain, human-written prose with zero em dashes in `README.md` and all `docs/` files.
 
 ## Build & Concurrency Rules
 - Every SwiftPM target must enforce `swiftSettings: [.treatAllWarnings(as: .error)]`.
