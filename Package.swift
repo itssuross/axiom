@@ -14,6 +14,7 @@ let package = Package(
     products: [
         .library(name: "AxiomCore", targets: ["AxiomCore"]),
         .library(name: "AxiomRender", targets: ["AxiomRender"]),
+        .library(name: "AxiomFS", targets: ["AxiomFS"]),
         .executable(name: "AxiomApp", targets: ["AxiomApp"]),
     ],
     targets: [
@@ -27,6 +28,11 @@ let package = Package(
             resources: [
                 .copy("Metal/EditorShaders.metal"),
             ],
+            swiftSettings: strictSwiftSettings
+        ),
+        .target(
+            name: "AxiomFS",
+            dependencies: ["AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
         .executableTarget(
@@ -47,6 +53,11 @@ let package = Package(
         .testTarget(
             name: "AxiomAppTests",
             dependencies: ["AxiomApp", "AxiomCore", "AxiomRender"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "AxiomFSTests",
+            dependencies: ["AxiomFS", "AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
     ]
