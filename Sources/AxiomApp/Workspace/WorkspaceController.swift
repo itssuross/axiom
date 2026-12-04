@@ -189,8 +189,8 @@ public final class WorkspaceController {
             return
         }
 
-        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] paths in
-            let relevant = paths.contains { path in
+        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] batch in
+            let relevant = batch.requiresFullRescan || batch.changedPaths.contains { path in
                 path.hasSuffix("/config.toml") || path.hasSuffix(".toml")
             }
             guard relevant, let controller = self else { return }
