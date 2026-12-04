@@ -13,6 +13,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public let controller: EditorController
     public private(set) var viewport: EditorViewport
+    public var onSelectionChanged: (() -> Void)?
 
     private var renderer: MetalEditorRenderer?
     private var defaultFontSize: Double
@@ -291,6 +292,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
 
         resetCursorBlink()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -313,6 +315,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         ensurePrimaryCaretVisible()
         resetCursorBlink()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -368,6 +371,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -403,6 +407,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -410,6 +415,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         unmarkText()
         controller.document.selectAll()
         resetCursorBlink()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -498,6 +504,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             if didMutateDocument {
                 controller.notifyStateChanged()
             }
+            onSelectionChanged?()
             requestRender()
         } else {
             super.doCommand(by: selector)
@@ -521,6 +528,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onSelectionChanged?()
         requestRender()
     }
 
@@ -560,6 +568,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onSelectionChanged?()
         requestRender()
     }
 
