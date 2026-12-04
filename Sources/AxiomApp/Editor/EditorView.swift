@@ -6,7 +6,7 @@ import Metal
 import QuartzCore
 
 @MainActor
-public final class EditorView: NSView, NSTextInputClient {
+public final class EditorView: NSView, @MainActor NSTextInputClient {
     private static let cursorBlinkInterval: TimeInterval = 0.53
     private static let minFontSize: Double = 8.0
     private static let maxFontSize: Double = 72.0
