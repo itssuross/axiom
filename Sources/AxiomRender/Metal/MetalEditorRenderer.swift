@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomLSP
 import AxiomSyntax
 import CoreGraphics
 import Foundation
@@ -70,6 +71,7 @@ public final class MetalEditorRenderer {
         theme: EditorTheme,
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
+        diagnostics: [LSPDiagnostic] = [],
         to drawable: CAMetalDrawable
     ) {
         let frames = FrameInstanceBuilder.build(
@@ -78,7 +80,8 @@ public final class MetalEditorRenderer {
             theme: theme,
             atlas: atlas,
             cursorVisible: cursorVisible,
-            syntaxTokens: syntaxTokens
+            syntaxTokens: syntaxTokens,
+            diagnostics: diagnostics
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -102,7 +105,8 @@ public final class MetalEditorRenderer {
         viewport: EditorViewport,
         theme: EditorTheme,
         cursorVisible: Bool = true,
-        syntaxTokens: [Int: [SyntaxToken]] = [:]
+        syntaxTokens: [Int: [SyntaxToken]] = [:],
+        diagnostics: [LSPDiagnostic] = []
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
@@ -129,7 +133,8 @@ public final class MetalEditorRenderer {
             theme: theme,
             atlas: atlas,
             cursorVisible: cursorVisible,
-            syntaxTokens: syntaxTokens
+            syntaxTokens: syntaxTokens,
+            diagnostics: diagnostics
         )
 
         encodeFrame(
@@ -346,6 +351,7 @@ public final class MetalEditorRenderer {
         float2 origin;
         float2 size;
         float4 color;
+        uint4 flags;
     };
 
     struct GlyphInstance {
@@ -362,7 +368,10 @@ public final class MetalEditorRenderer {
 
     struct RectVertexOut {
         float4 position [[position]];
+        float2 localPos;
+        float2 quadSize [[flat]];
         float4 color;
+        uint4 flags [[flat]];
     };
 
     struct GlyphVertexOut {
@@ -398,11 +407,24 @@ public final class MetalEditorRenderer {
 
         RectVertexOut out;
         out.position = pointToNDC(point, uniforms.viewportSize);
+        out.localPos = corner * instance.size;
+        out.quadSize = instance.size;
         out.color = instance.color;
+        out.flags = instance.flags;
         return out;
     }
 
     fragment float4 rect_fragment(RectVertexOut in [[stage_in]]) {
+        if (in.flags.x == 1) {
+            float midY = in.quadSize.y * 0.5;
+            float amplitude = max(0.5, in.quadSize.y * 0.3);
+            float waveY = midY + sin(in.localPos.x * 1.5707963) * amplitude;
+            float dist = abs(in.localPos.y - waveY);
+            float halfThickness = 0.55;
+            float aa = max(0.35, fwidth(in.localPos.y));
+            float alpha = 1.0 - smoothstep(halfThickness - aa * 0.5, halfThickness + aa * 0.5, dist);
+            return float4(in.color.rgb, in.color.a * alpha);
+        }
         return in.color;
     }
 
