@@ -26,6 +26,7 @@ public struct EditorViewport: Sendable, Equatable {
     public var scrollOffset: CGPoint
     public let metrics: FontMetrics
     public let showLineNumbers: Bool
+    public let topPadding: CGFloat
 
     private static let gutterHorizontalPaddingCells = 2
 
@@ -33,12 +34,15 @@ public struct EditorViewport: Sendable, Equatable {
         viewportSize: CGSize,
         scrollOffset: CGPoint = .zero,
         metrics: FontMetrics,
-        showLineNumbers: Bool = true
+        showLineNumbers: Bool = true,
+        topPadding: CGFloat = 6.0
     ) {
         self.viewportSize = viewportSize
         self.scrollOffset = CGPoint(x: max(0, scrollOffset.x), y: max(0, scrollOffset.y))
         self.metrics = metrics
         self.showLineNumbers = showLineNumbers
+        let scale = metrics.backingScaleFactor
+        self.topPadding = round(max(0, topPadding) * scale) / scale
     }
 
     public func gutterWidth(lineCount: Int) -> CGFloat {
@@ -64,8 +68,8 @@ public struct EditorViewport: Sendable, Equatable {
             return 0..<0
         }
         let lineHeight = metrics.lineHeightPoints
-        let topY = max(0, scrollOffset.y)
-        let bottomY = max(topY, scrollOffset.y + viewportSize.height)
+        let topY = max(0, scrollOffset.y - topPadding)
+        let bottomY = max(topY, scrollOffset.y + viewportSize.height - topPadding)
         let firstVisible = Int(floor(topY / lineHeight))
         let lastVisibleExclusive = Int(ceil(bottomY / lineHeight))
         let start = max(0, min(lineCount, firstVisible - 1))
@@ -74,29 +78,44 @@ public struct EditorViewport: Sendable, Equatable {
     }
 
     public func maxScrollY(lineCount: Int) -> CGFloat {
-        let contentHeight = CGFloat(max(0, lineCount)) * metrics.lineHeightPoints
+        let contentHeight = topPadding + CGFloat(max(0, lineCount)) * metrics.lineHeightPoints
         return max(0, contentHeight - viewportSize.height)
     }
 
-    public func clampedScrollOffset(_ offset: CGPoint, lineCount: Int) -> CGPoint {
+    public func maxScrollX(maxLineColumns: Int) -> CGFloat {
+        let contentWidth = textAreaOriginX + CGFloat(max(0, maxLineColumns) + 4) * metrics.cellWidthPoints
+        return max(0, contentWidth - viewportSize.width)
+    }
+
+    public func clampedScrollOffset(
+        _ offset: CGPoint,
+        lineCount: Int,
+        maxLineColumns: Int = 0
+    ) -> CGPoint {
         CGPoint(
-            x: max(0, offset.x),
+            x: min(max(0, offset.x), maxScrollX(maxLineColumns: maxLineColumns)),
             y: min(max(0, offset.y), maxScrollY(lineCount: lineCount))
         )
     }
 
-    public mutating func ensureVisible(point: TextPoint, lineCount: Int) {
+    public mutating func ensureVisible(
+        point: TextPoint,
+        lineCount: Int,
+        maxLineColumns: Int = 0
+    ) {
         guard lineCount > 0 else {
             scrollOffset = .zero
             return
         }
 
         let clampedLine = max(0, min(lineCount - 1, point.line))
-        let lineTop = CGFloat(clampedLine) * metrics.lineHeightPoints
+        let lineTop = topPadding + CGFloat(clampedLine) * metrics.lineHeightPoints
         let lineBottom = lineTop + metrics.lineHeightPoints
 
         var nextOffset = scrollOffset
-        if lineTop < nextOffset.y {
+        if clampedLine == 0 && nextOffset.y > 0 && lineTop - topPadding < nextOffset.y {
+            nextOffset.y = 0
+        } else if lineTop < nextOffset.y {
             nextOffset.y = lineTop
         } else if lineBottom > nextOffset.y + viewportSize.height {
             nextOffset.y = lineBottom - viewportSize.height
@@ -114,7 +133,12 @@ public struct EditorViewport: Sendable, Equatable {
             }
         }
 
-        scrollOffset = clampedScrollOffset(nextOffset, lineCount: lineCount)
+        let effectiveMaxColumns = max(maxLineColumns, point.utf8Column)
+        scrollOffset = clampedScrollOffset(
+            nextOffset,
+            lineCount: lineCount,
+            maxLineColumns: effectiveMaxColumns
+        )
     }
 
     public func screenRect(
@@ -124,7 +148,7 @@ public struct EditorViewport: Sendable, Equatable {
     ) -> ViewportRect {
         let originX = textAreaOriginX(lineCount: lineCount)
         let x = originX + CGFloat(columnRange.lowerBound) * metrics.cellWidthPoints - scrollOffset.x
-        let y = CGFloat(line) * metrics.lineHeightPoints - scrollOffset.y
+        let y = topPadding + CGFloat(line) * metrics.lineHeightPoints - scrollOffset.y
         let width = CGFloat(columnRange.count) * metrics.cellWidthPoints
         let height = metrics.lineHeightPoints
         return ViewportRect(x: x, y: y, width: width, height: height)
@@ -132,7 +156,7 @@ public struct EditorViewport: Sendable, Equatable {
 
     public func textPoint(at viewPoint: CGPoint, in rope: Rope) -> TextPoint {
         let lineCount = rope.lineCount
-        let rawLine = Int(floor((viewPoint.y + scrollOffset.y) / metrics.lineHeightPoints))
+        let rawLine = Int(floor((viewPoint.y + scrollOffset.y - topPadding) / metrics.lineHeightPoints))
         let line = max(0, min(lineCount - 1, rawLine))
 
         let originX = textAreaOriginX(lineCount: lineCount)
