@@ -6,22 +6,11 @@ import XCTest
 
 @MainActor
 final class EditorControllerTests: XCTestCase {
-    private var tempDirectory: URL!
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
             .appending(path: "axiom-app-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        tempDirectory = base
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDirectory, FileManager.default.fileExists(atPath: tempDirectory.path) {
-            try FileManager.default.removeItem(at: tempDirectory)
-        }
-        tempDirectory = nil
-        try super.tearDownWithError()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
 
     func testInitialUntitledState() {
@@ -34,6 +23,9 @@ final class EditorControllerTests: XCTestCase {
     }
 
     func testOpenFileLoadsContentAndClearsDirty() throws {
+        let tempDirectory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
         let fileURL = tempDirectory.appending(path: "hello.swift")
         let expected = "let greeting = \"Hello, Axiom!\"\nprint(greeting)\n"
         try Data(expected.utf8).write(to: fileURL, options: .atomic)
@@ -62,6 +54,9 @@ final class EditorControllerTests: XCTestCase {
     }
 
     func testSaveAsAndAtomicSaveTransitionsDirtyStateAcrossEditSaveUndo() throws {
+        let tempDirectory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
         let fileURL = tempDirectory.appending(path: "notes.txt")
         let controller = EditorController(config: .default)
 
@@ -92,6 +87,9 @@ final class EditorControllerTests: XCTestCase {
     }
 
     func testNewUntitledResetsDocumentAndClearsFileURL() throws {
+        let tempDirectory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
         let fileURL = tempDirectory.appending(path: "sample.md")
         try Data("# Heading\n".utf8).write(to: fileURL, options: .atomic)
 
@@ -109,6 +107,9 @@ final class EditorControllerTests: XCTestCase {
     }
 
     func testLoadDefaultConfigReadsValidTOMLAndFallsBackOnMissingOrInvalid() throws {
+        let tempDirectory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
         let missingURL = tempDirectory.appending(path: "does-not-exist.toml")
         XCTAssertEqual(EditorController.loadDefaultConfig(from: missingURL), .default)
 
