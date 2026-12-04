@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+swift build -c release
+
+APP_DIR="$ROOT_DIR/build/Axiom.app"
+MACOS_DIR="$APP_DIR/Contents/MacOS"
+RESOURCES_DIR="$APP_DIR/Contents/Resources"
+
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+
+cp -f "$ROOT_DIR/.build/release/AxiomApp" "$MACOS_DIR/Axiom"
+chmod +x "$MACOS_DIR/Axiom"
+
+shopt -s nullglob
+for bundle in "$ROOT_DIR/.build/release"/*.bundle; do
+    bundle_name="$(basename "$bundle")"
+    ditto "$bundle" "$RESOURCES_DIR/$bundle_name"
+    ditto "$bundle" "$MACOS_DIR/$bundle_name"
+done
+shopt -u nullglob
+
+cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>Axiom</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.itssuross.axiom</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Axiom</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
+codesign --force --deep --sign - "$APP_DIR"
+
+ln -sf "Axiom.app/Contents/MacOS/Axiom" "$ROOT_DIR/build/axiom"
