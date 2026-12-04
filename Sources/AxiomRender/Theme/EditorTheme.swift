@@ -1,3 +1,4 @@
+import AxiomSyntax
 import Foundation
 import Metal
 import simd
@@ -136,6 +137,68 @@ public struct EditorTheme: Sendable, Equatable {
         selection: RGBAColor(hex: "#3B82F647")!,
         cursor: RGBAColor(hex: "#0969DA")!
     )
+
+    public func color(for kind: SyntaxTokenKind) -> RGBAColor {
+        if isDark {
+            switch kind {
+            case .plain:
+                return foreground
+            case .keyword:
+                return RGBAColor(hex: "#FF7B72")!
+            case .type:
+                return RGBAColor(hex: "#79C0FF")!
+            case .function:
+                return RGBAColor(hex: "#D2A8FF")!
+            case .string:
+                return RGBAColor(hex: "#A5D6FF")!
+            case .number:
+                return RGBAColor(hex: "#FFA657")!
+            case .comment:
+                return RGBAColor(hex: "#7D8590")!
+            case .preprocessor:
+                return RGBAColor(hex: "#F778BA")!
+            case .operator:
+                return RGBAColor(hex: "#C9D1D9")!
+            case .attribute:
+                return RGBAColor(hex: "#E3B341")!
+            case .register:
+                return RGBAColor(hex: "#56D364")!
+            case .instruction:
+                return RGBAColor(hex: "#FF7B72")!
+            case .label:
+                return RGBAColor(hex: "#F0883E")!
+            }
+        } else {
+            switch kind {
+            case .plain:
+                return foreground
+            case .keyword:
+                return RGBAColor(hex: "#CF222E")!
+            case .type:
+                return RGBAColor(hex: "#0550AE")!
+            case .function:
+                return RGBAColor(hex: "#8250DF")!
+            case .string:
+                return RGBAColor(hex: "#0A3069")!
+            case .number:
+                return RGBAColor(hex: "#BC4C00")!
+            case .comment:
+                return RGBAColor(hex: "#6E7781")!
+            case .preprocessor:
+                return RGBAColor(hex: "#BF3989")!
+            case .operator:
+                return RGBAColor(hex: "#24292F")!
+            case .attribute:
+                return RGBAColor(hex: "#9A6700")!
+            case .register:
+                return RGBAColor(hex: "#116329")!
+            case .instruction:
+                return RGBAColor(hex: "#CF222E")!
+            case .label:
+                return RGBAColor(hex: "#953800")!
+            }
+        }
+    }
 
     public static func named(_ name: String) -> EditorTheme {
         switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
