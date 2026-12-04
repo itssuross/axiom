@@ -1,5 +1,6 @@
 import AxiomCore
 import AxiomRender
+import AxiomSyntax
 import Foundation
 
 public enum EditorControllerError: Error, Sendable, Equatable {
@@ -10,6 +11,7 @@ public enum EditorControllerError: Error, Sendable, Equatable {
 public final class EditorController {
     public var document: TextDocument
     public private(set) var fileURL: URL?
+    public private(set) var language: SyntaxLanguage
     public var config: AxiomConfig
     public var theme: EditorTheme
     public var onStateChanged: (() -> Void)?
@@ -23,6 +25,7 @@ public final class EditorController {
         )
         self.theme = EditorTheme.named(config.theme)
         self.fileURL = nil
+        self.language = .plainText
     }
 
     public static func loadDefaultConfig(from url: URL = AxiomConfig.defaultConfigURL) -> AxiomConfig {
@@ -48,6 +51,7 @@ public final class EditorController {
             autoIndent: config.autoIndent
         )
         fileURL = url
+        language = SyntaxLanguage.detect(fileName: url.lastPathComponent)
         notifyStateChanged()
     }
 
@@ -63,11 +67,14 @@ public final class EditorController {
 
     public func saveAs(url: URL) throws {
         let previousURL = fileURL
+        let previousLanguage = language
         fileURL = url
+        language = SyntaxLanguage.detect(fileName: url.lastPathComponent)
         do {
             try save()
         } catch {
             fileURL = previousURL
+            language = previousLanguage
             throw error
         }
     }
@@ -79,6 +86,7 @@ public final class EditorController {
             autoIndent: config.autoIndent
         )
         fileURL = nil
+        language = .plainText
         notifyStateChanged()
     }
 
