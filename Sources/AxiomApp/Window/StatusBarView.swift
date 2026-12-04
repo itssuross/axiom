@@ -96,7 +96,9 @@ public final class StatusBarView: NSView {
         separatorView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
 
         let primaryText = Self.nsColor(theme.activeLineNumber)
-        let secondaryText = Self.nsColor(theme.lineNumber)
+        let secondaryText: NSColor = theme.isDark
+            ? NSColor(srgbRed: 0.596, green: 0.635, blue: 0.722, alpha: 1.0)
+            : NSColor(srgbRed: 0.294, green: 0.333, blue: 0.408, alpha: 1.0)
         fileLabel.textColor = primaryText
         cursorLabel.textColor = primaryText
         indentationLabel.textColor = secondaryText
