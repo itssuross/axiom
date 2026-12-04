@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "AxiomCore", targets: ["AxiomCore"]),
         .library(name: "AxiomRender", targets: ["AxiomRender"]),
         .library(name: "AxiomFS", targets: ["AxiomFS"]),
+        .library(name: "AxiomSyntax", targets: ["AxiomSyntax"]),
         .executable(name: "AxiomApp", targets: ["AxiomApp"]),
     ],
     targets: [
@@ -24,7 +25,7 @@ let package = Package(
         ),
         .target(
             name: "AxiomRender",
-            dependencies: ["AxiomCore"],
+            dependencies: ["AxiomCore", "AxiomSyntax"],
             resources: [
                 .copy("Metal/EditorShaders.metal"),
             ],
@@ -35,9 +36,14 @@ let package = Package(
             dependencies: ["AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
+        .target(
+            name: "AxiomSyntax",
+            dependencies: ["AxiomCore"],
+            swiftSettings: strictSwiftSettings
+        ),
         .executableTarget(
             name: "AxiomApp",
-            dependencies: ["AxiomCore", "AxiomRender"],
+            dependencies: ["AxiomCore", "AxiomRender", "AxiomSyntax"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
@@ -47,17 +53,22 @@ let package = Package(
         ),
         .testTarget(
             name: "AxiomRenderTests",
-            dependencies: ["AxiomRender", "AxiomCore"],
+            dependencies: ["AxiomRender", "AxiomCore", "AxiomSyntax"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
             name: "AxiomAppTests",
-            dependencies: ["AxiomApp", "AxiomCore", "AxiomRender"],
+            dependencies: ["AxiomApp", "AxiomCore", "AxiomRender", "AxiomSyntax"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
             name: "AxiomFSTests",
             dependencies: ["AxiomFS", "AxiomCore"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "AxiomSyntaxTests",
+            dependencies: ["AxiomSyntax", "AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
     ]
