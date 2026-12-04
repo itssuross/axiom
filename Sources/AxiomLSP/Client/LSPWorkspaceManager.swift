@@ -1,0 +1,262 @@
+import AxiomCore
+import AxiomSyntax
+import Foundation
+
+public actor LSPWorkspaceManager {
+    private struct OpenDocumentState: Sendable {
+        let language: SyntaxLanguage
+        var version: Int
+        var text: String
+    }
+
+    private static let maxRestartAttempts = 3
+
+    public let rootURL: URL
+    private var config: AxiomConfig
+
+    private var clients: [SyntaxLanguage: LSPClient] = [:]
+    private var startingClients: [SyntaxLanguage: Task<LSPClient?, Never>] = [:]
+    private var restartCounts: [SyntaxLanguage: Int] = [:]
+    private var openDocuments: [String: OpenDocumentState] = [:]
+    private var diagnosticsByURI: [String: [LSPDiagnostic]] = [:]
+    private var diagnosticsUpdateHandler: (@Sendable (String, [LSPDiagnostic]) -> Void)?
+    private var isShuttingDown = false
+
+    public init(rootURL: URL, config: AxiomConfig = .default) {
+        self.rootURL = rootURL
+        self.config = config
+    }
+
+    public func setDiagnosticsUpdateHandler(_ handler: (@Sendable (String, [LSPDiagnostic]) -> Void)?) {
+        diagnosticsUpdateHandler = handler
+    }
+
+    public func updateConfig(_ config: AxiomConfig) {
+        self.config = config
+    }
+
+    public func documentOpened(url: URL, language: SyntaxLanguage, text: String) async {
+        let uri = LSPURI.fromFileURL(url)
+        openDocuments[uri] = OpenDocumentState(language: language, version: 1, text: text)
+
+        guard let client = await ensureClient(for: language) else {
+            return
+        }
+        guard let currentDoc = openDocuments[uri], currentDoc.language == language else {
+            return
+        }
+        try? await client.didOpen(
+            uri: uri,
+            languageID: Self.lspLanguageID(for: language),
+            version: currentDoc.version,
+            text: currentDoc.text
+        )
+    }
+
+    public func documentChanged(url: URL, text: String) async {
+        let uri = LSPURI.fromFileURL(url)
+        guard var doc = openDocuments[uri] else { return }
+        doc.version += 1
+        doc.text = text
+        openDocuments[uri] = doc
+
+        guard let client = await activeClient(for: doc.language) else { return }
+        try? await client.didChange(uri: uri, version: doc.version, text: doc.text)
+    }
+
+    public func documentSaved(url: URL, text: String?) async {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri] else { return }
+        guard let client = await activeClient(for: doc.language) else { return }
+        try? await client.didSave(uri: uri, text: text)
+    }
+
+    public func documentClosed(url: URL) async {
+        let uri = LSPURI.fromFileURL(url)
+        let removedDoc = openDocuments.removeValue(forKey: uri)
+        diagnosticsByURI.removeValue(forKey: uri)
+        diagnosticsUpdateHandler?(uri, [])
+
+        guard let doc = removedDoc, let client = clients[doc.language] else { return }
+        try? await client.didClose(uri: uri)
+    }
+
+    public func diagnostics(for url: URL) -> [LSPDiagnostic] {
+        let uri = LSPURI.fromFileURL(url)
+        return diagnosticsByURI[uri] ?? []
+    }
+
+    public func completion(for url: URL, position: LSPPosition) async throws -> [LSPCompletionItem] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return try await client.completion(uri: uri, position: position)
+    }
+
+    public func hover(for url: URL, position: LSPPosition) async throws -> LSPHover? {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return nil
+        }
+        return try await client.hover(uri: uri, position: position)
+    }
+
+    public func definition(for url: URL, position: LSPPosition) async throws -> [LSPLocation] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return try await client.definition(uri: uri, position: position)
+    }
+
+    public func shutdownAll() async {
+        isShuttingDown = true
+        defer { isShuttingDown = false }
+
+        let activeClients = Array(clients.values)
+        clients.removeAll()
+
+        let inFlight = Array(startingClients.values)
+        startingClients.removeAll()
+        for task in inFlight {
+            task.cancel()
+        }
+
+        openDocuments.removeAll()
+        diagnosticsByURI.removeAll()
+        restartCounts.removeAll()
+
+        for client in activeClients {
+            await client.stop()
+        }
+    }
+
+    private func activeClient(for language: SyntaxLanguage) async -> LSPClient? {
+        if let client = clients[language] {
+            return client
+        }
+        if let task = startingClients[language] {
+            return await task.value
+        }
+        return nil
+    }
+
+    private func ensureClient(for language: SyntaxLanguage) async -> LSPClient? {
+        if let existing = clients[language] {
+            return existing
+        }
+        if let inFlight = startingClients[language] {
+            return await inFlight.value
+        }
+
+        guard let spec = LSPServerDiscovery.discover(for: language, config: config) else {
+            return nil
+        }
+
+        let startTask = Task<LSPClient?, Never> { [weak self] in
+            guard let self else { return nil }
+            let client = LSPClient(spec: spec)
+            await client.setDiagnosticsHandler { [weak self] params in
+                guard let self else { return }
+                Task {
+                    await self.handleDiagnostics(params)
+                }
+            }
+            await client.setTerminationHandler { [weak self] _ in
+                guard let self else { return }
+                Task {
+                    await self.handleClientTermination(for: language, terminatedClient: client)
+                }
+            }
+
+            do {
+                try await client.start(rootURL: self.rootURL)
+                await self.registerStartedClient(client, for: language)
+                return client
+            } catch {
+                await self.clearStartingClient(for: language)
+                return nil
+            }
+        }
+
+        startingClients[language] = startTask
+        return await startTask.value
+    }
+
+    private func registerStartedClient(_ client: LSPClient, for language: SyntaxLanguage) {
+        startingClients.removeValue(forKey: language)
+        if isShuttingDown {
+            Task {
+                await client.stop()
+            }
+            return
+        }
+        clients[language] = client
+    }
+
+    private func clearStartingClient(for language: SyntaxLanguage) {
+        startingClients.removeValue(forKey: language)
+    }
+
+    private func handleDiagnostics(_ params: PublishDiagnosticsParams) {
+        diagnosticsByURI[params.uri] = params.diagnostics
+        diagnosticsUpdateHandler?(params.uri, params.diagnostics)
+    }
+
+    private func handleClientTermination(for language: SyntaxLanguage, terminatedClient: LSPClient) async {
+        guard !isShuttingDown else { return }
+        guard let currentClient = clients[language], currentClient === terminatedClient else {
+            return
+        }
+        clients.removeValue(forKey: language)
+
+        let hasOpenDocuments = openDocuments.values.contains { $0.language == language }
+        guard hasOpenDocuments else { return }
+
+        let attempts = restartCounts[language, default: 0]
+        guard attempts < Self.maxRestartAttempts else { return }
+        restartCounts[language] = attempts + 1
+
+        guard let restartedClient = await ensureClient(for: language) else { return }
+
+        let docsToReplay = openDocuments.filter { $0.value.language == language }
+        for (uri, doc) in docsToReplay {
+            try? await restartedClient.didOpen(
+                uri: uri,
+                languageID: Self.lspLanguageID(for: language),
+                version: doc.version,
+                text: doc.text
+            )
+        }
+    }
+
+    private static func lspLanguageID(for language: SyntaxLanguage) -> String {
+        switch language {
+        case .swift:
+            return "swift"
+        case .rust:
+            return "rust"
+        case .c:
+            return "c"
+        case .cpp:
+            return "cpp"
+        case .arm64Assembly:
+            return "arm64"
+        case .toml:
+            return "toml"
+        case .json:
+            return "json"
+        case .markdown:
+            return "markdown"
+        case .plainText:
+            return "plaintext"
+        }
+    }
+}
