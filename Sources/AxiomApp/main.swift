@@ -8,14 +8,28 @@ if arguments.contains("--version") || arguments.contains("-v") {
     exit(0)
 }
 
-let initialFileURLs = arguments
-    .filter { !$0.hasPrefix("-") }
-    .map { URL(fileURLWithPath: $0).standardizedFileURL }
+var initialDirectoryURL: URL?
+var initialFileURLs: [URL] = []
+
+for arg in arguments where !arg.hasPrefix("-") {
+    let url = URL(fileURLWithPath: arg).standardizedFileURL
+    var isDirectory: ObjCBool = false
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+        if initialDirectoryURL == nil {
+            initialDirectoryURL = url
+        }
+    } else {
+        initialFileURLs.append(url)
+    }
+}
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 
-let delegate = AppDelegate(initialFileURLs: initialFileURLs)
+let delegate = AppDelegate(
+    initialDirectoryURL: initialDirectoryURL,
+    initialFileURLs: initialFileURLs
+)
 app.delegate = delegate
 withExtendedLifetime(delegate) {
     app.run()
