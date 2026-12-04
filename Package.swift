@@ -1,0 +1,34 @@
+// swift-tools-version: 6.4
+
+import PackageDescription
+
+let strictSwiftSettings: [SwiftSetting] = [
+    .treatAllWarnings(as: .error),
+]
+
+let package = Package(
+    name: "Axiom",
+    platforms: [
+        .macOS(.v26),
+    ],
+    products: [
+        .library(name: "AxiomCore", targets: ["AxiomCore"]),
+        .executable(name: "AxiomApp", targets: ["AxiomApp"]),
+    ],
+    targets: [
+        .target(
+            name: "AxiomCore",
+            swiftSettings: strictSwiftSettings
+        ),
+        .executableTarget(
+            name: "AxiomApp",
+            dependencies: ["AxiomCore"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "AxiomCoreTests",
+            dependencies: ["AxiomCore"],
+            swiftSettings: strictSwiftSettings
+        ),
+    ]
+)
