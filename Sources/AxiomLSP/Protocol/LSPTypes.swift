@@ -1,0 +1,321 @@
+import Foundation
+
+public struct LSPPosition: Sendable, Equatable, Hashable, Codable {
+    public let line: Int
+    public let character: Int
+
+    public init(line: Int, character: Int) {
+        self.line = line
+        self.character = character
+    }
+}
+
+public struct LSPRange: Sendable, Equatable, Hashable, Codable {
+    public let start: LSPPosition
+    public let end: LSPPosition
+
+    public init(start: LSPPosition, end: LSPPosition) {
+        self.start = start
+        self.end = end
+    }
+}
+
+public struct LSPLocation: Sendable, Equatable, Hashable, Codable {
+    public let uri: String
+    public let range: LSPRange
+
+    public init(uri: String, range: LSPRange) {
+        self.uri = uri
+        self.range = range
+    }
+}
+
+public enum LSPDiagnosticSeverity: Int, Sendable, Equatable, Hashable, Codable {
+    case error = 1
+    case warning = 2
+    case information = 3
+    case hint = 4
+}
+
+public struct LSPDiagnostic: Sendable, Equatable, Codable {
+    public let range: LSPRange
+    public let severity: LSPDiagnosticSeverity?
+    public let code: JSONValue?
+    public let source: String?
+    public let message: String
+
+    public init(
+        range: LSPRange,
+        severity: LSPDiagnosticSeverity? = nil,
+        code: JSONValue? = nil,
+        source: String? = nil,
+        message: String
+    ) {
+        self.range = range
+        self.severity = severity
+        self.code = code
+        self.source = source
+        self.message = message
+    }
+}
+
+public struct PublishDiagnosticsParams: Sendable, Equatable, Codable {
+    public let uri: String
+    public let version: Int?
+    public let diagnostics: [LSPDiagnostic]
+
+    public init(uri: String, version: Int? = nil, diagnostics: [LSPDiagnostic]) {
+        self.uri = uri
+        self.version = version
+        self.diagnostics = diagnostics
+    }
+}
+
+public enum LSPCompletionItemKind: Int, Sendable, Equatable, Hashable, Codable {
+    case text = 1
+    case method = 2
+    case function = 3
+    case constructor = 4
+    case field = 5
+    case variable = 6
+    case `class` = 7
+    case interface = 8
+    case module = 9
+    case property = 10
+    case unit = 11
+    case value = 12
+    case `enum` = 13
+    case keyword = 14
+    case snippet = 15
+    case color = 16
+    case file = 17
+    case reference = 18
+    case folder = 19
+    case enumMember = 20
+    case constant = 21
+    case `struct` = 22
+    case event = 23
+    case `operator` = 24
+    case typeParameter = 25
+}
+
+public struct LSPCompletionItem: Sendable, Equatable, Codable {
+    public let label: String
+    public let kind: LSPCompletionItemKind?
+    public let detail: String?
+    public let insertText: String?
+    public let filterText: String?
+    public let sortText: String?
+
+    public init(
+        label: String,
+        kind: LSPCompletionItemKind? = nil,
+        detail: String? = nil,
+        insertText: String? = nil,
+        filterText: String? = nil,
+        sortText: String? = nil
+    ) {
+        self.label = label
+        self.kind = kind
+        self.detail = detail
+        self.insertText = insertText
+        self.filterText = filterText
+        self.sortText = sortText
+    }
+}
+
+public struct LSPCompletionList: Sendable, Equatable, Codable {
+    public let isIncomplete: Bool
+    public let items: [LSPCompletionItem]
+
+    public init(isIncomplete: Bool, items: [LSPCompletionItem]) {
+        self.isIncomplete = isIncomplete
+        self.items = items
+    }
+}
+
+public struct LSPMarkupContent: Sendable, Equatable, Codable {
+    public let kind: String
+    public let value: String
+
+    public init(kind: String, value: String) {
+        self.kind = kind
+        self.value = value
+    }
+}
+
+public struct LSPHover: Sendable, Equatable, Codable {
+    public let contents: LSPMarkupContent
+    public let range: LSPRange?
+
+    public init(contents: LSPMarkupContent, range: LSPRange? = nil) {
+        self.contents = contents
+        self.range = range
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case contents
+        case range
+    }
+
+    private struct MarkedStringObject: Decodable {
+        let language: String
+        let value: String
+    }
+
+    private enum MarkedStringElement: Decodable {
+        case text(String)
+        case code(MarkedStringObject)
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let text = try? container.decode(String.self) {
+                self = .text(text)
+            } else {
+                self = .code(try container.decode(MarkedStringObject.self))
+            }
+        }
+
+        var markdown: String {
+            switch self {
+            case .text(let value):
+                return value
+            case .code(let block):
+                return "```\(block.language)\n\(block.value)\n```"
+            }
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.range = try container.decodeIfPresent(LSPRange.self, forKey: .range)
+
+        if let markup = try? container.decode(LSPMarkupContent.self, forKey: .contents) {
+            self.contents = markup
+        } else if let plain = try? container.decode(String.self, forKey: .contents) {
+            self.contents = LSPMarkupContent(kind: "markdown", value: plain)
+        } else if let code = try? container.decode(MarkedStringObject.self, forKey: .contents) {
+            self.contents = LSPMarkupContent(
+                kind: "markdown",
+                value: "```\(code.language)\n\(code.value)\n```"
+            )
+        } else if let array = try? container.decode([MarkedStringElement].self, forKey: .contents) {
+            let joined = array.map(\.markdown).filter { !$0.isEmpty }.joined(separator: "\n\n")
+            self.contents = LSPMarkupContent(kind: "markdown", value: joined)
+        } else {
+            throw DecodingError.typeMismatch(
+                LSPMarkupContent.self,
+                DecodingError.Context(
+                    codingPath: container.codingPath + [CodingKeys.contents],
+                    debugDescription: "Unsupported LSP hover contents format"
+                )
+            )
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(contents, forKey: .contents)
+        try container.encodeIfPresent(range, forKey: .range)
+    }
+}
+
+public enum LSPTextDocumentSyncKind: Int, Sendable, Equatable, Hashable, Codable {
+    case none = 0
+    case full = 1
+    case incremental = 2
+}
+
+public struct LSPCompletionOptions: Sendable, Equatable, Codable {
+    public let triggerCharacters: [String]?
+    public let resolveProvider: Bool?
+
+    public init(triggerCharacters: [String]? = nil, resolveProvider: Bool? = nil) {
+        self.triggerCharacters = triggerCharacters
+        self.resolveProvider = resolveProvider
+    }
+}
+
+public struct LSPServerCapabilities: Sendable, Equatable, Codable {
+    public let textDocumentSync: LSPTextDocumentSyncKind?
+    public let completionProvider: LSPCompletionOptions?
+    public let hoverProvider: Bool
+    public let definitionProvider: Bool
+
+    public init(
+        textDocumentSync: LSPTextDocumentSyncKind? = nil,
+        completionProvider: LSPCompletionOptions? = nil,
+        hoverProvider: Bool = false,
+        definitionProvider: Bool = false
+    ) {
+        self.textDocumentSync = textDocumentSync
+        self.completionProvider = completionProvider
+        self.hoverProvider = hoverProvider
+        self.definitionProvider = definitionProvider
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case textDocumentSync
+        case completionProvider
+        case hoverProvider
+        case definitionProvider
+    }
+
+    private struct TextDocumentSyncOptions: Decodable {
+        let change: LSPTextDocumentSyncKind?
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        if let syncKind = try? container.decode(LSPTextDocumentSyncKind.self, forKey: .textDocumentSync) {
+            self.textDocumentSync = syncKind
+        } else if let options = try? container.decode(TextDocumentSyncOptions.self, forKey: .textDocumentSync) {
+            self.textDocumentSync = options.change
+        } else {
+            self.textDocumentSync = nil
+        }
+
+        self.completionProvider = try container.decodeIfPresent(
+            LSPCompletionOptions.self,
+            forKey: .completionProvider
+        )
+        self.hoverProvider = Self.decodeProviderFlag(in: container, forKey: .hoverProvider)
+        self.definitionProvider = Self.decodeProviderFlag(in: container, forKey: .definitionProvider)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(textDocumentSync, forKey: .textDocumentSync)
+        try container.encodeIfPresent(completionProvider, forKey: .completionProvider)
+        try container.encode(hoverProvider, forKey: .hoverProvider)
+        try container.encode(definitionProvider, forKey: .definitionProvider)
+    }
+
+    private static func decodeProviderFlag(
+        in container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> Bool {
+        guard container.contains(key) else { return false }
+        if let flag = try? container.decode(Bool.self, forKey: key) {
+            return flag
+        }
+        if let value = try? container.decode(JSONValue.self, forKey: key), case .object = value {
+            return true
+        }
+        return false
+    }
+}
+
+public enum LSPURI: Sendable {
+    public static func fromFileURL(_ url: URL) -> String {
+        url.standardizedFileURL.absoluteString
+    }
+
+    public static func toFileURL(_ uri: String) -> URL? {
+        guard let url = URL(string: uri), url.isFileURL else {
+            return nil
+        }
+        return url.standardizedFileURL
+    }
+}
