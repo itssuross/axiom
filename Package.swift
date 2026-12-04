@@ -24,6 +24,9 @@ let package = Package(
         .target(
             name: "AxiomRender",
             dependencies: ["AxiomCore"],
+            resources: [
+                .copy("Metal/EditorShaders.metal"),
+            ],
             swiftSettings: strictSwiftSettings
         ),
         .executableTarget(
