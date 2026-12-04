@@ -2,17 +2,26 @@
 
 ## Module DAG
 
-Axiom is structured as a strict 7-module Directed Acyclic Graph (DAG). Dependencies flow strictly downward; cycles are forbidden.
+Axiom is organized as a strict 7-module Directed Acyclic Graph (DAG). Dependencies flow strictly downward and cycles are forbidden.
+
+### Implemented Targets (v0.1.0)
+
+| Module | Role | Internal Dependencies |
+| :--- | :--- | :--- |
+| `AxiomCore` | UTF-8 rope buffer, selections, text document commands, undo/redo, TOML config, version | None |
+| `AxiomRender` | CoreText font metrics, glyph atlas, viewport layout, theme definitions, Metal renderer | `AxiomCore` |
+| `AxiomApp` | AppKit shell, windows, status bar, `NSTextInputClient` input dispatch, CLI entrypoint | `AxiomCore`, `AxiomRender` |
+
+### Planned Module Roadmap
 
 | Module | Role | Allowed Internal Dependencies |
 | :--- | :--- | :--- |
-| `AxiomCore` | Core data structures (rope/buffer, selections, commands, config, version) | None |
 | `AxiomFS` | File I/O, workspace indexing, FSEvents watching, git status | `AxiomCore` |
 | `AxiomSyntax` | Lexing, incremental parsing, syntax highlighting, folding | `AxiomCore` |
 | `AxiomLSP` | Language Server Protocol JSON-RPC transport and client | `AxiomCore`, `AxiomFS` |
 | `AxiomTerminal` | PTY management, VT/ANSI state machine, terminal grid | `AxiomCore` |
-| `AxiomRender` | CoreText glyph atlas and Metal GPU text/UI rendering | `AxiomCore`, `AxiomSyntax`, `AxiomTerminal` |
-| `AxiomApp` | AppKit shell, windows, input dispatch, lifecycle entrypoint | All library modules |
+
+As `AxiomSyntax` and `AxiomTerminal` are added, `AxiomRender` will depend on them, and `AxiomApp` will depend on all library modules.
 
 ## Versioning Discipline
 
