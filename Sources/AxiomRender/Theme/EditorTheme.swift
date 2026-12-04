@@ -1,3 +1,4 @@
+import AxiomCore
 import AxiomSyntax
 import Foundation
 import Metal
@@ -83,6 +84,12 @@ public struct EditorTheme: Sendable, Equatable {
     public let currentLineHighlight: RGBAColor
     public let selection: RGBAColor
     public let cursor: RGBAColor
+    public let syntaxColors: [SyntaxTokenKind: RGBAColor]
+
+    public static var defaultThemesDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: ".config/axiom/themes")
+    }
 
     public init(
         name: String,
@@ -95,7 +102,8 @@ public struct EditorTheme: Sendable, Equatable {
         activeLineNumber: RGBAColor,
         currentLineHighlight: RGBAColor,
         selection: RGBAColor,
-        cursor: RGBAColor
+        cursor: RGBAColor,
+        syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil
     ) {
         self.name = name
         self.isDark = isDark
@@ -108,6 +116,13 @@ public struct EditorTheme: Sendable, Equatable {
         self.currentLineHighlight = currentLineHighlight
         self.selection = selection
         self.cursor = cursor
+        if let syntaxColors {
+            self.syntaxColors = syntaxColors
+        } else {
+            var defaults = isDark ? Self.defaultDarkSyntaxColors : Self.defaultLightSyntaxColors
+            defaults[.plain] = foreground
+            self.syntaxColors = defaults
+        }
     }
 
     public static let axiomDark = EditorTheme(
@@ -121,7 +136,8 @@ public struct EditorTheme: Sendable, Equatable {
         activeLineNumber: RGBAColor(hex: "#C7D0E0")!,
         currentLineHighlight: RGBAColor(hex: "#1C2029")!,
         selection: RGBAColor(hex: "#2B4C7E8C")!,
-        cursor: RGBAColor(hex: "#58A6FF")!
+        cursor: RGBAColor(hex: "#58A6FF")!,
+        syntaxColors: defaultDarkSyntaxColors
     )
 
     public static let axiomLight = EditorTheme(
@@ -135,69 +151,102 @@ public struct EditorTheme: Sendable, Equatable {
         activeLineNumber: RGBAColor(hex: "#2B3240")!,
         currentLineHighlight: RGBAColor(hex: "#EDF1F8")!,
         selection: RGBAColor(hex: "#3B82F647")!,
-        cursor: RGBAColor(hex: "#0969DA")!
+        cursor: RGBAColor(hex: "#0969DA")!,
+        syntaxColors: defaultLightSyntaxColors
     )
 
     public func color(for kind: SyntaxTokenKind) -> RGBAColor {
-        if isDark {
-            switch kind {
-            case .plain:
-                return foreground
-            case .keyword:
-                return RGBAColor(hex: "#FF7B72")!
-            case .type:
-                return RGBAColor(hex: "#79C0FF")!
-            case .function:
-                return RGBAColor(hex: "#D2A8FF")!
-            case .string:
-                return RGBAColor(hex: "#A5D6FF")!
-            case .number:
-                return RGBAColor(hex: "#FFA657")!
-            case .comment:
-                return RGBAColor(hex: "#7D8590")!
-            case .preprocessor:
-                return RGBAColor(hex: "#F778BA")!
-            case .operator:
-                return RGBAColor(hex: "#C9D1D9")!
-            case .attribute:
-                return RGBAColor(hex: "#E3B341")!
-            case .register:
-                return RGBAColor(hex: "#56D364")!
-            case .instruction:
-                return RGBAColor(hex: "#FF7B72")!
-            case .label:
-                return RGBAColor(hex: "#F0883E")!
-            }
-        } else {
-            switch kind {
-            case .plain:
-                return foreground
-            case .keyword:
-                return RGBAColor(hex: "#CF222E")!
-            case .type:
-                return RGBAColor(hex: "#0550AE")!
-            case .function:
-                return RGBAColor(hex: "#8250DF")!
-            case .string:
-                return RGBAColor(hex: "#0A3069")!
-            case .number:
-                return RGBAColor(hex: "#BC4C00")!
-            case .comment:
-                return RGBAColor(hex: "#6E7781")!
-            case .preprocessor:
-                return RGBAColor(hex: "#BF3989")!
-            case .operator:
-                return RGBAColor(hex: "#24292F")!
-            case .attribute:
-                return RGBAColor(hex: "#9A6700")!
-            case .register:
-                return RGBAColor(hex: "#116329")!
-            case .instruction:
-                return RGBAColor(hex: "#CF222E")!
-            case .label:
-                return RGBAColor(hex: "#953800")!
+        syntaxColors[kind] ?? foreground
+    }
+
+    public static func load(fromTOML source: String) throws -> EditorTheme {
+        let root = try TOMLParser.parse(source)
+        let themeTable = root["theme"]?.tableValue
+        let colorsTable = root["colors"]?.tableValue
+        let syntaxTable = root["syntax"]?.tableValue
+
+        let isDark = themeTable?["is_dark"]?.boolValue ?? true
+        let base = isDark ? EditorTheme.axiomDark : EditorTheme.axiomLight
+        let name = themeTable?["name"]?.stringValue ?? base.name
+
+        let background = parseColor(colorsTable?["background"]) ?? base.background
+        let foreground = parseColor(colorsTable?["foreground"]) ?? base.foreground
+        let gutterBackground = parseColor(colorsTable?["gutter_background"]) ?? base.gutterBackground
+        let gutterSeparator = parseColor(colorsTable?["gutter_separator"]) ?? base.gutterSeparator
+        let lineNumber = parseColor(colorsTable?["line_number"]) ?? base.lineNumber
+        let activeLineNumber = parseColor(colorsTable?["active_line_number"]) ?? base.activeLineNumber
+        let currentLineHighlight = parseColor(colorsTable?["current_line_highlight"]) ?? base.currentLineHighlight
+        let selection = parseColor(colorsTable?["selection"]) ?? base.selection
+        let cursor = parseColor(colorsTable?["cursor"]) ?? base.cursor
+
+        var syntaxColors = base.syntaxColors
+        syntaxColors[.plain] = foreground
+
+        let syntaxKeys: [(String, SyntaxTokenKind)] = [
+            ("plain", .plain),
+            ("keyword", .keyword),
+            ("type", .type),
+            ("function", .function),
+            ("string", .string),
+            ("number", .number),
+            ("comment", .comment),
+            ("preprocessor", .preprocessor),
+            ("operator", .operator),
+            ("attribute", .attribute),
+            ("register", .register),
+            ("instruction", .instruction),
+            ("label", .label),
+        ]
+
+        for (key, kind) in syntaxKeys {
+            if let override = parseColor(syntaxTable?[key]) {
+                syntaxColors[kind] = override
             }
         }
+
+        return EditorTheme(
+            name: name,
+            isDark: isDark,
+            background: background,
+            foreground: foreground,
+            gutterBackground: gutterBackground,
+            gutterSeparator: gutterSeparator,
+            lineNumber: lineNumber,
+            activeLineNumber: activeLineNumber,
+            currentLineHighlight: currentLineHighlight,
+            selection: selection,
+            cursor: cursor,
+            syntaxColors: syntaxColors
+        )
+    }
+
+    public static func resolve(
+        named name: String,
+        themesDirectory: URL = defaultThemesDirectory
+    ) -> EditorTheme {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "axiom-dark", "axiom_dark", "axiomdark", "dark":
+            return .axiomDark
+        case "axiom-light", "axiom_light", "axiomlight", "light":
+            return .axiomLight
+        default:
+            break
+        }
+
+        guard !trimmed.isEmpty else {
+            return .axiomDark
+        }
+
+        let fileName = trimmed.hasSuffix(".toml") ? trimmed : "\(trimmed).toml"
+        let themeURL = themesDirectory.appending(path: fileName)
+        guard FileManager.default.fileExists(atPath: themeURL.path),
+            let source = try? String(contentsOf: themeURL, encoding: .utf8),
+            let loaded = try? load(fromTOML: source)
+        else {
+            return .axiomDark
+        }
+        return loaded
     }
 
     public static func named(_ name: String) -> EditorTheme {
@@ -208,4 +257,41 @@ public struct EditorTheme: Sendable, Equatable {
             return .axiomDark
         }
     }
+
+    private static func parseColor(_ value: TOMLValue?) -> RGBAColor? {
+        guard let hex = value?.stringValue else { return nil }
+        return RGBAColor(hex: hex)
+    }
+
+    private static let defaultDarkSyntaxColors: [SyntaxTokenKind: RGBAColor] = [
+        .plain: RGBAColor(hex: "#E6EAF2")!,
+        .keyword: RGBAColor(hex: "#FF7B72")!,
+        .type: RGBAColor(hex: "#79C0FF")!,
+        .function: RGBAColor(hex: "#D2A8FF")!,
+        .string: RGBAColor(hex: "#A5D6FF")!,
+        .number: RGBAColor(hex: "#FFA657")!,
+        .comment: RGBAColor(hex: "#7D8590")!,
+        .preprocessor: RGBAColor(hex: "#F778BA")!,
+        .operator: RGBAColor(hex: "#C9D1D9")!,
+        .attribute: RGBAColor(hex: "#E3B341")!,
+        .register: RGBAColor(hex: "#56D364")!,
+        .instruction: RGBAColor(hex: "#FF7B72")!,
+        .label: RGBAColor(hex: "#F0883E")!,
+    ]
+
+    private static let defaultLightSyntaxColors: [SyntaxTokenKind: RGBAColor] = [
+        .plain: RGBAColor(hex: "#1D222B")!,
+        .keyword: RGBAColor(hex: "#CF222E")!,
+        .type: RGBAColor(hex: "#0550AE")!,
+        .function: RGBAColor(hex: "#8250DF")!,
+        .string: RGBAColor(hex: "#0A3069")!,
+        .number: RGBAColor(hex: "#BC4C00")!,
+        .comment: RGBAColor(hex: "#6E7781")!,
+        .preprocessor: RGBAColor(hex: "#BF3989")!,
+        .operator: RGBAColor(hex: "#24292F")!,
+        .attribute: RGBAColor(hex: "#9A6700")!,
+        .register: RGBAColor(hex: "#116329")!,
+        .instruction: RGBAColor(hex: "#CF222E")!,
+        .label: RGBAColor(hex: "#953800")!,
+    ]
 }
