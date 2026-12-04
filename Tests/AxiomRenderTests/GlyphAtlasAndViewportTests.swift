@@ -146,7 +146,7 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
 
         XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 0..<11)
 
-        viewport.scrollOffset = CGPoint(x: 0, y: lineHeight * 20)
+        viewport.scrollOffset = CGPoint(x: 0, y: viewport.topPadding + lineHeight * 20)
         XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 19..<31)
 
         viewport.scrollOffset = CGPoint(x: 0, y: viewport.maxScrollY(lineCount: lineCount))
@@ -154,10 +154,77 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
 
         viewport.scrollOffset = .zero
         viewport.ensureVisible(point: TextPoint(line: 25, utf8Column: 0), lineCount: lineCount)
-        XCTAssertEqual(viewport.scrollOffset.y, lineHeight * 16, accuracy: 0.0001)
+        XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + lineHeight * 16, accuracy: 0.0001)
 
         viewport.ensureVisible(point: TextPoint(line: 5, utf8Column: 0), lineCount: lineCount)
-        XCTAssertEqual(viewport.scrollOffset.y, lineHeight * 5, accuracy: 0.0001)
+        XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + lineHeight * 5, accuracy: 0.0001)
+    }
+
+    func testEditorViewportTopPaddingOffsetsAndHitTesting() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let rope = Rope("first\nsecond\nthird")
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 600, height: 300),
+            metrics: metrics
+        )
+
+        XCTAssertEqual(viewport.topPadding, 6.0, accuracy: 0.0001)
+
+        let line0Rect = viewport.screenRect(forLine: 0, columnRange: 0..<1, lineCount: rope.lineCount)
+        let line1Rect = viewport.screenRect(forLine: 1, columnRange: 0..<1, lineCount: rope.lineCount)
+        XCTAssertEqual(line0Rect.y, viewport.topPadding, accuracy: 0.0001)
+        XCTAssertEqual(line1Rect.y, viewport.topPadding + metrics.lineHeightPoints, accuracy: 0.0001)
+
+        let hitTopPadding = viewport.textPoint(
+            at: CGPoint(x: line0Rect.x, y: 2.0),
+            in: rope
+        )
+        XCTAssertEqual(hitTopPadding, TextPoint(line: 0, utf8Column: 0))
+
+        let hitLine1 = viewport.textPoint(
+            at: CGPoint(x: line1Rect.x, y: line1Rect.y + 1.0),
+            in: rope
+        )
+        XCTAssertEqual(hitLine1, TextPoint(line: 1, utf8Column: 0))
+    }
+
+    func testEditorViewportHorizontalScrollClamping() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 400, height: 300),
+            metrics: metrics
+        )
+
+        XCTAssertEqual(viewport.maxScrollX(maxLineColumns: 10), 0.0, accuracy: 0.0001)
+
+        let expectedMax = max(
+            0,
+            viewport.textAreaOriginX + CGFloat(120 + 4) * metrics.cellWidthPoints - viewport.viewportSize.width
+        )
+        XCTAssertGreaterThan(expectedMax, 0)
+        XCTAssertEqual(viewport.maxScrollX(maxLineColumns: 120), expectedMax, accuracy: 0.0001)
+
+        let clampedShort = viewport.clampedScrollOffset(
+            CGPoint(x: 500, y: 0),
+            lineCount: 20,
+            maxLineColumns: 10
+        )
+        XCTAssertEqual(clampedShort.x, 0.0, accuracy: 0.0001)
+
+        let clampedLong = viewport.clampedScrollOffset(
+            CGPoint(x: 99_999, y: 0),
+            lineCount: 20,
+            maxLineColumns: 120
+        )
+        XCTAssertEqual(clampedLong.x, expectedMax, accuracy: 0.0001)
+
+        let clampedNegative = viewport.clampedScrollOffset(
+            CGPoint(x: -40, y: -20),
+            lineCount: 20,
+            maxLineColumns: 120
+        )
+        XCTAssertEqual(clampedNegative.x, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(clampedNegative.y, 0.0, accuracy: 0.0001)
     }
 
     func testEditorViewportHitTestingUTF8RoundTrip() {
