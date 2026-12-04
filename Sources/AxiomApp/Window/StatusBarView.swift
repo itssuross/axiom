@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomLSP
 import AxiomRender
 
 @MainActor
@@ -7,6 +8,7 @@ public final class StatusBarView: NSView {
     public static let height: CGFloat = 24.0
 
     public let fileLabel: NSTextField
+    public let diagnosticsLabel: NSTextField
     public let cursorLabel: NSTextField
     public let indentationLabel: NSTextField
     public let encodingLabel: NSTextField
@@ -17,6 +19,7 @@ public final class StatusBarView: NSView {
     public override init(frame frameRect: NSRect = .zero) {
         self.separatorView = NSView()
         self.fileLabel = Self.makeLabel(alignment: .left)
+        self.diagnosticsLabel = Self.makeLabel(alignment: .right)
         self.cursorLabel = Self.makeLabel(alignment: .right)
         self.indentationLabel = Self.makeLabel(alignment: .right)
         self.encodingLabel = Self.makeLabel(alignment: .right)
@@ -33,7 +36,10 @@ public final class StatusBarView: NSView {
         fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(fileLabel)
 
+        diagnosticsLabel.isHidden = true
+
         let rightStack = NSStackView(views: [
+            diagnosticsLabel,
             cursorLabel,
             indentationLabel,
             encodingLabel,
@@ -69,9 +75,23 @@ public final class StatusBarView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    public func update(controller: EditorController) {
+    public func update(controller: EditorController, diagnostics: [LSPDiagnostic] = []) {
         let baseName = controller.fileURL?.path ?? "Untitled"
         fileLabel.stringValue = controller.document.isDirty ? "\(baseName) • Modified" : baseName
+
+        let errorCount = diagnostics.reduce(into: 0) { count, diag in
+            if diag.severity == .error {
+                count += 1
+            }
+        }
+        let warningCount = diagnostics.count - errorCount
+        if diagnostics.isEmpty {
+            diagnosticsLabel.stringValue = ""
+            diagnosticsLabel.isHidden = true
+        } else {
+            diagnosticsLabel.stringValue = "E:\(errorCount) W:\(warningCount)"
+            diagnosticsLabel.isHidden = false
+        }
 
         let rope = controller.document.rope
         let head = min(max(controller.document.selections.primary.head, 0), rope.byteCount)
@@ -88,10 +108,10 @@ public final class StatusBarView: NSView {
         encodingLabel.stringValue = "UTF-8"
         themeLabel.stringValue = controller.theme.isDark ? "Axiom Dark" : "Axiom Light"
 
-        applyTheme(controller.theme)
+        applyTheme(controller.theme, hasErrors: errorCount > 0)
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    private func applyTheme(_ theme: EditorTheme, hasErrors: Bool) {
         layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
         separatorView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
 
@@ -100,6 +120,7 @@ public final class StatusBarView: NSView {
             ? NSColor(srgbRed: 0.596, green: 0.635, blue: 0.722, alpha: 1.0)
             : NSColor(srgbRed: 0.294, green: 0.333, blue: 0.408, alpha: 1.0)
         fileLabel.textColor = primaryText
+        diagnosticsLabel.textColor = Self.nsColor(hasErrors ? theme.diagnosticError : theme.diagnosticWarning)
         cursorLabel.textColor = primaryText
         indentationLabel.textColor = secondaryText
         encodingLabel.textColor = secondaryText
