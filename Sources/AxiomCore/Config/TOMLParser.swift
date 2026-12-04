@@ -1,0 +1,458 @@
+public struct TOMLParser: Sendable {
+    public static func parse(_ source: String) throws -> [String: TOMLValue] {
+        var parser = ParserState(source: source)
+        return try parser.parseDocument()
+    }
+}
+
+private struct ParserState {
+    private let scalars: [Unicode.Scalar]
+    private var index: Int = 0
+    private var line: Int = 1
+    private var root: [String: TOMLValue] = [:]
+    private var currentTablePath: [String] = []
+    private var explicitTables: Set<[String]> = []
+
+    init(source: String) {
+        self.scalars = Array(source.unicodeScalars)
+    }
+
+    private var isAtEnd: Bool {
+        index >= scalars.count
+    }
+
+    private var current: Unicode.Scalar? {
+        isAtEnd ? nil : scalars[index]
+    }
+
+    private mutating func advance() -> Unicode.Scalar? {
+        guard !isAtEnd else { return nil }
+        let scalar = scalars[index]
+        index += 1
+        if scalar == "\n" {
+            line += 1
+        }
+        return scalar
+    }
+
+    private mutating func skipHorizontalWhitespace() {
+        while let scalar = current, scalar == " " || scalar == "\t" {
+            index += 1
+        }
+    }
+
+    private mutating func skipComment() {
+        guard current == "#" else { return }
+        while let scalar = current, scalar != "\n" && scalar != "\r" {
+            index += 1
+        }
+    }
+
+    private mutating func skipWhitespaceAndComments() {
+        while let scalar = current {
+            if scalar == " " || scalar == "\t" || scalar == "\r" {
+                index += 1
+            } else if scalar == "\n" {
+                index += 1
+                line += 1
+            } else if scalar == "#" {
+                skipComment()
+            } else {
+                break
+            }
+        }
+    }
+
+    private mutating func expectEndOfLine() throws {
+        skipHorizontalWhitespace()
+        skipComment()
+        guard let scalar = current else { return }
+        if scalar == "\r" {
+            index += 1
+            if current == "\n" {
+                index += 1
+                line += 1
+            }
+        } else if scalar == "\n" {
+            index += 1
+            line += 1
+        } else {
+            throw TOMLParseError(line: line, message: "Unexpected trailing character '\(scalar)'")
+        }
+    }
+
+    mutating func parseDocument() throws -> [String: TOMLValue] {
+        while true {
+            skipWhitespaceAndComments()
+            guard let scalar = current else { break }
+
+            if scalar == "[" {
+                try parseTableHeader()
+            } else {
+                try parseKeyValuePair()
+            }
+        }
+        return root
+    }
+
+    private mutating func parseTableHeader() throws {
+        let headerLine = line
+        _ = advance()
+        skipHorizontalWhitespace()
+        let path = try parseKeyPath()
+        skipHorizontalWhitespace()
+        guard current == "]" else {
+            throw TOMLParseError(line: headerLine, message: "Expected ']' to close table header")
+        }
+        _ = advance()
+        try expectEndOfLine()
+
+        if explicitTables.contains(path) {
+            throw TOMLParseError(line: headerLine, message: "Duplicate table '[\(path.joined(separator: "."))]'")
+        }
+        explicitTables.insert(path)
+        try ensureTable(at: path, into: &root, line: headerLine)
+        currentTablePath = path
+    }
+
+    private mutating func parseKeyValuePair() throws {
+        let keyLine = line
+        let keyPath = try parseKeyPath()
+        skipHorizontalWhitespace()
+        guard current == "=" else {
+            throw TOMLParseError(line: keyLine, message: "Expected '=' after key")
+        }
+        _ = advance()
+        skipHorizontalWhitespace()
+        let value = try parseValue()
+        try expectEndOfLine()
+
+        let fullPath = currentTablePath + keyPath
+        try insertValue(value, at: fullPath, into: &root, line: keyLine)
+    }
+
+    private mutating func parseKeyPath() throws -> [String] {
+        var path: [String] = []
+        path.append(try parseSingleKey())
+        while true {
+            skipHorizontalWhitespace()
+            guard current == "." else { break }
+            _ = advance()
+            skipHorizontalWhitespace()
+            path.append(try parseSingleKey())
+        }
+        return path
+    }
+
+    private mutating func parseSingleKey() throws -> String {
+        guard let scalar = current else {
+            throw TOMLParseError(line: line, message: "Expected key")
+        }
+        if scalar == "\"" {
+            return try parseBasicString()
+        }
+        if scalar == "'" {
+            return try parseLiteralString()
+        }
+        var result = ""
+        while let ch = current, Self.isBareKeyScalar(ch) {
+            result.unicodeScalars.append(ch)
+            index += 1
+        }
+        guard !result.isEmpty else {
+            throw TOMLParseError(line: line, message: "Invalid key character '\(scalar)'")
+        }
+        return result
+    }
+
+    private static func isBareKeyScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x41 && v <= 0x5A)
+            || (v >= 0x61 && v <= 0x7A)
+            || (v >= 0x30 && v <= 0x39)
+            || v == 0x2D
+            || v == 0x5F
+    }
+
+    private mutating func parseValue() throws -> TOMLValue {
+        guard let scalar = current else {
+            throw TOMLParseError(line: line, message: "Expected value")
+        }
+        switch scalar {
+        case "\"":
+            return .string(try parseBasicString())
+        case "'":
+            return .string(try parseLiteralString())
+        case "[":
+            return try parseArray()
+        case "{":
+            return try parseInlineTable()
+        default:
+            return try parsePrimitive()
+        }
+    }
+
+    private mutating func parseBasicString() throws -> String {
+        let startLine = line
+        _ = advance()
+        var result = ""
+        while let scalar = current {
+            if scalar == "\"" {
+                _ = advance()
+                return result
+            }
+            if scalar == "\n" || scalar == "\r" {
+                throw TOMLParseError(line: startLine, message: "Unterminated basic string")
+            }
+            if scalar == "\\" {
+                _ = advance()
+                guard let escaped = advance() else {
+                    throw TOMLParseError(line: startLine, message: "Unterminated escape sequence")
+                }
+                switch escaped {
+                case "b": result.append("\u{08}")
+                case "t": result.append("\t")
+                case "n": result.append("\n")
+                case "f": result.append("\u{0C}")
+                case "r": result.append("\r")
+                case "\"": result.append("\"")
+                case "\\": result.append("\\")
+                case "u":
+                    result.unicodeScalars.append(try parseUnicodeEscape(digits: 4))
+                case "U":
+                    result.unicodeScalars.append(try parseUnicodeEscape(digits: 8))
+                default:
+                    throw TOMLParseError(line: line, message: "Invalid escape sequence '\\\(escaped)'")
+                }
+            } else {
+                result.unicodeScalars.append(scalar)
+                index += 1
+            }
+        }
+        throw TOMLParseError(line: startLine, message: "Unterminated basic string")
+    }
+
+    private mutating func parseUnicodeEscape(digits: Int) throws -> Unicode.Scalar {
+        var hex = ""
+        hex.reserveCapacity(digits)
+        for _ in 0..<digits {
+            guard let scalar = advance() else {
+                throw TOMLParseError(line: line, message: "Incomplete unicode escape")
+            }
+            hex.unicodeScalars.append(scalar)
+        }
+        guard let codePoint = UInt32(hex, radix: 16), let unicodeScalar = Unicode.Scalar(codePoint) else {
+            throw TOMLParseError(line: line, message: "Invalid unicode scalar '\\u\(hex)'")
+        }
+        return unicodeScalar
+    }
+
+    private mutating func parseLiteralString() throws -> String {
+        let startLine = line
+        _ = advance()
+        var result = ""
+        while let scalar = current {
+            if scalar == "'" {
+                _ = advance()
+                return result
+            }
+            if scalar == "\n" || scalar == "\r" {
+                throw TOMLParseError(line: startLine, message: "Unterminated literal string")
+            }
+            result.unicodeScalars.append(scalar)
+            index += 1
+        }
+        throw TOMLParseError(line: startLine, message: "Unterminated literal string")
+    }
+
+    private mutating func parseArray() throws -> TOMLValue {
+        let startLine = line
+        _ = advance()
+        var elements: [TOMLValue] = []
+
+        while true {
+            skipWhitespaceAndComments()
+            guard let scalar = current else {
+                throw TOMLParseError(line: startLine, message: "Unterminated array")
+            }
+            if scalar == "]" {
+                _ = advance()
+                return .array(elements)
+            }
+            elements.append(try parseValue())
+            skipWhitespaceAndComments()
+            if current == "," {
+                _ = advance()
+            } else if current == "]" {
+                _ = advance()
+                return .array(elements)
+            } else {
+                throw TOMLParseError(line: line, message: "Expected ',' or ']' in array")
+            }
+        }
+    }
+
+    private mutating func parseInlineTable() throws -> TOMLValue {
+        let startLine = line
+        _ = advance()
+        var table: [String: TOMLValue] = [:]
+
+        skipHorizontalWhitespace()
+        if current == "}" {
+            _ = advance()
+            return .table(table)
+        }
+
+        while true {
+            skipHorizontalWhitespace()
+            guard let scalar = current, scalar != "\n" && scalar != "\r" else {
+                throw TOMLParseError(line: startLine, message: "Unterminated inline table")
+            }
+            let keyLine = line
+            let keyPath = try parseKeyPath()
+            skipHorizontalWhitespace()
+            guard current == "=" else {
+                throw TOMLParseError(line: keyLine, message: "Expected '=' in inline table")
+            }
+            _ = advance()
+            skipHorizontalWhitespace()
+            let value = try parseValue()
+            try insertValue(value, at: keyPath, into: &table, line: keyLine)
+            skipHorizontalWhitespace()
+            if current == "," {
+                _ = advance()
+            } else if current == "}" {
+                _ = advance()
+                return .table(table)
+            } else {
+                throw TOMLParseError(line: line, message: "Expected ',' or '}' in inline table")
+            }
+        }
+    }
+
+    private mutating func parsePrimitive() throws -> TOMLValue {
+        let valueLine = line
+        var token = ""
+        while let scalar = current {
+            if scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r"
+                || scalar == "#" || scalar == "," || scalar == "]" || scalar == "}"
+            {
+                break
+            }
+            token.unicodeScalars.append(scalar)
+            index += 1
+        }
+        guard !token.isEmpty else {
+            throw TOMLParseError(line: valueLine, message: "Expected value")
+        }
+
+        if token == "true" {
+            return .boolean(true)
+        }
+        if token == "false" {
+            return .boolean(false)
+        }
+        return try parseNumber(token, line: valueLine)
+    }
+
+    private func parseNumber(_ token: String, line: Int) throws -> TOMLValue {
+        if token.hasPrefix("0x") {
+            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            guard let value = Int64(digits, radix: 16) else {
+                throw TOMLParseError(line: line, message: "Invalid hexadecimal integer '\(token)'")
+            }
+            return .integer(value)
+        }
+        if token.hasPrefix("0o") {
+            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            guard let value = Int64(digits, radix: 8) else {
+                throw TOMLParseError(line: line, message: "Invalid octal integer '\(token)'")
+            }
+            return .integer(value)
+        }
+        if token.hasPrefix("0b") {
+            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            guard let value = Int64(digits, radix: 2) else {
+                throw TOMLParseError(line: line, message: "Invalid binary integer '\(token)'")
+            }
+            return .integer(value)
+        }
+
+        let cleaned = try stripUnderscores(token, line: line)
+        if cleaned.contains(".") || cleaned.contains("e") || cleaned.contains("E") {
+            guard let value = Double(cleaned), value.isFinite else {
+                throw TOMLParseError(line: line, message: "Invalid float '\(token)'")
+            }
+            return .float(value)
+        }
+
+        guard let value = Int64(cleaned, radix: 10) else {
+            throw TOMLParseError(line: line, message: "Invalid integer '\(token)'")
+        }
+        return .integer(value)
+    }
+
+    private func stripUnderscores(_ raw: String, line: Int) throws -> String {
+        guard !raw.isEmpty else {
+            throw TOMLParseError(line: line, message: "Empty numeric literal")
+        }
+        if raw.hasPrefix("_") || raw.hasSuffix("_") || raw.contains("__") {
+            throw TOMLParseError(line: line, message: "Invalid underscore placement in '\(raw)'")
+        }
+        return String(raw.filter { $0 != "_" })
+    }
+
+    private func ensureTable(at path: [String], into dict: inout [String: TOMLValue], line: Int) throws {
+        guard let first = path.first else { return }
+        if path.count == 1 {
+            if let existing = dict[first] {
+                guard case .table = existing else {
+                    throw TOMLParseError(line: line, message: "Key '\(first)' is already defined as a non-table")
+                }
+            } else {
+                dict[first] = .table([:])
+            }
+            return
+        }
+
+        var nested: [String: TOMLValue]
+        if let existing = dict[first] {
+            guard case .table(let existingTable) = existing else {
+                throw TOMLParseError(line: line, message: "Key '\(first)' is already defined as a non-table")
+            }
+            nested = existingTable
+        } else {
+            nested = [:]
+        }
+        try ensureTable(at: Array(path.dropFirst()), into: &nested, line: line)
+        dict[first] = .table(nested)
+    }
+
+    private func insertValue(
+        _ value: TOMLValue,
+        at path: [String],
+        into dict: inout [String: TOMLValue],
+        line: Int
+    ) throws {
+        guard let first = path.first else { return }
+        if path.count == 1 {
+            if dict[first] != nil {
+                throw TOMLParseError(line: line, message: "Duplicate key '\(first)'")
+            }
+            dict[first] = value
+            return
+        }
+
+        var nested: [String: TOMLValue]
+        if let existing = dict[first] {
+            guard case .table(let existingTable) = existing else {
+                throw TOMLParseError(line: line, message: "Key '\(first)' is already defined as a non-table")
+            }
+            nested = existingTable
+        } else {
+            nested = [:]
+        }
+        try insertValue(value, at: Array(path.dropFirst()), into: &nested, line: line)
+        dict[first] = .table(nested)
+    }
+}
