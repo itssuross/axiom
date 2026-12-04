@@ -8,12 +8,31 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     public let controller: EditorController
     public let editorView: EditorView
+    public let statusBarView: StatusBarView
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
 
     public init(controller: EditorController = EditorController()) {
         self.controller = controller
         let initialRect = NSRect(origin: .zero, size: Self.defaultWindowSize)
         self.editorView = EditorView(controller: controller, frame: initialRect)
+        self.statusBarView = StatusBarView(frame: NSRect(x: 0, y: 0, width: initialRect.width, height: StatusBarView.height))
+
+        let containerView = NSView(frame: initialRect)
+        editorView.translatesAutoresizingMaskIntoConstraints = false
+        statusBarView.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(editorView)
+        containerView.addSubview(statusBarView)
+
+        NSLayoutConstraint.activate([
+            editorView.topAnchor.constraint(equalTo: containerView.topAnchor),
+            editorView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            editorView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            editorView.bottomAnchor.constraint(equalTo: statusBarView.topAnchor),
+
+            statusBarView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            statusBarView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            statusBarView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+        ])
 
         let window = NSWindow(
             contentRect: initialRect,
@@ -21,7 +40,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             backing: .buffered,
             defer: false
         )
-        window.contentView = editorView
+        window.contentView = containerView
         window.tabbingMode = .preferred
         window.minSize = NSSize(width: 480, height: 320)
         window.center()
@@ -31,6 +50,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
         controller.onStateChanged = { [weak self] in
             self?.syncWindowMetadata()
+        }
+        editorView.onSelectionChanged = { [weak self] in
+            guard let self else { return }
+            self.statusBarView.update(controller: self.controller)
         }
         syncWindowMetadata()
     }
@@ -159,6 +182,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func syncWindowMetadata() {
+        statusBarView.update(controller: controller)
         guard let window else { return }
         window.title = controller.displayTitle
         window.isDocumentEdited = controller.document.isDirty
