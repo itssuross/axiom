@@ -43,14 +43,16 @@ public final class WorkspaceController {
         projectIndex = index
 
         let newWatcher = FileSystemWatcher(rootURL: standardized) { [weak self] _ in
-            DispatchQueue.global(qos: .userInitiated).async {
+            guard let controller = self else { return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak controller] in
                 guard let updated = try? DirectoryScanner.scan(rootURL: standardized) else {
                     return
                 }
-                Task { @MainActor [weak self] in
-                    guard let self, self.watchGeneration == generation else { return }
-                    self.projectIndex = updated
-                    self.onWorkspaceChanged?()
+                guard let controller else { return }
+                Task { @MainActor in
+                    guard controller.watchGeneration == generation else { return }
+                    controller.projectIndex = updated
+                    controller.onWorkspaceChanged?()
                 }
             }
         }
