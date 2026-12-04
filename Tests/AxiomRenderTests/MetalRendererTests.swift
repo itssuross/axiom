@@ -50,7 +50,7 @@ final class MetalRendererTests: XCTestCase {
             throw XCTSkip("No Metal device available")
         }
 
-        XCTAssertEqual(MemoryLayout<RectInstance>.stride, 32)
+        XCTAssertEqual(MemoryLayout<RectInstance>.stride, 48)
         XCTAssertEqual(MemoryLayout<GlyphInstance>.stride, 64)
 
         let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
