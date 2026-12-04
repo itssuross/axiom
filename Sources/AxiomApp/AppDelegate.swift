@@ -1,12 +1,15 @@
 import AppKit
 import AxiomCore
+import Foundation
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [EditorWindowController] = []
+    private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
 
-    public init(initialFileURLs: [URL] = []) {
+    public init(initialDirectoryURL: URL? = nil, initialFileURLs: [URL] = []) {
+        self.initialDirectoryURL = initialDirectoryURL
         self.initialFileURLs = initialFileURLs
         super.init()
     }
@@ -14,12 +17,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
 
-        if initialFileURLs.isEmpty {
-            openWindow(url: nil)
-        } else {
-            for url in initialFileURLs {
-                openWindow(url: url)
+        if let initialDirectoryURL {
+            let windowController = openWindow(url: nil)
+            windowController.openDirectory(at: initialDirectoryURL)
+            for fileURL in initialFileURLs {
+                windowController.openFile(at: fileURL)
             }
+        } else if !initialFileURLs.isEmpty {
+            let windowController = openWindow(url: nil)
+            for url in initialFileURLs {
+                windowController.openURL(url)
+            }
+        } else {
+            openWindow(url: nil)
         }
 
         NSApp.activate()
@@ -27,7 +37,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            openWindow(url: url)
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                openWindow(url: url)
+            } else if let existing = activeWindowController() {
+                existing.openFile(at: url)
+                existing.window?.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(url: url)
+            }
         }
         NSApp.activate()
     }
@@ -39,6 +57,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    @objc public func newWindow(_ sender: Any?) {
+        openWindow(url: nil)
+    }
+
     @objc public func newDocument(_ sender: Any?) {
         openWindow(url: nil)
     }
@@ -46,7 +68,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc public func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
@@ -63,7 +85,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         windowControllers.append(windowController)
 
         if let url {
-            windowController.openFile(at: url)
+            windowController.openURL(url)
         }
         windowController.showWindow(nil)
         if let window = windowController.window {
@@ -71,6 +93,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             window.makeFirstResponder(windowController.editorView)
         }
         return windowController
+    }
+
+    private func activeWindowController() -> EditorWindowController? {
+        if let keyWindow = NSApp.keyWindow,
+           let match = windowControllers.first(where: { $0.window === keyWindow })
+        {
+            return match
+        }
+        return windowControllers.last
     }
 
     private func buildMainMenu() {
@@ -94,8 +125,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "New", action: #selector(newDocument(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "New Tab", action: #selector(EditorWindowController.newTab(_:)), keyEquivalent: "t")
+        let newWindowItem = NSMenuItem(
+            title: "New Window",
+            action: #selector(newWindow(_:)),
+            keyEquivalent: "N"
+        )
+        newWindowItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(newWindowItem)
         fileMenu.addItem(withTitle: "Open…", action: #selector(EditorWindowController.openDocument(_:)), keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.showQuickOpen(_:)), keyEquivalent: "p")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Save", action: #selector(EditorWindowController.saveDocument(_:)), keyEquivalent: "s")
         let saveAsItem = NSMenuItem(
@@ -106,7 +145,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         saveAsItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(saveAsItem)
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenu.addItem(
+            withTitle: "Close Tab",
+            action: #selector(EditorWindowController.closeCurrentTab(_:)),
+            keyEquivalent: "w"
+        )
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -131,6 +174,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(
+            withTitle: "Toggle Sidebar",
+            action: #selector(EditorWindowController.toggleSidebar(_:)),
+            keyEquivalent: "b"
+        )
+        viewMenu.addItem(
+            withTitle: "Toggle File Tree",
+            action: #selector(EditorWindowController.toggleSidebar(_:)),
+            keyEquivalent: "1"
+        )
+        viewMenu.addItem(.separator())
+        let nextTabItem = NSMenuItem(
+            title: "Next Tab",
+            action: #selector(EditorWindowController.selectNextTab(_:)),
+            keyEquivalent: "]"
+        )
+        nextTabItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(nextTabItem)
+        let prevTabItem = NSMenuItem(
+            title: "Previous Tab",
+            action: #selector(EditorWindowController.selectPreviousTab(_:)),
+            keyEquivalent: "["
+        )
+        prevTabItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(prevTabItem)
+        viewMenu.addItem(.separator())
         let toggleThemeItem = NSMenuItem(
             title: "Toggle Theme",
             action: #selector(EditorWindowController.toggleTheme(_:)),
