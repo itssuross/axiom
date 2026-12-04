@@ -1,0 +1,707 @@
+import AppKit
+import AxiomCore
+import AxiomRender
+import Dispatch
+import Metal
+import QuartzCore
+
+@MainActor
+public final class EditorView: NSView, NSTextInputClient {
+    private static let cursorBlinkInterval: TimeInterval = 0.53
+    private static let minFontSize: Double = 8.0
+    private static let maxFontSize: Double = 72.0
+
+    public let controller: EditorController
+    public private(set) var viewport: EditorViewport
+
+    private var renderer: MetalEditorRenderer?
+    private var defaultFontSize: Double
+    private var cursorVisible: Bool = true
+    private var blinkTimer: Timer?
+    private var needsRender: Bool = false
+
+    private var dragAnchorOffset: Int?
+    private var isOptionDrag: Bool = false
+
+    private var markedTextByteRange: Range<Int>?
+    private var markedRangeUTF16: NSRange = NSRange(location: NSNotFound, length: 0)
+
+    public init(controller: EditorController, frame frameRect: NSRect = .zero) {
+        self.controller = controller
+        self.defaultFontSize = controller.config.fontSize
+        let initialMetrics = FontMetrics(config: controller.config, backingScaleFactor: 2.0)
+        self.viewport = EditorViewport(
+            viewportSize: frameRect.size,
+            scrollOffset: .zero,
+            metrics: initialMetrics,
+            showLineNumbers: controller.config.showLineNumbers
+        )
+
+        if let device = MTLCreateSystemDefaultDevice() {
+            self.renderer = try? MetalEditorRenderer(device: device, metrics: initialMetrics)
+        }
+
+        super.init(frame: frameRect)
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .duringViewResize
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    public override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    public override func makeBackingLayer() -> CALayer {
+        let metalLayer = CAMetalLayer()
+        metalLayer.device = renderer?.device ?? MTLCreateSystemDefaultDevice()
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.displaySyncEnabled = true
+        metalLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+        return metalLayer
+    }
+
+    private var metalLayer: CAMetalLayer? {
+        layer as? CAMetalLayer
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            stopBlinkTimer()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        syncBackingScaleAndMetrics()
+        updateDrawableSize()
+        startBlinkTimer()
+        requestRender()
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncBackingScaleAndMetrics()
+        updateDrawableSize()
+        requestRender()
+    }
+
+    public override func layout() {
+        super.layout()
+        updateDrawableSize()
+        renderNow()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            resetCursorBlink()
+            requestRender()
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            stopBlinkTimer()
+            cursorVisible = false
+            requestRender()
+        }
+        return resigned
+    }
+
+    public func reloadFromController() {
+        let lineCount = controller.document.rope.lineCount
+        viewport.scrollOffset = viewport.clampedScrollOffset(viewport.scrollOffset, lineCount: lineCount)
+        unmarkText()
+        resetCursorBlink()
+        requestRender()
+    }
+
+    public func requestRender() {
+        guard !needsRender else { return }
+        needsRender = true
+        Task { @MainActor [weak self] in
+            self?.renderIfNeeded()
+        }
+    }
+
+    public func zoomIn() {
+        applyFontSize(controller.config.fontSize + 1.0)
+    }
+
+    public func zoomOut() {
+        applyFontSize(controller.config.fontSize - 1.0)
+    }
+
+    public func resetZoom() {
+        applyFontSize(defaultFontSize)
+    }
+
+    private func applyFontSize(_ size: Double) {
+        let clamped = min(max(size, Self.minFontSize), Self.maxFontSize)
+        guard clamped != controller.config.fontSize else { return }
+        controller.config.fontSize = clamped
+        rebuildMetrics(scale: currentBackingScale)
+        controller.notifyStateChanged()
+        requestRender()
+    }
+
+    private var currentBackingScale: CGFloat {
+        window?.backingScaleFactor ?? viewport.metrics.backingScaleFactor
+    }
+
+    private func syncBackingScaleAndMetrics() {
+        let scale = currentBackingScale
+        metalLayer?.contentsScale = scale
+        if scale != viewport.metrics.backingScaleFactor {
+            rebuildMetrics(scale: scale)
+        }
+    }
+
+    private func rebuildMetrics(scale: CGFloat) {
+        let newMetrics = FontMetrics(config: controller.config, backingScaleFactor: scale)
+        renderer?.atlas.reset(metrics: newMetrics)
+        let lineCount = controller.document.rope.lineCount
+        var updated = EditorViewport(
+            viewportSize: bounds.size,
+            scrollOffset: viewport.scrollOffset,
+            metrics: newMetrics,
+            showLineNumbers: controller.config.showLineNumbers
+        )
+        updated.scrollOffset = updated.clampedScrollOffset(updated.scrollOffset, lineCount: lineCount)
+        viewport = updated
+    }
+
+    private func updateDrawableSize() {
+        viewport.viewportSize = bounds.size
+        let lineCount = controller.document.rope.lineCount
+        viewport.scrollOffset = viewport.clampedScrollOffset(viewport.scrollOffset, lineCount: lineCount)
+
+        guard let metalLayer else { return }
+        let scale = currentBackingScale
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(
+            width: max(1.0, round(bounds.width * scale)),
+            height: max(1.0, round(bounds.height * scale))
+        )
+    }
+
+    private func renderIfNeeded() {
+        guard needsRender else { return }
+        renderNow()
+    }
+
+    private func renderNow() {
+        needsRender = false
+        guard bounds.width > 0, bounds.height > 0,
+            let renderer,
+            let metalLayer,
+            let drawable = metalLayer.nextDrawable()
+        else {
+            return
+        }
+
+        renderer.render(
+            document: controller.document,
+            viewport: viewport,
+            theme: controller.theme,
+            cursorVisible: cursorVisible,
+            to: drawable
+        )
+    }
+
+    private func startBlinkTimer() {
+        stopBlinkTimer()
+        let timer = Timer(timeInterval: Self.cursorBlinkInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.cursorVisible.toggle()
+                self.requestRender()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        blinkTimer = timer
+    }
+
+    private func stopBlinkTimer() {
+        blinkTimer?.invalidate()
+        blinkTimer = nil
+    }
+
+    private func resetCursorBlink() {
+        cursorVisible = true
+        if window != nil {
+            startBlinkTimer()
+        }
+    }
+
+    private func ensurePrimaryCaretVisible() {
+        let rope = controller.document.rope
+        let head = controller.document.selections.primary.head
+        let point = rope.point(forByteOffset: min(max(head, 0), rope.byteCount))
+        viewport.ensureVisible(point: point, lineCount: rope.lineCount)
+    }
+
+    // AppKit uses a bottom-left origin; EditorViewport uses a top-left origin.
+    private func viewportPoint(fromWindowPoint windowPoint: NSPoint) -> CGPoint {
+        let local = convert(windowPoint, from: nil)
+        return CGPoint(x: local.x, y: bounds.height - local.y)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        unmarkText()
+
+        let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
+        let rope = controller.document.rope
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let offset = rope.byteOffset(for: textPoint)
+
+        if event.modifierFlags.contains(.option) {
+            controller.document.selections = controller.document.selections.adding(.caret(at: offset))
+            dragAnchorOffset = offset
+            isOptionDrag = true
+        } else if event.clickCount >= 3 {
+            let range = rope.lineByteRange(at: textPoint.line)
+            controller.document.selections = SelectionSet([Selection(anchor: range.lowerBound, head: range.upperBound)], primaryIndex: 0)
+            dragAnchorOffset = nil
+            isOptionDrag = false
+        } else if event.clickCount == 2 {
+            let wordRange = wordByteRange(at: offset, in: rope)
+            controller.document.selections = SelectionSet([Selection(anchor: wordRange.lowerBound, head: wordRange.upperBound)], primaryIndex: 0)
+            dragAnchorOffset = nil
+            isOptionDrag = false
+        } else if event.modifierFlags.contains(.shift) {
+            let anchor = controller.document.selections.primary.anchor
+            controller.document.selections = SelectionSet([Selection(anchor: anchor, head: offset)], primaryIndex: 0)
+            dragAnchorOffset = anchor
+            isOptionDrag = false
+        } else {
+            controller.document.selections = .caret(at: offset)
+            dragAnchorOffset = offset
+            isOptionDrag = false
+        }
+
+        resetCursorBlink()
+        requestRender()
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let anchor = dragAnchorOffset else { return }
+
+        let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
+        let rope = controller.document.rope
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let offset = rope.byteOffset(for: textPoint)
+
+        if isOptionDrag {
+            var list = controller.document.selections.selections
+            let primaryIndex = controller.document.selections.primaryIndex
+            list[primaryIndex] = Selection(anchor: anchor, head: offset)
+            controller.document.selections = SelectionSet(list, primaryIndex: primaryIndex)
+        } else {
+            controller.document.selections = SelectionSet([Selection(anchor: anchor, head: offset)], primaryIndex: 0)
+        }
+
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        requestRender()
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        dragAnchorOffset = nil
+        isOptionDrag = false
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        let deltaX: CGFloat
+        let deltaY: CGFloat
+        if event.hasPreciseScrollingDeltas {
+            deltaX = -event.scrollingDeltaX
+            deltaY = -event.scrollingDeltaY
+        } else {
+            deltaX = -event.scrollingDeltaX * viewport.metrics.cellWidthPoints * 3.0
+            deltaY = -event.scrollingDeltaY * viewport.metrics.lineHeightPoints * 3.0
+        }
+
+        let target = CGPoint(
+            x: viewport.scrollOffset.x + deltaX,
+            y: viewport.scrollOffset.y + deltaY
+        )
+        let clamped = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+        guard clamped != viewport.scrollOffset else { return }
+        viewport.scrollOffset = clamped
+        requestRender()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        resetCursorBlink()
+        interpretKeyEvents([event])
+    }
+
+    @objc public func copy(_ sender: Any?) {
+        let rope = controller.document.rope
+        let active = controller.document.selections.clamped(to: rope.byteCount).selections
+        let nonEmpty = active.filter { !$0.isCaret }
+        guard !nonEmpty.isEmpty else { return }
+
+        let joined = nonEmpty.map { rope.slice(byteRange: $0.range) }.joined(separator: "\n")
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(joined, forType: .string)
+    }
+
+    @objc public func cut(_ sender: Any?) {
+        let active = controller.document.selections.clamped(to: controller.document.rope.byteCount).selections
+        guard active.contains(where: { !$0.isCaret }) else { return }
+
+        copy(sender)
+        controller.document.insertText("", timestampNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        controller.notifyStateChanged()
+        requestRender()
+    }
+
+    @objc public func paste(_ sender: Any?) {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            return
+        }
+        unmarkText()
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let selectionCount = controller.document.selections.selections.count
+
+        if selectionCount > 1 && lines.count == selectionCount {
+            let clamped = controller.document.selections.clamped(to: controller.document.rope.byteCount)
+            var updatedCarets: [Selection] = []
+            updatedCarets.reserveCapacity(selectionCount)
+            var delta = 0
+            for (index, selection) in clamped.selections.enumerated() {
+                let shiftedRange = (selection.start + delta)..<(selection.end + delta)
+                let replacement = lines[index]
+                controller.document.selections = SelectionSet([Selection(anchor: shiftedRange.lowerBound, head: shiftedRange.upperBound)], primaryIndex: 0)
+                controller.document.insertText(replacement, timestampNanoseconds: now)
+                let newOffset = shiftedRange.lowerBound + replacement.utf8.count
+                updatedCarets.append(.caret(at: newOffset))
+                delta += replacement.utf8.count - selection.range.count
+            }
+            controller.document.selections = SelectionSet(updatedCarets, primaryIndex: clamped.primaryIndex)
+        } else {
+            controller.document.insertText(text, timestampNanoseconds: now)
+        }
+
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        controller.notifyStateChanged()
+        requestRender()
+    }
+
+    public override func selectAll(_ sender: Any?) {
+        unmarkText()
+        controller.document.selectAll()
+        resetCursorBlink()
+        requestRender()
+    }
+
+    public override func doCommand(by selector: Selector) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        var didMutateDocument = false
+        var handled = true
+
+        switch selector {
+        case #selector(NSResponder.moveLeft(_:)):
+            controller.document.moveLeft(extendingSelection: false)
+        case #selector(NSResponder.moveLeftAndModifySelection(_:)):
+            controller.document.moveLeft(extendingSelection: true)
+        case #selector(NSResponder.moveRight(_:)):
+            controller.document.moveRight(extendingSelection: false)
+        case #selector(NSResponder.moveRightAndModifySelection(_:)):
+            controller.document.moveRight(extendingSelection: true)
+        case #selector(NSResponder.moveUp(_:)):
+            controller.document.moveUp(extendingSelection: false)
+        case #selector(NSResponder.moveUpAndModifySelection(_:)):
+            controller.document.moveUp(extendingSelection: true)
+        case #selector(NSResponder.moveDown(_:)):
+            controller.document.moveDown(extendingSelection: false)
+        case #selector(NSResponder.moveDownAndModifySelection(_:)):
+            controller.document.moveDown(extendingSelection: true)
+        case #selector(NSResponder.moveToBeginningOfLine(_:)),
+            #selector(NSResponder.moveToLeftEndOfLine(_:)),
+            #selector(NSResponder.moveToBeginningOfParagraph(_:)):
+            controller.document.moveToLineStart(extendingSelection: false)
+        case #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
+            #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
+            #selector(NSResponder.moveToBeginningOfParagraphAndModifySelection(_:)):
+            controller.document.moveToLineStart(extendingSelection: true)
+        case #selector(NSResponder.moveToEndOfLine(_:)),
+            #selector(NSResponder.moveToRightEndOfLine(_:)),
+            #selector(NSResponder.moveToEndOfParagraph(_:)):
+            controller.document.moveToLineEnd(extendingSelection: false)
+        case #selector(NSResponder.moveToEndOfLineAndModifySelection(_:)),
+            #selector(NSResponder.moveToRightEndOfLineAndModifySelection(_:)),
+            #selector(NSResponder.moveToEndOfParagraphAndModifySelection(_:)):
+            controller.document.moveToLineEnd(extendingSelection: true)
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)):
+            controller.document.moveToDocumentStart(extendingSelection: false)
+        case #selector(NSResponder.moveToBeginningOfDocumentAndModifySelection(_:)):
+            controller.document.moveToDocumentStart(extendingSelection: true)
+        case #selector(NSResponder.moveToEndOfDocument(_:)):
+            controller.document.moveToDocumentEnd(extendingSelection: false)
+        case #selector(NSResponder.moveToEndOfDocumentAndModifySelection(_:)):
+            controller.document.moveToDocumentEnd(extendingSelection: true)
+        case #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            controller.document.insertNewline(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.insertTab(_:)),
+            #selector(NSResponder.insertTabIgnoringFieldEditor(_:)):
+            controller.document.insertTab(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.deleteBackward(_:)):
+            controller.document.deleteBackward(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.deleteForward(_:)):
+            controller.document.deleteForward(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.selectAll(_:)):
+            controller.document.selectAll()
+        case #selector(NSResponder.cancelOperation(_:)):
+            let primaryHead = controller.document.selections.primary.head
+            controller.document.selections = .caret(at: primaryHead)
+        case #selector(NSResponder.pageUp(_:)):
+            let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y - viewport.viewportSize.height)
+            viewport.scrollOffset = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+            requestRender()
+            return
+        case #selector(NSResponder.pageDown(_:)):
+            let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y + viewport.viewportSize.height)
+            viewport.scrollOffset = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+            requestRender()
+            return
+        default:
+            handled = false
+        }
+
+        if handled {
+            ensurePrimaryCaretVisible()
+            resetCursorBlink()
+            if didMutateDocument {
+                controller.notifyStateChanged()
+            }
+            requestRender()
+        } else {
+            super.doCommand(by: selector)
+        }
+    }
+
+    public func insertText(_ string: Any, replacementRange: NSRange) {
+        let text: String
+        if let plain = string as? String {
+            text = plain
+        } else if let attributed = string as? NSAttributedString {
+            text = attributed.string
+        } else {
+            return
+        }
+
+        applyReplacementRangeIfNeeded(replacementRange)
+        clearMarkedRange()
+
+        controller.document.insertText(text, timestampNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        controller.notifyStateChanged()
+        requestRender()
+    }
+
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text: String
+        if let plain = string as? String {
+            text = plain
+        } else if let attributed = string as? NSAttributedString {
+            text = attributed.string
+        } else {
+            return
+        }
+
+        applyReplacementRangeIfNeeded(replacementRange)
+        let startByteOffset = controller.document.selections.primary.start
+        controller.document.insertText(text, timestampNanoseconds: DispatchTime.now().uptimeNanoseconds)
+
+        if text.isEmpty {
+            clearMarkedRange()
+        } else {
+            let endByteOffset = startByteOffset + text.utf8.count
+            markedTextByteRange = startByteOffset..<endByteOffset
+            let rope = controller.document.rope
+            let utf16Start = rope.utf16Offset(forByteOffset: startByteOffset)
+            let utf16End = rope.utf16Offset(forByteOffset: endByteOffset)
+            markedRangeUTF16 = NSRange(location: utf16Start, length: utf16End - utf16Start)
+
+            if selectedRange.location != NSNotFound {
+                let selStartUTF16 = min(utf16End, utf16Start + selectedRange.location)
+                let selEndUTF16 = min(utf16End, selStartUTF16 + selectedRange.length)
+                let selStartByte = rope.byteOffset(forUTF16Offset: selStartUTF16)
+                let selEndByte = rope.byteOffset(forUTF16Offset: selEndUTF16)
+                controller.document.selections = SelectionSet([Selection(anchor: selStartByte, head: selEndByte)], primaryIndex: 0)
+            }
+        }
+
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        controller.notifyStateChanged()
+        requestRender()
+    }
+
+    public func unmarkText() {
+        clearMarkedRange()
+    }
+
+    public func selectedRange() -> NSRange {
+        let rope = controller.document.rope
+        let primary = controller.document.selections.primary.clamped(to: rope.byteCount)
+        let start = rope.utf16Offset(forByteOffset: primary.start)
+        let end = rope.utf16Offset(forByteOffset: primary.end)
+        return NSRange(location: start, length: end - start)
+    }
+
+    public func markedRange() -> NSRange {
+        markedRangeUTF16
+    }
+
+    public func hasMarkedText() -> Bool {
+        markedTextByteRange != nil
+    }
+
+    public func attributedSubstring(
+        forProposedRange range: NSRange,
+        actualRange: NSRangePointer?
+    ) -> NSAttributedString? {
+        let rope = controller.document.rope
+        let totalUTF16 = rope.utf16Count
+        guard range.location != NSNotFound, range.location <= totalUTF16 else {
+            return nil
+        }
+
+        let startUTF16 = max(0, range.location)
+        let endUTF16 = min(totalUTF16, startUTF16 + max(0, range.length))
+        actualRange?.pointee = NSRange(location: startUTF16, length: endUTF16 - startUTF16)
+
+        let startByte = rope.byteOffset(forUTF16Offset: startUTF16)
+        let endByte = rope.byteOffset(forUTF16Offset: endUTF16)
+        return NSAttributedString(string: rope.slice(byteRange: startByte..<endByte))
+    }
+
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        []
+    }
+
+    public func firstRect(
+        forCharacterRange range: NSRange,
+        actualRange: NSRangePointer?
+    ) -> NSRect {
+        let rope = controller.document.rope
+        let clampedLocation = min(max(0, range.location == NSNotFound ? 0 : range.location), rope.utf16Count)
+        actualRange?.pointee = NSRange(location: clampedLocation, length: 0)
+
+        let byteOffset = rope.byteOffset(forUTF16Offset: clampedLocation)
+        let point = rope.point(forByteOffset: byteOffset)
+        let screenRect = viewport.screenRect(
+            forLine: point.line,
+            columnRange: point.utf8Column..<(point.utf8Column + 1),
+            lineCount: rope.lineCount
+        )
+
+        // Flip viewport top-left rect back to AppKit bottom-left view coordinates before converting to screen space.
+        let viewRect = NSRect(
+            x: screenRect.x,
+            y: bounds.height - (screenRect.y + screenRect.height),
+            width: screenRect.width,
+            height: screenRect.height
+        )
+        let windowRect = convert(viewRect, to: nil)
+        return window?.convertToScreen(windowRect) ?? windowRect
+    }
+
+    public func characterIndex(for point: NSPoint) -> Int {
+        guard let window else { return 0 }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        let vpPoint = viewportPoint(fromWindowPoint: windowPoint)
+        let rope = controller.document.rope
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let byteOffset = rope.byteOffset(for: textPoint)
+        return rope.utf16Offset(forByteOffset: byteOffset)
+    }
+
+    private func applyReplacementRangeIfNeeded(_ replacementRange: NSRange) {
+        let rope = controller.document.rope
+        if replacementRange.location != NSNotFound {
+            let startUTF16 = min(max(0, replacementRange.location), rope.utf16Count)
+            let endUTF16 = min(rope.utf16Count, startUTF16 + max(0, replacementRange.length))
+            let startByte = rope.byteOffset(forUTF16Offset: startUTF16)
+            let endByte = rope.byteOffset(forUTF16Offset: endUTF16)
+            controller.document.selections = SelectionSet([Selection(anchor: startByte, head: endByte)], primaryIndex: 0)
+        } else if let marked = markedTextByteRange {
+            let clampedStart = min(max(0, marked.lowerBound), rope.byteCount)
+            let clampedEnd = min(max(clampedStart, marked.upperBound), rope.byteCount)
+            controller.document.selections = SelectionSet([Selection(anchor: clampedStart, head: clampedEnd)], primaryIndex: 0)
+        }
+    }
+
+    private func clearMarkedRange() {
+        markedTextByteRange = nil
+        markedRangeUTF16 = NSRange(location: NSNotFound, length: 0)
+    }
+
+    private func wordByteRange(at offset: Int, in rope: Rope) -> Range<Int> {
+        let point = rope.point(forByteOffset: offset)
+        let lineRange = rope.lineByteRange(at: point.line)
+        let lineText = rope.line(at: point.line)
+        let scalars = Array(lineText.unicodeScalars)
+        guard !scalars.isEmpty else {
+            return offset..<offset
+        }
+
+        var byteOffsets: [Int] = []
+        byteOffsets.reserveCapacity(scalars.count + 1)
+        var running = lineRange.lowerBound
+        for scalar in scalars {
+            byteOffsets.append(running)
+            running += scalar.utf8.count
+        }
+        byteOffsets.append(running)
+
+        var scalarIndex = 0
+        while scalarIndex < scalars.count && byteOffsets[scalarIndex + 1] <= offset {
+            scalarIndex += 1
+        }
+        if scalarIndex >= scalars.count {
+            scalarIndex = scalars.count - 1
+        }
+
+        let targetIsWord = Self.isWordScalar(scalars[scalarIndex])
+        var startIndex = scalarIndex
+        while startIndex > 0 && Self.isWordScalar(scalars[startIndex - 1]) == targetIsWord {
+            startIndex -= 1
+        }
+        var endIndex = scalarIndex + 1
+        while endIndex < scalars.count && Self.isWordScalar(scalars[endIndex]) == targetIsWord {
+            endIndex += 1
+        }
+        return byteOffsets[startIndex]..<byteOffsets[endIndex]
+    }
+
+    private static func isWordScalar(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "_" || CharacterSet.alphanumerics.contains(scalar)
+    }
+}
