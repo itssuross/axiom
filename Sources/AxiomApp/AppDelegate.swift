@@ -169,8 +169,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Paste", action: #selector(EditorView.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let completeItem = NSMenuItem(
+            title: "Complete",
+            action: #selector(EditorWindowController.triggerCompletion(_:)),
+            keyEquivalent: " "
+        )
+        completeItem.keyEquivalentModifierMask = [.control]
+        editMenu.addItem(completeItem)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
+
+        let navigateMenuItem = NSMenuItem()
+        let navigateMenu = NSMenu(title: "Navigate")
+        let showHoverItem = NSMenuItem(
+            title: "Show Hover",
+            action: #selector(EditorWindowController.showHover(_:)),
+            keyEquivalent: String(UnicodeScalar(NSF1FunctionKey)!)
+        )
+        showHoverItem.keyEquivalentModifierMask = []
+        navigateMenu.addItem(showHoverItem)
+        let goToDefinitionItem = NSMenuItem(
+            title: "Go to Definition",
+            action: #selector(EditorWindowController.goToDefinition(_:)),
+            keyEquivalent: String(UnicodeScalar(NSF12FunctionKey)!)
+        )
+        goToDefinitionItem.keyEquivalentModifierMask = []
+        navigateMenu.addItem(goToDefinitionItem)
+        navigateMenuItem.submenu = navigateMenu
+        mainMenu.addItem(navigateMenuItem)
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
