@@ -1,0 +1,169 @@
+import AxiomCore
+import CoreGraphics
+import Foundation
+import simd
+
+public struct ViewportRect: Sendable, Equatable {
+    public let x: CGFloat
+    public let y: CGFloat
+    public let width: CGFloat
+    public let height: CGFloat
+
+    public init(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public var simd4: SIMD4<Float> {
+        SIMD4<Float>(Float(x), Float(y), Float(width), Float(height))
+    }
+}
+
+public struct EditorViewport: Sendable, Equatable {
+    public var viewportSize: CGSize
+    public var scrollOffset: CGPoint
+    public let metrics: FontMetrics
+    public let showLineNumbers: Bool
+
+    private static let gutterHorizontalPaddingCells = 2
+
+    public init(
+        viewportSize: CGSize,
+        scrollOffset: CGPoint = .zero,
+        metrics: FontMetrics,
+        showLineNumbers: Bool = true
+    ) {
+        self.viewportSize = viewportSize
+        self.scrollOffset = CGPoint(x: max(0, scrollOffset.x), y: max(0, scrollOffset.y))
+        self.metrics = metrics
+        self.showLineNumbers = showLineNumbers
+    }
+
+    public func gutterWidth(lineCount: Int) -> CGFloat {
+        guard showLineNumbers else {
+            return 0
+        }
+        let digits = max(3, Self.digitCount(max(1, lineCount)))
+        let totalCells = digits + Self.gutterHorizontalPaddingCells
+        let rawWidth = CGFloat(totalCells) * metrics.cellWidthPoints
+        return snapToPixelGrid(rawWidth)
+    }
+
+    public var textAreaOriginX: CGFloat {
+        textAreaOriginX(lineCount: 1)
+    }
+
+    public func textAreaOriginX(lineCount: Int) -> CGFloat {
+        snapToPixelGrid(gutterWidth(lineCount: lineCount) + metrics.cellWidthPoints)
+    }
+
+    public func visibleLineRange(lineCount: Int) -> Range<Int> {
+        guard lineCount > 0, viewportSize.height > 0 else {
+            return 0..<0
+        }
+        let lineHeight = metrics.lineHeightPoints
+        let topY = max(0, scrollOffset.y)
+        let bottomY = max(topY, scrollOffset.y + viewportSize.height)
+        let firstVisible = Int(floor(topY / lineHeight))
+        let lastVisibleExclusive = Int(ceil(bottomY / lineHeight))
+        let start = max(0, min(lineCount, firstVisible - 1))
+        let end = max(start, min(lineCount, lastVisibleExclusive + 1))
+        return start..<end
+    }
+
+    public func maxScrollY(lineCount: Int) -> CGFloat {
+        let contentHeight = CGFloat(max(0, lineCount)) * metrics.lineHeightPoints
+        return max(0, contentHeight - viewportSize.height)
+    }
+
+    public func clampedScrollOffset(_ offset: CGPoint, lineCount: Int) -> CGPoint {
+        CGPoint(
+            x: max(0, offset.x),
+            y: min(max(0, offset.y), maxScrollY(lineCount: lineCount))
+        )
+    }
+
+    public mutating func ensureVisible(point: TextPoint, lineCount: Int) {
+        guard lineCount > 0 else {
+            scrollOffset = .zero
+            return
+        }
+
+        let clampedLine = max(0, min(lineCount - 1, point.line))
+        let lineTop = CGFloat(clampedLine) * metrics.lineHeightPoints
+        let lineBottom = lineTop + metrics.lineHeightPoints
+
+        var nextOffset = scrollOffset
+        if lineTop < nextOffset.y {
+            nextOffset.y = lineTop
+        } else if lineBottom > nextOffset.y + viewportSize.height {
+            nextOffset.y = lineBottom - viewportSize.height
+        }
+
+        let originX = textAreaOriginX(lineCount: lineCount)
+        let textViewportWidth = max(0, viewportSize.width - originX)
+        if textViewportWidth > 0 {
+            let caretX = CGFloat(max(0, point.utf8Column)) * metrics.cellWidthPoints
+            let caretRight = caretX + metrics.cellWidthPoints
+            if caretX < nextOffset.x {
+                nextOffset.x = caretX
+            } else if caretRight > nextOffset.x + textViewportWidth {
+                nextOffset.x = caretRight - textViewportWidth
+            }
+        }
+
+        scrollOffset = clampedScrollOffset(nextOffset, lineCount: lineCount)
+    }
+
+    public func screenRect(
+        forLine line: Int,
+        columnRange: Range<Int>,
+        lineCount: Int
+    ) -> ViewportRect {
+        let originX = textAreaOriginX(lineCount: lineCount)
+        let x = originX + CGFloat(columnRange.lowerBound) * metrics.cellWidthPoints - scrollOffset.x
+        let y = CGFloat(line) * metrics.lineHeightPoints - scrollOffset.y
+        let width = CGFloat(columnRange.count) * metrics.cellWidthPoints
+        let height = metrics.lineHeightPoints
+        return ViewportRect(x: x, y: y, width: width, height: height)
+    }
+
+    public func textPoint(at viewPoint: CGPoint, in rope: Rope) -> TextPoint {
+        let lineCount = rope.lineCount
+        let rawLine = Int(floor((viewPoint.y + scrollOffset.y) / metrics.lineHeightPoints))
+        let line = max(0, min(lineCount - 1, rawLine))
+
+        let originX = textAreaOriginX(lineCount: lineCount)
+        let textX = viewPoint.x + scrollOffset.x - originX
+        let targetColumn = max(0, Int(round(textX / metrics.cellWidthPoints)))
+
+        let lineText = rope.line(at: line)
+        var currentColumn = 0
+        var utf8Offset = 0
+        for scalar in lineText.unicodeScalars {
+            if currentColumn >= targetColumn {
+                break
+            }
+            utf8Offset += scalar.utf8.count
+            currentColumn += 1
+        }
+        return TextPoint(line: line, utf8Column: utf8Offset)
+    }
+
+    private func snapToPixelGrid(_ value: CGFloat) -> CGFloat {
+        let scale = metrics.backingScaleFactor
+        return round(value * scale) / scale
+    }
+
+    private static func digitCount(_ value: Int) -> Int {
+        var remaining = max(1, value)
+        var digits = 0
+        while remaining > 0 {
+            remaining /= 10
+            digits += 1
+        }
+        return digits
+    }
+}
