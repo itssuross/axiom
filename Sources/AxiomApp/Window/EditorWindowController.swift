@@ -41,6 +41,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             defer: false
         )
         window.contentView = containerView
+        window.titlebarAppearsTransparent = true
         window.tabbingMode = .preferred
         window.minSize = NSSize(width: 480, height: 320)
         window.center()
@@ -191,6 +192,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         if window.appearance?.name != appearanceName {
             window.appearance = NSAppearance(named: appearanceName)
         }
+        let bg = controller.theme.background
+        window.backgroundColor = NSColor(
+            srgbRed: CGFloat(bg.r),
+            green: CGFloat(bg.g),
+            blue: CGFloat(bg.b),
+            alpha: CGFloat(bg.a)
+        )
     }
 
     private func presentErrorAlert(title: String, error: Error) {
