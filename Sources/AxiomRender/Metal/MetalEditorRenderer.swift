@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomSyntax
 import CoreGraphics
 import Foundation
 import Metal
@@ -68,6 +69,7 @@ public final class MetalEditorRenderer {
         viewport: EditorViewport,
         theme: EditorTheme,
         cursorVisible: Bool = true,
+        syntaxTokens: [Int: [SyntaxToken]] = [:],
         to drawable: CAMetalDrawable
     ) {
         let frames = FrameInstanceBuilder.build(
@@ -75,7 +77,8 @@ public final class MetalEditorRenderer {
             viewport: viewport,
             theme: theme,
             atlas: atlas,
-            cursorVisible: cursorVisible
+            cursorVisible: cursorVisible,
+            syntaxTokens: syntaxTokens
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -98,7 +101,8 @@ public final class MetalEditorRenderer {
         document: TextDocument,
         viewport: EditorViewport,
         theme: EditorTheme,
-        cursorVisible: Bool = true
+        cursorVisible: Bool = true,
+        syntaxTokens: [Int: [SyntaxToken]] = [:]
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
@@ -124,7 +128,8 @@ public final class MetalEditorRenderer {
             viewport: viewport,
             theme: theme,
             atlas: atlas,
-            cursorVisible: cursorVisible
+            cursorVisible: cursorVisible,
+            syntaxTokens: syntaxTokens
         )
 
         encodeFrame(
