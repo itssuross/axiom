@@ -5,11 +5,12 @@ struct ViewportUniforms {
     float2 viewportSize;
 };
 
-// Layout must match Swift RectInstance (32-byte stride, 16-byte alignment).
+// Layout must match Swift RectInstance (48-byte stride, 16-byte alignment).
 struct RectInstance {
     float2 origin;
     float2 size;
     float4 color;
+    uint4 flags;
 };
 
 // Layout must match Swift GlyphInstance (64-byte stride, 16-byte alignment).
@@ -27,7 +28,10 @@ struct GlyphInstance {
 
 struct RectVertexOut {
     float4 position [[position]];
+    float2 localPos;
+    float2 quadSize [[flat]];
     float4 color;
+    uint4 flags [[flat]];
 };
 
 struct GlyphVertexOut {
@@ -63,11 +67,24 @@ vertex RectVertexOut rect_vertex(
 
     RectVertexOut out;
     out.position = pointToNDC(point, uniforms.viewportSize);
+    out.localPos = corner * instance.size;
+    out.quadSize = instance.size;
     out.color = instance.color;
+    out.flags = instance.flags;
     return out;
 }
 
 fragment float4 rect_fragment(RectVertexOut in [[stage_in]]) {
+    if (in.flags.x == 1) {
+        float midY = in.quadSize.y * 0.5;
+        float amplitude = max(0.5, in.quadSize.y * 0.3);
+        float waveY = midY + sin(in.localPos.x * 1.5707963) * amplitude;
+        float dist = abs(in.localPos.y - waveY);
+        float halfThickness = 0.55;
+        float aa = max(0.35, fwidth(in.localPos.y));
+        float alpha = 1.0 - smoothstep(halfThickness - aa * 0.5, halfThickness + aa * 0.5, dist);
+        return float4(in.color.rgb, in.color.a * alpha);
+    }
     return in.color;
 }
 
