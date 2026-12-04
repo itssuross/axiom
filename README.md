@@ -20,7 +20,7 @@ swift test
 
 `./scripts/bundle.sh` builds a release binary and packages `build/Axiom.app` along with the `./build/axiom` CLI launcher.
 
-## v0.2.0 Capabilities
+## v0.3.0 Capabilities
 
 - UTF-8 rope text buffer with line and UTF-16 indexing, undo/redo coalescing, and dirty state tracking.
 - Multi-cursor editing, word/line selection, clipboard copy/cut/paste, and IME composition via `NSTextInputClient`.
@@ -30,6 +30,9 @@ swift test
 - Fuzzy Quick Open (`Cmd+P`) across indexed workspace files.
 - Multi-tab editing (`Cmd+T`, `Cmd+W`, `Cmd+Shift+[`, `Cmd+Shift+]`).
 - Syntax highlighting via `AxiomSyntax` for Swift, Rust, C, C++, ARM64 Assembly, TOML, JSON, and Markdown.
+- Language intelligence via `AxiomLSP` over JSON-RPC 2.0 stdio transport, with auto-discovery for `sourcekit-lsp`, `rust-analyzer`, and `clangd`, plus custom `[lsp]` server overrides in `~/.config/axiom/config.toml`.
+- Live diagnostics with wavy underlines in the editor viewport, status bar error and warning counters, and keyboard diagnostic navigation (`F8`, `Shift+F8`).
+- Code completion (`Ctrl+Space`, `.`, `::`), hover documentation (`F1`), and go-to-definition (`F12`, `Cmd+Click`).
 - Built-in `axiom-dark` and `axiom-light` themes, plus custom TOML themes loaded from `~/.config/axiom/themes/`.
 - Live configuration and theme reload when `~/.config/axiom/config.toml` or theme files change on disk.
 
@@ -37,7 +40,7 @@ swift test
 
 | Action | Shortcut |
 | :--- | :--- |
-| New Window | `Cmd+N` |
+| New Window | `Cmd+Shift+N` |
 | New Tab | `Cmd+T` |
 | Close Tab | `Cmd+W` |
 | Previous / Next Tab | `Cmd+Shift+[` / `Cmd+Shift+]` |
@@ -49,6 +52,10 @@ swift test
 | Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` |
 | Cut / Copy / Paste | `Cmd+X` / `Cmd+C` / `Cmd+V` |
 | Select All | `Cmd+A` |
+| Trigger Completion | `Ctrl+Space` (or `.`, `::`) |
+| Show Hover | `F1` |
+| Go to Definition | `F12` or `Cmd+Click` |
+| Next / Previous Diagnostic | `F8` / `Shift+F8` |
 | Add Cursor | `Option+Click` |
 | Collapse to Primary Cursor | `Escape` |
 | Zoom In / Out / Reset | `Cmd++` / `Cmd+-` / `Cmd+0` |
@@ -71,6 +78,13 @@ insert_spaces = true
 auto_indent = true
 show_line_numbers = true
 highlight_current_line = true
+
+[lsp]
+# Optional per-language executable overrides (falls back to auto-discovery)
+swift = "/usr/bin/sourcekit-lsp"
+rust = "rust-analyzer"
+c = "clangd"
+cpp = "clangd"
 ```
 
 Custom themes can be placed in `~/.config/axiom/themes/<name>.toml` with `[theme]`, `[colors]`, and `[syntax]` tables. Omitted colors inherit from `axiom-dark` or `axiom-light` based on `is_dark`.
