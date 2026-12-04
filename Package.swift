@@ -13,11 +13,17 @@ let package = Package(
     ],
     products: [
         .library(name: "AxiomCore", targets: ["AxiomCore"]),
+        .library(name: "AxiomRender", targets: ["AxiomRender"]),
         .executable(name: "AxiomApp", targets: ["AxiomApp"]),
     ],
     targets: [
         .target(
             name: "AxiomCore",
+            swiftSettings: strictSwiftSettings
+        ),
+        .target(
+            name: "AxiomRender",
+            dependencies: ["AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
         .executableTarget(
@@ -28,6 +34,11 @@ let package = Package(
         .testTarget(
             name: "AxiomCoreTests",
             dependencies: ["AxiomCore"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "AxiomRenderTests",
+            dependencies: ["AxiomRender", "AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
     ]
