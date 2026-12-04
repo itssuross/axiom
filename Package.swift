@@ -26,7 +26,7 @@ let package = Package(
         ),
         .target(
             name: "AxiomRender",
-            dependencies: ["AxiomCore", "AxiomSyntax"],
+            dependencies: ["AxiomCore", "AxiomSyntax", "AxiomLSP"],
             resources: [
                 .copy("Metal/EditorShaders.metal"),
             ],
@@ -49,7 +49,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "AxiomApp",
-            dependencies: ["AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax"],
+            dependencies: ["AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax", "AxiomLSP"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
@@ -59,12 +59,12 @@ let package = Package(
         ),
         .testTarget(
             name: "AxiomRenderTests",
-            dependencies: ["AxiomRender", "AxiomCore", "AxiomSyntax"],
+            dependencies: ["AxiomRender", "AxiomCore", "AxiomSyntax", "AxiomLSP"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
             name: "AxiomAppTests",
-            dependencies: ["AxiomApp", "AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax"],
+            dependencies: ["AxiomApp", "AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax", "AxiomLSP"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
