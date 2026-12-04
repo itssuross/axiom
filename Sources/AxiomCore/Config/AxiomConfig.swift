@@ -10,6 +10,7 @@ public struct AxiomConfig: Sendable, Equatable {
     public var showLineNumbers: Bool
     public var highlightCurrentLine: Bool
     public var theme: String
+    public var lspServers: [String: [String]]
 
     public static let `default` = AxiomConfig()
 
@@ -27,7 +28,8 @@ public struct AxiomConfig: Sendable, Equatable {
         autoIndent: Bool = true,
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
-        theme: String = "axiom-dark"
+        theme: String = "axiom-dark",
+        lspServers: [String: [String]] = [:]
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -38,6 +40,7 @@ public struct AxiomConfig: Sendable, Equatable {
         self.showLineNumbers = showLineNumbers
         self.highlightCurrentLine = highlightCurrentLine
         self.theme = theme
+        self.lspServers = lspServers
     }
 
     public static func load(fromTOML source: String) throws -> AxiomConfig {
@@ -75,6 +78,24 @@ public struct AxiomConfig: Sendable, Equatable {
             if let value = editor["highlight_current_line"]?.boolValue {
                 config.highlightCurrentLine = value
             }
+        }
+
+        if let lsp = root["lsp"]?.tableValue {
+            var servers: [String: [String]] = [:]
+            for (rawKey, rawValue) in lsp {
+                let key = rawKey.lowercased()
+                if let single = rawValue.stringValue {
+                    if !single.isEmpty {
+                        servers[key] = [single]
+                    }
+                } else if let array = rawValue.arrayValue {
+                    let command = array.compactMap(\.stringValue)
+                    if command.count == array.count, let first = command.first, !first.isEmpty {
+                        servers[key] = command
+                    }
+                }
+            }
+            config.lspServers = servers
         }
 
         return config
