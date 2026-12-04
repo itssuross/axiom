@@ -144,9 +144,9 @@ public struct DirectoryScanner: Sendable {
     ) throws -> [RawEntry] {
         var attrList = attrlist()
         attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-        attrList.commonattr = attrgroup_t(
-            ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE
-        )
+        attrList.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+            | attrgroup_t(ATTR_CMN_NAME)
+            | attrgroup_t(ATTR_CMN_OBJTYPE)
 
         var entries: [RawEntry] = []
 
