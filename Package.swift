@@ -43,7 +43,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "AxiomApp",
-            dependencies: ["AxiomCore", "AxiomRender", "AxiomSyntax"],
+            dependencies: ["AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
@@ -58,7 +58,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AxiomAppTests",
-            dependencies: ["AxiomApp", "AxiomCore", "AxiomRender", "AxiomSyntax"],
+            dependencies: ["AxiomApp", "AxiomCore", "AxiomFS", "AxiomRender", "AxiomSyntax"],
             swiftSettings: strictSwiftSettings
         ),
         .testTarget(
