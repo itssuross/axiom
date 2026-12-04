@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomLSP
 import AxiomRender
 import AxiomSyntax
 import Dispatch
@@ -14,7 +15,19 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public let controller: EditorController
     public private(set) var viewport: EditorViewport
+    public var diagnostics: [LSPDiagnostic] = [] {
+        didSet {
+            if oldValue != diagnostics {
+                requestRender()
+            }
+        }
+    }
     public var onSelectionChanged: (() -> Void)?
+    public var onTextEdited: (() -> Void)?
+    public var onRequestCompletion: (() -> Void)?
+    public var onRequestHover: (() -> Void)?
+    public var onRequestDefinition: (() -> Void)?
+    public var onKeyEventInterceptor: ((NSEvent) -> Bool)?
 
     private var renderer: MetalEditorRenderer?
     private var highlighter = SyntaxHighlighter()
@@ -141,6 +154,51 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
     }
 
+    public func reveal(point: TextPoint, in rope: Rope) {
+        let lineCount = max(1, rope.lineCount)
+        let clampedLine = max(0, min(lineCount - 1, point.line))
+        let lineText = rope.line(at: clampedLine)
+        let clampedCol = max(0, min(lineText.utf8.count, point.utf8Column))
+        let targetPoint = TextPoint(line: clampedLine, utf8Column: clampedCol)
+        let offset = rope.byteOffset(for: targetPoint)
+        controller.document.selections = .caret(at: offset)
+        viewport.ensureVisible(
+            point: targetPoint,
+            lineCount: rope.lineCount,
+            maxLineColumns: maxLineColumns()
+        )
+        resetCursorBlink()
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func primaryCaretViewRect() -> NSRect {
+        let rope = controller.document.rope
+        let head = min(max(controller.document.selections.primary.head, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: head)
+        let lineText = rope.line(at: point.line)
+        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
+        let prefix = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self)
+        let visualCol = Self.visualColumnWidth(of: prefix, tabWidth: max(1, controller.document.tabWidth))
+        let vpRect = viewport.screenRect(
+            forLine: point.line,
+            columnRange: visualCol..<(visualCol + 1),
+            lineCount: rope.lineCount
+        )
+        return NSRect(
+            x: vpRect.x,
+            y: bounds.height - (vpRect.y + vpRect.height),
+            width: max(2.0, vpRect.width),
+            height: vpRect.height
+        )
+    }
+
+    public func primaryCaretScreenRect() -> NSRect {
+        let viewRect = primaryCaretViewRect()
+        let windowRect = convert(viewRect, to: nil)
+        return window?.convertToScreen(windowRect) ?? windowRect
+    }
+
     public func zoomIn() {
         applyFontSize(controller.config.fontSize + 1.0)
     }
@@ -238,6 +296,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             theme: controller.theme,
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
+            diagnostics: diagnostics,
             to: drawable
         )
     }
@@ -387,6 +446,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         resetCursorBlink()
         onSelectionChanged?()
         requestRender()
+
+        if event.modifierFlags.contains(.command) && event.clickCount == 1 {
+            onRequestDefinition?()
+        }
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -443,6 +506,28 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public override func keyDown(with event: NSEvent) {
+        if let onKeyEventInterceptor, onKeyEventInterceptor(event) {
+            return
+        }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .control && event.charactersIgnoringModifiers == " " {
+            onRequestCompletion?()
+            return
+        }
+        if flags.subtracting(.function).isEmpty,
+           let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first
+        {
+            if Int(scalar.value) == NSF1FunctionKey {
+                onRequestHover?()
+                return
+            }
+            if Int(scalar.value) == NSF12FunctionKey {
+                onRequestDefinition?()
+                return
+            }
+        }
+
         resetCursorBlink()
         interpretKeyEvents([event])
     }
@@ -468,6 +553,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onTextEdited?()
         onSelectionChanged?()
         requestRender()
     }
@@ -504,6 +590,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onTextEdited?()
         onSelectionChanged?()
         requestRender()
     }
@@ -608,6 +695,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             resetCursorBlink()
             if didMutateDocument {
                 controller.notifyStateChanged()
+                onTextEdited?()
             }
             onSelectionChanged?()
             requestRender()
@@ -633,8 +721,18 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onTextEdited?()
         onSelectionChanged?()
         requestRender()
+
+        if text == "." {
+            onRequestCompletion?()
+        } else if text == ":" {
+            let head = controller.document.selections.primary.head
+            if head >= 2, controller.document.rope.slice(byteRange: (head - 2)..<head) == "::" {
+                onRequestCompletion?()
+            }
+        }
     }
 
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -673,6 +771,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
+        onTextEdited?()
         onSelectionChanged?()
         requestRender()
     }
