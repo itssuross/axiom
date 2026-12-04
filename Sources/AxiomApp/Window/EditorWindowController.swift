@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomLSP
 import AxiomRender
 
 @MainActor
@@ -26,6 +27,16 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             self?.openFile(at: url)
         }
     }()
+    private lazy var completionPopupController: CompletionPopupController = {
+        CompletionPopupController { [weak self] item in
+            self?.acceptCompletion(item)
+        }
+    }()
+    private let hoverPopoverController = HoverPopoverController()
+    private var completionGeneration: UInt64 = 0
+    private var hoverGeneration: UInt64 = 0
+    private var definitionGeneration: UInt64 = 0
+    private var suppressCompletionDismissOnNextSelectionChange = false
 
     public init(workspace: WorkspaceController = WorkspaceController()) {
         self.workspace = workspace
@@ -220,14 +231,34 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func undo(_ sender: Any?) {
         guard workspace.activeEditor.document.undo() else { return }
+        dismissIntelligencePopups()
         workspace.activeEditor.notifyStateChanged()
+        if let url = workspace.activeEditor.fileURL {
+            workspace.notifyDocumentChanged(url: url, text: workspace.activeEditor.document.rope.toString())
+        }
         editorView.reloadFromController()
     }
 
     @objc public func redo(_ sender: Any?) {
         guard workspace.activeEditor.document.redo() else { return }
+        dismissIntelligencePopups()
         workspace.activeEditor.notifyStateChanged()
+        if let url = workspace.activeEditor.fileURL {
+            workspace.notifyDocumentChanged(url: url, text: workspace.activeEditor.document.rope.toString())
+        }
         editorView.reloadFromController()
+    }
+
+    @objc public func triggerCompletion(_ sender: Any?) {
+        requestCompletion()
+    }
+
+    @objc public func showHover(_ sender: Any?) {
+        requestHover()
+    }
+
+    @objc public func goToDefinition(_ sender: Any?) {
+        requestDefinition()
     }
 
     @objc public func toggleSidebar(_ sender: Any?) {
@@ -272,7 +303,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     public func windowWillClose(_ notification: Notification) {
+        dismissIntelligencePopups()
         quickOpenController.close()
+        workspace.shutdownLSP()
         onWindowWillClose?(self)
     }
 
@@ -304,6 +337,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         }
         do {
             try tab.save()
+            if let url = tab.fileURL {
+                workspace.notifyDocumentSaved(url: url, text: tab.document.rope.toString())
+            }
             return true
         } catch {
             presentErrorAlert(title: "Unable to Save File", error: error)
@@ -321,8 +357,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         guard panel.runModal() == .OK, let url = panel.url else {
             return false
         }
+        let previousURL = tab.fileURL
         do {
             try tab.saveAs(url: url)
+            if let previousURL, previousURL.standardizedFileURL != url.standardizedFileURL {
+                workspace.notifyDocumentClosed(url: previousURL)
+            }
+            let text = tab.document.rope.toString()
+            workspace.notifyDocumentOpened(url: url, language: tab.language, text: text)
+            workspace.notifyDocumentSaved(url: url, text: text)
             return true
         } catch {
             presentErrorAlert(title: "Unable to Save File", error: error)
@@ -331,6 +374,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func syncActiveTabUI() {
+        dismissIntelligencePopups()
+
         let liveIDs = Set(workspace.tabs.map(ObjectIdentifier.init))
         editorViewsByTabID = editorViewsByTabID.filter { liveIDs.contains($0.key) }
 
@@ -351,10 +396,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             targetView = created
         }
 
-        targetView.onSelectionChanged = { [weak self] in
-            guard let self else { return }
-            self.statusBarView.update(controller: self.workspace.activeEditor)
-        }
+        wireEditorViewCallbacks(targetView)
 
         if editorView !== targetView {
             editorView.removeFromSuperview()
@@ -363,6 +405,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             window?.makeFirstResponder(targetView)
         }
 
+        editorView.diagnostics = activeDiagnostics()
         editorView.requestRender()
         syncWindowMetadata()
     }
@@ -390,8 +433,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     private func syncWindowMetadata() {
         let active = workspace.activeEditor
+        let diagnostics = activeDiagnostics()
+        editorView.diagnostics = diagnostics
         tabBarView.update(tabs: workspace.tabs, activeIndex: workspace.activeTabIndex, theme: workspace.theme)
-        statusBarView.update(controller: active)
+        statusBarView.update(controller: active, diagnostics: diagnostics)
         guard let window else { return }
 
         if let folderName = workspace.rootURL?.lastPathComponent {
@@ -413,6 +458,226 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             blue: CGFloat(bg.b),
             alpha: CGFloat(bg.a)
         )
+    }
+
+    private func wireEditorViewCallbacks(_ view: EditorView) {
+        view.onSelectionChanged = { [weak self] in
+            guard let self else { return }
+            self.hoverPopoverController.dismiss()
+            if self.suppressCompletionDismissOnNextSelectionChange {
+                self.suppressCompletionDismissOnNextSelectionChange = false
+            } else if self.completionPopupController.isVisible {
+                self.completionPopupController.dismiss()
+            }
+            self.statusBarView.update(
+                controller: self.workspace.activeEditor,
+                diagnostics: self.activeDiagnostics()
+            )
+        }
+
+        view.onTextEdited = { [weak self] in
+            guard let self else { return }
+            let active = self.workspace.activeEditor
+            if let url = active.fileURL {
+                self.workspace.notifyDocumentChanged(url: url, text: active.document.rope.toString())
+            }
+            self.hoverPopoverController.dismiss()
+            if self.completionPopupController.isVisible {
+                self.suppressCompletionDismissOnNextSelectionChange = true
+                let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: active.document)
+                self.completionPopupController.updateFilter(prefix: prefix)
+            }
+        }
+
+        view.onRequestCompletion = { [weak self] in
+            self?.requestCompletion()
+        }
+
+        view.onRequestHover = { [weak self] in
+            self?.requestHover()
+        }
+
+        view.onRequestDefinition = { [weak self] in
+            self?.requestDefinition()
+        }
+
+        view.onKeyEventInterceptor = { [weak self] event in
+            guard let self else { return false }
+            if self.completionPopupController.isVisible {
+                switch event.keyCode {
+                case 126: // Up arrow
+                    self.completionPopupController.moveSelectionUp()
+                    return true
+                case 125: // Down arrow
+                    self.completionPopupController.moveSelectionDown()
+                    return true
+                case 36, 76, 48: // Return, Enter, Tab
+                    return self.completionPopupController.acceptSelectedItem()
+                case 53: // Escape
+                    self.completionPopupController.dismiss()
+                    return true
+                default:
+                    return false
+                }
+            }
+            if self.hoverPopoverController.isShown && event.keyCode == 53 {
+                self.hoverPopoverController.dismiss()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func activeDiagnostics() -> [LSPDiagnostic] {
+        guard let url = workspace.activeEditor.fileURL else { return [] }
+        return workspace.diagnostics(for: url)
+    }
+
+    private func dismissIntelligencePopups() {
+        completionGeneration &+= 1
+        hoverGeneration &+= 1
+        completionPopupController.dismiss()
+        hoverPopoverController.dismiss()
+    }
+
+    private func requestCompletion() {
+        let active = workspace.activeEditor
+        guard let url = active.fileURL else { return }
+        let position = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: active.document)
+        let manager = workspace.lspManager
+
+        completionGeneration &+= 1
+        let generation = completionGeneration
+
+        Task { [weak self] in
+            guard let items = try? await manager.completion(for: url, position: position), !items.isEmpty else {
+                await MainActor.run {
+                    guard let self, self.completionGeneration == generation else { return }
+                    self.completionPopupController.dismiss()
+                }
+                return
+            }
+            await MainActor.run {
+                guard let self,
+                      self.completionGeneration == generation,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
+                else {
+                    return
+                }
+                let caretScreenRect = self.editorView.primaryCaretScreenRect()
+                self.completionPopupController.present(
+                    items: items,
+                    prefix: prefix,
+                    caretScreenRect: caretScreenRect,
+                    parentWindow: self.window,
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
+    private func acceptCompletion(_ item: LSPCompletionItem) {
+        let active = workspace.activeEditor
+        CompletionPopupController.applyCompletion(item, to: &active.document)
+        active.notifyStateChanged()
+        if let url = active.fileURL {
+            workspace.notifyDocumentChanged(url: url, text: active.document.rope.toString())
+        }
+        editorView.reloadFromController()
+        statusBarView.update(controller: active, diagnostics: activeDiagnostics())
+    }
+
+    private func requestHover() {
+        let active = workspace.activeEditor
+        guard let url = active.fileURL else { return }
+        let position = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let manager = workspace.lspManager
+
+        hoverGeneration &+= 1
+        let generation = hoverGeneration
+
+        Task { [weak self] in
+            guard let hover = try? await manager.hover(for: url, position: position) else {
+                await MainActor.run {
+                    guard let self, self.hoverGeneration == generation else { return }
+                    self.hoverPopoverController.dismiss()
+                }
+                return
+            }
+            await MainActor.run {
+                guard let self,
+                      self.hoverGeneration == generation,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
+                else {
+                    return
+                }
+                let anchorRect = self.editorView.primaryCaretViewRect()
+                self.hoverPopoverController.show(
+                    hover: hover,
+                    relativeTo: anchorRect,
+                    of: self.editorView,
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
+    private func requestDefinition() {
+        let active = workspace.activeEditor
+        guard let url = active.fileURL else { return }
+        let position = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let manager = workspace.lspManager
+
+        definitionGeneration &+= 1
+        let generation = definitionGeneration
+
+        Task { [weak self] in
+            guard let locations = try? await manager.definition(for: url, position: position),
+                  let first = locations.first,
+                  let targetURL = LSPURI.toFileURL(first.uri)
+            else {
+                return
+            }
+            await MainActor.run {
+                guard let self, self.definitionGeneration == generation else { return }
+                self.dismissIntelligencePopups()
+                if self.workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
+                    self.openFile(at: targetURL)
+                }
+                let rope = self.workspace.activeEditor.document.rope
+                let targetPoint = Self.textPoint(for: first.range.start, in: rope)
+                self.editorView.reveal(point: targetPoint, in: rope)
+                self.window?.makeFirstResponder(self.editorView)
+            }
+        }
+    }
+
+    private static func lspPosition(forPrimaryCaretIn document: TextDocument) -> LSPPosition {
+        let rope = document.rope
+        let head = min(max(document.selections.primary.head, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: head)
+        let lineText = rope.line(at: point.line)
+        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
+        let utf16Col = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self).utf16.count
+        return LSPPosition(line: point.line, character: utf16Col)
+    }
+
+    private static func textPoint(for position: LSPPosition, in rope: Rope) -> TextPoint {
+        let lineCount = max(1, rope.lineCount)
+        let line = max(0, min(lineCount - 1, position.line))
+        let lineText = rope.line(at: line)
+        let targetUTF16 = max(0, position.character)
+        var utf16Count = 0
+        var utf8Offset = 0
+        for scalar in lineText.unicodeScalars {
+            if utf16Count >= targetUTF16 {
+                break
+            }
+            utf16Count += scalar.utf16.count
+            utf8Offset += scalar.utf8.count
+        }
+        return TextPoint(line: line, utf8Column: utf8Offset)
     }
 
     private func presentErrorAlert(title: String, error: Error) {
