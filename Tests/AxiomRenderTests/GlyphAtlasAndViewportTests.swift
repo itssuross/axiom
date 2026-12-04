@@ -1,0 +1,233 @@
+import AxiomCore
+import AxiomRender
+import CoreGraphics
+import Metal
+import XCTest
+
+final class GlyphAtlasAndViewportTests: XCTestCase {
+    func testFontMetricsPixelSnappingAcrossScales() {
+        let metrics1x = FontMetrics(
+            fontFamily: "SF Mono",
+            pointSize: 13.0,
+            lineHeightMultiplier: 1.35,
+            backingScaleFactor: 1.0
+        )
+        let metrics2x = FontMetrics(
+            fontFamily: "SF Mono",
+            pointSize: 13.0,
+            lineHeightMultiplier: 1.35,
+            backingScaleFactor: 2.0
+        )
+
+        XCTAssertGreaterThan(metrics1x.cellWidthPixels, 0)
+        XCTAssertGreaterThan(metrics1x.lineHeightPixels, 0)
+        XCTAssertEqual(
+            metrics1x.cellWidthPoints * metrics1x.backingScaleFactor,
+            CGFloat(metrics1x.cellWidthPixels),
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            metrics1x.lineHeightPoints * metrics1x.backingScaleFactor,
+            CGFloat(metrics1x.lineHeightPixels),
+            accuracy: 0.0001
+        )
+
+        XCTAssertEqual(
+            metrics2x.cellWidthPoints * metrics2x.backingScaleFactor,
+            CGFloat(metrics2x.cellWidthPixels),
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            metrics2x.lineHeightPoints * metrics2x.backingScaleFactor,
+            CGFloat(metrics2x.lineHeightPixels),
+            accuracy: 0.0001
+        )
+        XCTAssertGreaterThan(metrics2x.cellWidthPixels, metrics1x.cellWidthPixels)
+        XCTAssertGreaterThan(metrics2x.lineHeightPixels, metrics1x.lineHeightPixels)
+    }
+
+    func testFontMetricsUnknownFontFallsBackCleanly() {
+        let fallback = FontMetrics(
+            fontFamily: "NonExistentAxiomTestFont_XYZ_999",
+            pointSize: 14.0,
+            lineHeightMultiplier: 1.25,
+            backingScaleFactor: 2.0
+        )
+        let fromConfig = FontMetrics(
+            config: AxiomConfig(fontFamily: "Menlo", fontSize: 14.0, lineHeightMultiplier: 1.25),
+            backingScaleFactor: 2.0
+        )
+
+        XCTAssertGreaterThan(fallback.cellWidthPoints, 0)
+        XCTAssertGreaterThan(fallback.lineHeightPoints, fallback.ascentPoints + fallback.descentPoints)
+        XCTAssertEqual(fromConfig.pointSize, 14.0)
+        XCTAssertEqual(fromConfig.backingScaleFactor, 2.0)
+    }
+
+    @MainActor
+    func testGlyphAtlasRasterizationCachingFallbackAndReset() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+
+        let asciiKey = GlyphKey(text: "A")
+        let first = atlas.glyph(for: asciiKey)
+        let second = atlas.glyph(for: asciiKey)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(atlas.cachedGlyphCount, 1)
+        XCTAssertEqual(first.advanceCells, 1)
+        XCTAssertGreaterThan(first.pixelWidth, 0)
+        XCTAssertGreaterThan(first.pixelHeight, 0)
+        assertValidUVs(first)
+
+        let cjk = atlas.glyph(for: GlyphKey(text: "漢"))
+        XCTAssertEqual(cjk.advanceCells, 2)
+        XCTAssertGreaterThan(cjk.pixelWidth, 0)
+        XCTAssertGreaterThan(cjk.pixelHeight, 0)
+        assertValidUVs(cjk)
+
+        let emoji = atlas.glyph(for: GlyphKey(text: "🚀"))
+        XCTAssertEqual(emoji.advanceCells, 2)
+        XCTAssertGreaterThan(emoji.pixelWidth, 0)
+        XCTAssertGreaterThan(emoji.pixelHeight, 0)
+        assertValidUVs(emoji)
+
+        XCTAssertEqual(atlas.cachedGlyphCount, 3)
+
+        let updatedMetrics = FontMetrics(fontFamily: "SF Mono", pointSize: 18.0, backingScaleFactor: 2.0)
+        atlas.reset(metrics: updatedMetrics)
+        XCTAssertEqual(atlas.cachedGlyphCount, 0)
+        XCTAssertEqual(atlas.metrics, updatedMetrics)
+
+        let resized = atlas.glyph(for: asciiKey)
+        XCTAssertEqual(atlas.cachedGlyphCount, 1)
+        XCTAssertGreaterThan(resized.pixelHeight, first.pixelHeight)
+        assertValidUVs(resized)
+    }
+
+    func testEditorViewportGutterWidthScaling() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let withNumbers = EditorViewport(
+            viewportSize: CGSize(width: 800, height: 600),
+            metrics: metrics,
+            showLineNumbers: true
+        )
+        let withoutNumbers = EditorViewport(
+            viewportSize: CGSize(width: 800, height: 600),
+            metrics: metrics,
+            showLineNumbers: false
+        )
+
+        XCTAssertEqual(withoutNumbers.gutterWidth(lineCount: 10_000), 0)
+
+        let gutter9 = withNumbers.gutterWidth(lineCount: 9)
+        let gutter999 = withNumbers.gutterWidth(lineCount: 999)
+        let gutter1000 = withNumbers.gutterWidth(lineCount: 1_000)
+        let gutter10000 = withNumbers.gutterWidth(lineCount: 10_000)
+
+        XCTAssertEqual(gutter9, gutter999, accuracy: 0.0001)
+        XCTAssertGreaterThan(gutter1000, gutter999)
+        XCTAssertGreaterThan(gutter10000, gutter1000)
+        XCTAssertEqual(gutter10000 - gutter1000, metrics.cellWidthPoints, accuracy: 0.0001)
+    }
+
+    func testEditorViewportVisibleLineRangeAndEnsureVisible() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let lineHeight = metrics.lineHeightPoints
+        var viewport = EditorViewport(
+            viewportSize: CGSize(width: 600, height: lineHeight * 10),
+            metrics: metrics
+        )
+        let lineCount = 100
+
+        XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 0..<11)
+
+        viewport.scrollOffset = CGPoint(x: 0, y: lineHeight * 20)
+        XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 19..<31)
+
+        viewport.scrollOffset = CGPoint(x: 0, y: viewport.maxScrollY(lineCount: lineCount))
+        XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 89..<100)
+
+        viewport.scrollOffset = .zero
+        viewport.ensureVisible(point: TextPoint(line: 25, utf8Column: 0), lineCount: lineCount)
+        XCTAssertEqual(viewport.scrollOffset.y, lineHeight * 16, accuracy: 0.0001)
+
+        viewport.ensureVisible(point: TextPoint(line: 5, utf8Column: 0), lineCount: lineCount)
+        XCTAssertEqual(viewport.scrollOffset.y, lineHeight * 5, accuracy: 0.0001)
+    }
+
+    func testEditorViewportHitTestingUTF8RoundTrip() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let rope = Rope("hello world\naé🚀b\nlast line")
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 800, height: 400),
+            metrics: metrics
+        )
+
+        let rectLine0Col6 = viewport.screenRect(
+            forLine: 0,
+            columnRange: 6..<7,
+            lineCount: rope.lineCount
+        )
+        let hitLine0 = viewport.textPoint(
+            at: CGPoint(x: rectLine0Col6.x, y: rectLine0Col6.y + rectLine0Col6.height * 0.5),
+            in: rope
+        )
+        XCTAssertEqual(hitLine0, TextPoint(line: 0, utf8Column: 6))
+
+        let rectLine1Col2 = viewport.screenRect(
+            forLine: 1,
+            columnRange: 2..<3,
+            lineCount: rope.lineCount
+        )
+        let hitEmojiStart = viewport.textPoint(
+            at: CGPoint(x: rectLine1Col2.x, y: rectLine1Col2.y + rectLine1Col2.height * 0.5),
+            in: rope
+        )
+        // "a" (1 byte) + "é" (2 bytes) = UTF-8 column 3 at scalar index 2 ("🚀").
+        XCTAssertEqual(hitEmojiStart, TextPoint(line: 1, utf8Column: 3))
+        XCTAssertEqual(rope.point(forByteOffset: rope.byteOffset(for: hitEmojiStart)), hitEmojiStart)
+
+        let rectLine1Col3 = viewport.screenRect(
+            forLine: 1,
+            columnRange: 3..<4,
+            lineCount: rope.lineCount
+        )
+        let hitAfterEmoji = viewport.textPoint(
+            at: CGPoint(x: rectLine1Col3.x, y: rectLine1Col3.y + rectLine1Col3.height * 0.5),
+            in: rope
+        )
+        // "a" (1) + "é" (2) + "🚀" (4) = UTF-8 column 7 at scalar index 3 ("b").
+        XCTAssertEqual(hitAfterEmoji, TextPoint(line: 1, utf8Column: 7))
+        XCTAssertEqual(rope.point(forByteOffset: rope.byteOffset(for: hitAfterEmoji)), hitAfterEmoji)
+
+        let gutterClick = viewport.textPoint(
+            at: CGPoint(x: 2, y: metrics.lineHeightPoints * 2.5),
+            in: rope
+        )
+        XCTAssertEqual(gutterClick, TextPoint(line: 2, utf8Column: 0))
+
+        let pastEndClick = viewport.textPoint(
+            at: CGPoint(x: 5000, y: 5000),
+            in: rope
+        )
+        XCTAssertEqual(pastEndClick, TextPoint(line: 2, utf8Column: "last line".utf8.count))
+    }
+
+    private func assertValidUVs(
+        _ entry: GlyphEntry,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertGreaterThanOrEqual(entry.uvMin.x, 0.0, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(entry.uvMin.y, 0.0, file: file, line: line)
+        XCTAssertLessThanOrEqual(entry.uvMax.x, 1.0, file: file, line: line)
+        XCTAssertLessThanOrEqual(entry.uvMax.y, 1.0, file: file, line: line)
+        XCTAssertLessThan(entry.uvMin.x, entry.uvMax.x, file: file, line: line)
+        XCTAssertLessThan(entry.uvMin.y, entry.uvMax.y, file: file, line: line)
+    }
+}
