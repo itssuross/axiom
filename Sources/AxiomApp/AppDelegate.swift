@@ -57,6 +57,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    public func applicationWillTerminate(_ notification: Notification) {
+        for controller in windowControllers {
+            controller.workspace.shutdownLSP()
+        }
+    }
+
     @objc public func newWindow(_ sender: Any?) {
         openWindow(url: nil)
     }
@@ -196,6 +202,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         goToDefinitionItem.keyEquivalentModifierMask = []
         navigateMenu.addItem(goToDefinitionItem)
+        navigateMenu.addItem(.separator())
+        let nextDiagnosticItem = NSMenuItem(
+            title: "Next Diagnostic",
+            action: #selector(EditorWindowController.jumpToNextDiagnostic(_:)),
+            keyEquivalent: String(UnicodeScalar(NSF8FunctionKey)!)
+        )
+        nextDiagnosticItem.keyEquivalentModifierMask = []
+        navigateMenu.addItem(nextDiagnosticItem)
+        let previousDiagnosticItem = NSMenuItem(
+            title: "Previous Diagnostic",
+            action: #selector(EditorWindowController.jumpToPreviousDiagnostic(_:)),
+            keyEquivalent: String(UnicodeScalar(NSF8FunctionKey)!)
+        )
+        previousDiagnosticItem.keyEquivalentModifierMask = [.shift]
+        navigateMenu.addItem(previousDiagnosticItem)
         navigateMenuItem.submenu = navigateMenu
         mainMenu.addItem(navigateMenuItem)
 
