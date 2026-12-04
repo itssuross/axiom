@@ -1,0 +1,231 @@
+import XCTest
+@testable import AxiomCore
+
+final class ConfigTests: XCTestCase {
+    func testTOMLCommentsAndSections() throws {
+        let source = """
+        # Top-level comment
+        title = "Axiom" # inline comment
+
+        [editor]
+        tab_width = 4
+
+        [editor.lsp.swift]
+        enabled = true
+        """
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(parsed["title"]?.stringValue, "Axiom")
+        XCTAssertEqual(parsed["editor"]?["tab_width"]?.intValue, 4)
+        XCTAssertEqual(parsed["editor"]?["lsp"]?["swift"]?["enabled"]?.boolValue, true)
+    }
+
+    func testTOMLDottedAndQuotedKeys() throws {
+        let source = """
+        editor.tab_width = 2
+        "quoted.key" = "value"
+        'literal key'.nested = 99
+        """
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(parsed["editor"]?["tab_width"]?.intValue, 2)
+        XCTAssertEqual(parsed["quoted.key"]?.stringValue, "value")
+        XCTAssertEqual(parsed["literal key"]?["nested"]?.intValue, 99)
+    }
+
+    func testTOMLStringsAndEscapes() throws {
+        let source = #"""
+        basic = "line1\n\t\"quoted\"\\end\r\b\f"
+        unicode = "\u0041\U0001F680"
+        literal = 'C:\Users\axiom\no-escape\n'
+        """#
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(parsed["basic"]?.stringValue, "line1\n\t\"quoted\"\\end\r\u{08}\u{0C}")
+        XCTAssertEqual(parsed["unicode"]?.stringValue, "A\u{1F680}")
+        XCTAssertEqual(parsed["literal"]?.stringValue, #"C:\Users\axiom\no-escape\n"#)
+    }
+
+    func testTOMLNumbersAndBooleans() throws {
+        let source = """
+        dec = 1_000_000
+        neg = -42
+        pos = +7
+        hex = 0xDEAD_BEEF
+        oct = 0o755
+        bin = 0b1101_0110
+        flt = 3.14_15
+        exp = 1.5e2
+        neg_exp = -2E-3
+        yes = true
+        no = false
+        """
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(parsed["dec"]?.intValue, 1_000_000)
+        XCTAssertEqual(parsed["neg"]?.intValue, -42)
+        XCTAssertEqual(parsed["pos"]?.intValue, 7)
+        XCTAssertEqual(parsed["hex"]?.intValue, 0xDEAD_BEEF)
+        XCTAssertEqual(parsed["oct"]?.intValue, 0o755)
+        XCTAssertEqual(parsed["bin"]?.intValue, 0b1101_0110)
+        XCTAssertEqual(parsed["flt"]?.doubleValue ?? 0, 3.1415, accuracy: 1e-9)
+        XCTAssertEqual(parsed["exp"]?.doubleValue ?? 0, 150.0, accuracy: 1e-9)
+        XCTAssertEqual(parsed["neg_exp"]?.doubleValue ?? 0, -0.002, accuracy: 1e-9)
+        XCTAssertEqual(parsed["yes"]?.boolValue, true)
+        XCTAssertEqual(parsed["no"]?.boolValue, false)
+    }
+
+    func testTOMLMultilineArraysAndInlineTables() throws {
+        let source = """
+        languages = [
+            "swift", # primary
+            "c",
+            "metal",
+        ]
+        point = { x = 10, y = 20, meta.label = "origin" }
+        empty_array = []
+        empty_table = {}
+        """
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(
+            parsed["languages"]?.arrayValue,
+            [.string("swift"), .string("c"), .string("metal")]
+        )
+        XCTAssertEqual(parsed["point"]?["x"]?.intValue, 10)
+        XCTAssertEqual(parsed["point"]?["y"]?.intValue, 20)
+        XCTAssertEqual(parsed["point"]?["meta"]?["label"]?.stringValue, "origin")
+        XCTAssertEqual(parsed["empty_array"]?.arrayValue, [])
+        XCTAssertEqual(parsed["empty_table"]?.tableValue, [:])
+    }
+
+    func testTOMLParseErrorsReportLineNumbers() {
+        let missingEquals = """
+        ok = 1
+        broken_line
+        """
+        XCTAssertThrowsError(try TOMLParser.parse(missingEquals)) { error in
+            guard let parseError = error as? TOMLParseError else {
+                return XCTFail("Expected TOMLParseError")
+            }
+            XCTAssertEqual(parseError.line, 2)
+        }
+
+        let duplicateKey = """
+        [editor]
+        tab_width = 4
+        tab_width = 8
+        """
+        XCTAssertThrowsError(try TOMLParser.parse(duplicateKey)) { error in
+            guard let parseError = error as? TOMLParseError else {
+                return XCTFail("Expected TOMLParseError")
+            }
+            XCTAssertEqual(parseError.line, 3)
+        }
+
+        let unterminatedString = """
+        a = 1
+        b = 2
+        c = "unterminated
+        """
+        XCTAssertThrowsError(try TOMLParser.parse(unterminatedString)) { error in
+            guard let parseError = error as? TOMLParseError else {
+                return XCTFail("Expected TOMLParseError")
+            }
+            XCTAssertEqual(parseError.line, 3)
+        }
+    }
+
+    func testAxiomConfigDefaultsAndURL() {
+        let config = AxiomConfig.default
+        XCTAssertEqual(config.fontFamily, "SF Mono")
+        XCTAssertEqual(config.fontSize, 13.0)
+        XCTAssertEqual(config.lineHeightMultiplier, 1.35)
+        XCTAssertEqual(config.tabWidth, 4)
+        XCTAssertEqual(config.insertSpaces, true)
+        XCTAssertEqual(config.autoIndent, true)
+        XCTAssertEqual(config.showLineNumbers, true)
+        XCTAssertEqual(config.highlightCurrentLine, true)
+        XCTAssertEqual(config.theme, "axiom-dark")
+
+        let url = AxiomConfig.defaultConfigURL
+        XCTAssertTrue(url.path.hasSuffix("/.config/axiom/config.toml"))
+    }
+
+    func testAxiomConfigPartialOverridePreservesDefaults() throws {
+        let source = """
+        [appearance]
+        font_size = 15.5
+
+        [editor]
+        insert_spaces = false
+        """
+
+        let config = try AxiomConfig.load(fromTOML: source)
+        XCTAssertEqual(config.fontFamily, "SF Mono")
+        XCTAssertEqual(config.fontSize, 15.5)
+        XCTAssertEqual(config.lineHeightMultiplier, 1.35)
+        XCTAssertEqual(config.tabWidth, 4)
+        XCTAssertEqual(config.insertSpaces, false)
+        XCTAssertEqual(config.autoIndent, true)
+        XCTAssertEqual(config.showLineNumbers, true)
+        XCTAssertEqual(config.highlightCurrentLine, true)
+        XCTAssertEqual(config.theme, "axiom-dark")
+    }
+
+    func testAxiomConfigClamping() throws {
+        let tooLow = """
+        [appearance]
+        font_size = 2.0
+        line_height_multiplier = 0.5
+
+        [editor]
+        tab_width = 0
+        """
+        let lowConfig = try AxiomConfig.load(fromTOML: tooLow)
+        XCTAssertEqual(lowConfig.fontSize, 8.0)
+        XCTAssertEqual(lowConfig.lineHeightMultiplier, 1.0)
+        XCTAssertEqual(lowConfig.tabWidth, 1)
+
+        let tooHigh = """
+        [appearance]
+        font_size = 200
+        line_height_multiplier = 9.5
+
+        [editor]
+        tab_width = 64
+        """
+        let highConfig = try AxiomConfig.load(fromTOML: tooHigh)
+        XCTAssertEqual(highConfig.fontSize, 72.0)
+        XCTAssertEqual(highConfig.lineHeightMultiplier, 3.0)
+        XCTAssertEqual(highConfig.tabWidth, 16)
+    }
+
+    func testAxiomConfigFullParse() throws {
+        let source = """
+        [appearance]
+        font_family = "JetBrains Mono"
+        font_size = 14.0
+        line_height_multiplier = 1.5
+        theme = "axiom-light"
+
+        [editor]
+        tab_width = 2
+        insert_spaces = false
+        auto_indent = false
+        show_line_numbers = false
+        highlight_current_line = false
+        """
+
+        let config = try AxiomConfig.load(fromTOML: source)
+        XCTAssertEqual(config.fontFamily, "JetBrains Mono")
+        XCTAssertEqual(config.fontSize, 14.0)
+        XCTAssertEqual(config.lineHeightMultiplier, 1.5)
+        XCTAssertEqual(config.theme, "axiom-light")
+        XCTAssertEqual(config.tabWidth, 2)
+        XCTAssertEqual(config.insertSpaces, false)
+        XCTAssertEqual(config.autoIndent, false)
+        XCTAssertEqual(config.showLineNumbers, false)
+        XCTAssertEqual(config.highlightCurrentLine, false)
+    }
+}
