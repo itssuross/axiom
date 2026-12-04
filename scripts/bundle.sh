@@ -23,7 +23,13 @@ for bundle in "$ROOT_DIR/.build/release"/*.bundle; do
 done
 shopt -u nullglob
 
-cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+VERSION="$(sed -n 's/.*current = "\([^"]*\)".*/\1/p' "$ROOT_DIR/Sources/AxiomCore/AxiomVersion.swift")"
+if [[ -z "$VERSION" ]]; then
+    echo "Failed to extract AxiomVersion.current" >&2
+    exit 1
+fi
+
+cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -41,7 +47,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
