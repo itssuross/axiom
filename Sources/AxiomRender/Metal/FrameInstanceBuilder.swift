@@ -1,0 +1,319 @@
+import AxiomCore
+import CoreGraphics
+import Foundation
+import simd
+
+// Layout must match Metal RectInstance (32-byte stride, 16-byte alignment).
+public struct RectInstance: Sendable, Equatable {
+    public let origin: SIMD2<Float>
+    public let size: SIMD2<Float>
+    public let color: SIMD4<Float>
+
+    public init(origin: SIMD2<Float>, size: SIMD2<Float>, color: SIMD4<Float>) {
+        self.origin = origin
+        self.size = size
+        self.color = color
+    }
+}
+
+// Layout must match Metal GlyphInstance (64-byte stride, 16-byte alignment).
+public struct GlyphInstance: Sendable, Equatable {
+    public let origin: SIMD2<Float>
+    public let size: SIMD2<Float>
+    public let uvMin: SIMD2<Float>
+    public let uvMax: SIMD2<Float>
+    public let color: SIMD4<Float>
+    public let isColorGlyph: UInt32
+    private let padding0: UInt32
+    private let padding1: UInt32
+    private let padding2: UInt32
+
+    public init(
+        origin: SIMD2<Float>,
+        size: SIMD2<Float>,
+        uvMin: SIMD2<Float>,
+        uvMax: SIMD2<Float>,
+        color: SIMD4<Float>,
+        isColorGlyph: UInt32 = 0
+    ) {
+        self.origin = origin
+        self.size = size
+        self.uvMin = uvMin
+        self.uvMax = uvMax
+        self.color = color
+        self.isColorGlyph = isColorGlyph
+        self.padding0 = 0
+        self.padding1 = 0
+        self.padding2 = 0
+    }
+}
+
+public struct FrameInstances: Sendable, Equatable {
+    public let rects: [RectInstance]
+    public let glyphs: [GlyphInstance]
+
+    internal let backgroundRectCount: Int
+    internal let gutterRectCount: Int
+    internal let textGlyphCount: Int
+
+    public init(
+        rects: [RectInstance],
+        glyphs: [GlyphInstance],
+        backgroundRectCount: Int? = nil,
+        gutterRectCount: Int = 0,
+        textGlyphCount: Int? = nil
+    ) {
+        self.rects = rects
+        self.glyphs = glyphs
+        self.backgroundRectCount = backgroundRectCount ?? rects.count
+        self.gutterRectCount = gutterRectCount
+        self.textGlyphCount = textGlyphCount ?? glyphs.count
+    }
+}
+
+@MainActor
+public struct FrameInstanceBuilder {
+    private static let caretWidthPoints: CGFloat = 2.0
+
+    public static func build(
+        document: TextDocument,
+        viewport: EditorViewport,
+        theme: EditorTheme,
+        atlas: GlyphAtlas,
+        cursorVisible: Bool = true
+    ) -> FrameInstances {
+        let rope = document.rope
+        let lineCount = rope.lineCount
+        let visibleRange = viewport.visibleLineRange(lineCount: lineCount)
+        let metrics = viewport.metrics
+        let scale = metrics.backingScaleFactor
+        let cellWidth = metrics.cellWidthPoints
+        let lineHeight = metrics.lineHeightPoints
+        let tabWidth = max(1, document.tabWidth)
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let verticalPadding = max(0, (lineHeight - (metrics.ascentPoints + metrics.descentPoints)) * 0.5)
+
+        let clampedSelections = document.selections.clamped(to: rope.byteCount).selections
+
+        var activeLines: Set<Int> = []
+        var caretHeads: [(line: Int, utf8Column: Int)] = []
+        caretHeads.reserveCapacity(clampedSelections.count)
+        for selection in clampedSelections {
+            let headPoint = rope.point(forByteOffset: selection.head)
+            activeLines.insert(headPoint.line)
+            caretHeads.append((headPoint.line, headPoint.utf8Column))
+        }
+
+        var lineLayouts: [Int: LineLayout] = [:]
+        lineLayouts.reserveCapacity(visibleRange.count)
+        var textGlyphs: [GlyphInstance] = []
+
+        for line in visibleRange {
+            let lineText = rope.line(at: line)
+            let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
+
+            var column = 0
+            var utf8Offset = 0
+            var offsetsToColumns: [(utf8Offset: Int, column: Int)] = []
+            offsetsToColumns.reserveCapacity(lineText.unicodeScalars.count + 1)
+
+            for scalar in lineText.unicodeScalars {
+                offsetsToColumns.append((utf8Offset, column))
+                if scalar == "\t" {
+                    column = ((column / tabWidth) + 1) * tabWidth
+                } else {
+                    let entry = atlas.glyph(for: GlyphKey(text: String(scalar)))
+                    if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
+                        let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
+                        let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                        let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                        let glyphW = CGFloat(entry.pixelWidth) / scale
+                        let glyphH = CGFloat(entry.pixelHeight) / scale
+
+                        if glyphX + glyphW >= gutterWidth && glyphX <= viewport.viewportSize.width {
+                            let isColor: UInt32 = scalar.properties.isEmojiPresentation ? 1 : 0
+                            textGlyphs.append(
+                                GlyphInstance(
+                                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                                    uvMin: entry.uvMin,
+                                    uvMax: entry.uvMax,
+                                    color: theme.foreground.simd,
+                                    isColorGlyph: isColor
+                                )
+                            )
+                        }
+                    }
+                    column += max(1, entry.advanceCells)
+                }
+                utf8Offset += scalar.utf8.count
+            }
+            offsetsToColumns.append((utf8Offset, column))
+            lineLayouts[line] = LineLayout(
+                offsetsToColumns: offsetsToColumns,
+                totalColumns: column
+            )
+        }
+
+        var backgroundRects: [RectInstance] = []
+        let sortedActiveLines = activeLines.filter { visibleRange.contains($0) }.sorted()
+        let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
+        for line in sortedActiveLines where contentHighlightWidth > 0 {
+            let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            backgroundRects.append(
+                RectInstance(
+                    origin: SIMD2<Float>(Float(gutterWidth), Float(y)),
+                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(lineHeight)),
+                    color: theme.currentLineHighlight.simd
+                )
+            )
+        }
+
+        for selection in clampedSelections where !selection.isCaret {
+            let startPoint = rope.point(forByteOffset: selection.start)
+            let endPoint = rope.point(forByteOffset: selection.end)
+            let firstLine = max(visibleRange.lowerBound, startPoint.line)
+            let lastLine = min(visibleRange.upperBound - 1, endPoint.line)
+            guard firstLine <= lastLine else { continue }
+
+            for line in firstLine...lastLine {
+                guard let layout = lineLayouts[line] else { continue }
+                let startCol = line == startPoint.line
+                    ? layout.visualColumn(forUTF8Offset: startPoint.utf8Column)
+                    : 0
+                let endCol = line == endPoint.line
+                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column)
+                    : layout.totalColumns + 1
+                guard endCol > startCol else { continue }
+
+                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                let width = CGFloat(endCol - startCol) * cellWidth
+                let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                backgroundRects.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(y)),
+                        size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                        color: theme.selection.simd
+                    )
+                )
+            }
+        }
+
+        var gutterRects: [RectInstance] = []
+        var gutterGlyphs: [GlyphInstance] = []
+        if viewport.showLineNumbers && gutterWidth > 0 {
+            gutterRects.append(
+                RectInstance(
+                    origin: SIMD2<Float>(0, 0),
+                    size: SIMD2<Float>(Float(gutterWidth), Float(viewport.viewportSize.height)),
+                    color: theme.gutterBackground.simd
+                )
+            )
+            let separatorWidth = 1.0 / scale
+            let separatorX = max(0, gutterWidth - separatorWidth)
+            gutterRects.append(
+                RectInstance(
+                    origin: SIMD2<Float>(Float(separatorX), 0),
+                    size: SIMD2<Float>(Float(separatorWidth), Float(viewport.viewportSize.height)),
+                    color: theme.gutterSeparator.simd
+                )
+            )
+
+            for line in visibleRange {
+                let label = String(line + 1)
+                let color = activeLines.contains(line)
+                    ? theme.activeLineNumber.simd
+                    : theme.lineNumber.simd
+                let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
+                let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
+
+                for (index, character) in label.enumerated() {
+                    let entry = atlas.glyph(for: GlyphKey(text: String(character)))
+                    guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else { continue }
+                    let cellX = startX + CGFloat(index) * cellWidth
+                    let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                    let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                    let glyphW = CGFloat(entry.pixelWidth) / scale
+                    let glyphH = CGFloat(entry.pixelHeight) / scale
+                    gutterGlyphs.append(
+                        GlyphInstance(
+                            origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                            size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                            uvMin: entry.uvMin,
+                            uvMax: entry.uvMax,
+                            color: color,
+                            isColorGlyph: 0
+                        )
+                    )
+                }
+            }
+        }
+
+        var caretRects: [RectInstance] = []
+        if cursorVisible {
+            caretRects.reserveCapacity(caretHeads.count)
+            for head in caretHeads where visibleRange.contains(head.line) {
+                guard let layout = lineLayouts[head.line] else { continue }
+                let col = layout.visualColumn(forUTF8Offset: head.utf8Column)
+                let rawX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                let x = snapToPixelGrid(rawX, scale: scale)
+                guard x + Self.caretWidthPoints > gutterWidth && x < viewport.viewportSize.width else {
+                    continue
+                }
+                let y = CGFloat(head.line) * lineHeight - viewport.scrollOffset.y
+                caretRects.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(y)),
+                        size: SIMD2<Float>(Float(Self.caretWidthPoints), Float(lineHeight)),
+                        color: theme.cursor.simd
+                    )
+                )
+            }
+        }
+
+        var rects: [RectInstance] = []
+        rects.reserveCapacity(backgroundRects.count + gutterRects.count + caretRects.count)
+        rects.append(contentsOf: backgroundRects)
+        rects.append(contentsOf: gutterRects)
+        rects.append(contentsOf: caretRects)
+
+        var glyphs: [GlyphInstance] = []
+        glyphs.reserveCapacity(textGlyphs.count + gutterGlyphs.count)
+        glyphs.append(contentsOf: textGlyphs)
+        glyphs.append(contentsOf: gutterGlyphs)
+
+        return FrameInstances(
+            rects: rects,
+            glyphs: glyphs,
+            backgroundRectCount: backgroundRects.count,
+            gutterRectCount: gutterRects.count,
+            textGlyphCount: textGlyphs.count
+        )
+    }
+
+    private static func snapToPixelGrid(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        round(value * scale) / scale
+    }
+
+    private struct LineLayout {
+        let offsetsToColumns: [(utf8Offset: Int, column: Int)]
+        let totalColumns: Int
+
+        func visualColumn(forUTF8Offset targetOffset: Int) -> Int {
+            var low = 0
+            var high = offsetsToColumns.count - 1
+            while low < high {
+                let mid = (low + high) / 2
+                if offsetsToColumns[mid].utf8Offset < targetOffset {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return offsetsToColumns[low].column
+        }
+    }
+}
