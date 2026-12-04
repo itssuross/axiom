@@ -84,6 +84,8 @@ public struct EditorTheme: Sendable, Equatable {
     public let currentLineHighlight: RGBAColor
     public let selection: RGBAColor
     public let cursor: RGBAColor
+    public let diagnosticError: RGBAColor
+    public let diagnosticWarning: RGBAColor
     public let syntaxColors: [SyntaxTokenKind: RGBAColor]
 
     public static var defaultThemesDirectory: URL {
@@ -103,6 +105,8 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor,
         selection: RGBAColor,
         cursor: RGBAColor,
+        diagnosticError: RGBAColor? = nil,
+        diagnosticWarning: RGBAColor? = nil,
         syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil
     ) {
         self.name = name
@@ -116,6 +120,10 @@ public struct EditorTheme: Sendable, Equatable {
         self.currentLineHighlight = currentLineHighlight
         self.selection = selection
         self.cursor = cursor
+        self.diagnosticError = diagnosticError
+            ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
+        self.diagnosticWarning = diagnosticWarning
+            ?? (isDark ? RGBAColor(hex: "#E3B341")! : RGBAColor(hex: "#BF8700")!)
         if let syntaxColors {
             self.syntaxColors = syntaxColors
         } else {
@@ -137,6 +145,8 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor(hex: "#1C2029")!,
         selection: RGBAColor(hex: "#2B4C7E8C")!,
         cursor: RGBAColor(hex: "#58A6FF")!,
+        diagnosticError: RGBAColor(hex: "#F85149")!,
+        diagnosticWarning: RGBAColor(hex: "#E3B341")!,
         syntaxColors: defaultDarkSyntaxColors
     )
 
@@ -152,6 +162,8 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor(hex: "#EDF1F8")!,
         selection: RGBAColor(hex: "#3B82F647")!,
         cursor: RGBAColor(hex: "#0969DA")!,
+        diagnosticError: RGBAColor(hex: "#CF222E")!,
+        diagnosticWarning: RGBAColor(hex: "#BF8700")!,
         syntaxColors: defaultLightSyntaxColors
     )
 
@@ -178,6 +190,8 @@ public struct EditorTheme: Sendable, Equatable {
         let currentLineHighlight = parseColor(colorsTable?["current_line_highlight"]) ?? base.currentLineHighlight
         let selection = parseColor(colorsTable?["selection"]) ?? base.selection
         let cursor = parseColor(colorsTable?["cursor"]) ?? base.cursor
+        let diagnosticError = parseColor(colorsTable?["diagnostic_error"]) ?? base.diagnosticError
+        let diagnosticWarning = parseColor(colorsTable?["diagnostic_warning"]) ?? base.diagnosticWarning
 
         var syntaxColors = base.syntaxColors
         syntaxColors[.plain] = foreground
@@ -216,6 +230,8 @@ public struct EditorTheme: Sendable, Equatable {
             currentLineHighlight: currentLineHighlight,
             selection: selection,
             cursor: cursor,
+            diagnosticError: diagnosticError,
+            diagnosticWarning: diagnosticWarning,
             syntaxColors: syntaxColors
         )
     }
