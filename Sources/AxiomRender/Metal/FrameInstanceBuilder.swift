@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomSyntax
 import CoreGraphics
 import Foundation
 import simd
@@ -80,7 +81,8 @@ public struct FrameInstanceBuilder {
         viewport: EditorViewport,
         theme: EditorTheme,
         atlas: GlyphAtlas,
-        cursorVisible: Bool = true
+        cursorVisible: Bool = true,
+        syntaxTokens: [Int: [SyntaxToken]] = [:]
     ) -> FrameInstances {
         let rope = document.rope
         let lineCount = rope.lineCount
@@ -111,6 +113,8 @@ public struct FrameInstanceBuilder {
 
         for line in visibleRange {
             let lineText = rope.line(at: line)
+            let lineTokens = syntaxTokens[line] ?? []
+            var tokenIndex = 0
             let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
             let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
 
@@ -124,6 +128,16 @@ public struct FrameInstanceBuilder {
                 if scalar == "\t" {
                     column = ((column / tabWidth) + 1) * tabWidth
                 } else {
+                    while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
+                        tokenIndex += 1
+                    }
+                    let glyphColor: SIMD4<Float>
+                    if tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.contains(utf8Offset) {
+                        glyphColor = theme.color(for: lineTokens[tokenIndex].kind).simd
+                    } else {
+                        glyphColor = theme.foreground.simd
+                    }
+
                     let entry = atlas.glyph(for: GlyphKey(text: String(scalar)))
                     if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
                         let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
@@ -140,7 +154,7 @@ public struct FrameInstanceBuilder {
                                     size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
                                     uvMin: entry.uvMin,
                                     uvMax: entry.uvMax,
-                                    color: theme.foreground.simd,
+                                    color: glyphColor,
                                     isColorGlyph: isColor
                                 )
                             )
