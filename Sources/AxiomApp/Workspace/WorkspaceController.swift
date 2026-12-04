@@ -1,6 +1,8 @@
 import AxiomCore
 import AxiomFS
+import AxiomLSP
 import AxiomRender
+import AxiomSyntax
 import Dispatch
 import Foundation
 
@@ -10,6 +12,8 @@ public final class WorkspaceController {
     public private(set) var projectIndex: ProjectIndex?
     public private(set) var tabs: [EditorController]
     public private(set) var activeTabIndex: Int
+    public private(set) var lspManager: LSPWorkspaceManager
+    public private(set) var diagnosticsByURL: [URL: [LSPDiagnostic]] = [:]
     public var config: AxiomConfig
     public var theme: EditorTheme
     public var onWorkspaceChanged: (() -> Void)?
@@ -18,6 +22,7 @@ public final class WorkspaceController {
     private var watcher: FileSystemWatcher?
     private var configWatcher: FileSystemWatcher?
     private var watchGeneration: UInt64 = 0
+    private var lspGeneration: UInt64 = 0
 
     public var activeEditor: EditorController {
         tabs[activeTabIndex]
@@ -26,10 +31,13 @@ public final class WorkspaceController {
     public init(config: AxiomConfig = EditorController.loadDefaultConfig()) {
         self.config = config
         self.theme = EditorTheme.resolve(named: config.theme)
+        let initialRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        self.lspManager = LSPWorkspaceManager(rootURL: initialRoot, config: config)
         let initialTab = EditorController(config: config)
         initialTab.theme = self.theme
         self.tabs = [initialTab]
         self.activeTabIndex = 0
+        attachLSPDiagnosticsHandler(to: lspManager, generation: lspGeneration)
         startConfigWatcher()
     }
 
@@ -43,6 +51,7 @@ public final class WorkspaceController {
 
         rootURL = standardized
         projectIndex = index
+        replaceLSPManager(rootURL: standardized)
 
         let newWatcher = FileSystemWatcher(rootURL: standardized) { [weak self] _ in
             guard let controller = self else { return }
@@ -86,6 +95,12 @@ public final class WorkspaceController {
                 try only.open(url: standardized)
                 if rootURL == nil {
                     try? openDirectory(url: standardized.deletingLastPathComponent())
+                } else {
+                    notifyDocumentOpened(
+                        url: standardized,
+                        language: only.language,
+                        text: only.document.rope.toString()
+                    )
                 }
                 onWorkspaceChanged?()
                 onActiveTabChanged?()
@@ -100,6 +115,12 @@ public final class WorkspaceController {
 
         if rootURL == nil {
             try? openDirectory(url: standardized.deletingLastPathComponent())
+        } else {
+            notifyDocumentOpened(
+                url: standardized,
+                language: editor.language,
+                text: editor.document.rope.toString()
+            )
         }
 
         onWorkspaceChanged?()
@@ -133,6 +154,7 @@ public final class WorkspaceController {
 
     public func closeTab(at index: Int) {
         guard tabs.indices.contains(index) else { return }
+        let closedURL = tabs[index].fileURL
 
         if tabs.count == 1 {
             tabs = [makeEditorController()]
@@ -146,8 +168,56 @@ public final class WorkspaceController {
             }
         }
 
+        if let closedURL {
+            notifyDocumentClosed(url: closedURL)
+        }
+
         onWorkspaceChanged?()
         onActiveTabChanged?()
+    }
+
+    public func diagnostics(for url: URL) -> [LSPDiagnostic] {
+        diagnosticsByURL[url.standardizedFileURL] ?? []
+    }
+
+    public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
+        let manager = lspManager
+        let standardized = url.standardizedFileURL
+        Task {
+            await manager.documentOpened(url: standardized, language: language, text: text)
+        }
+    }
+
+    public func notifyDocumentChanged(url: URL, text: String) {
+        let manager = lspManager
+        let standardized = url.standardizedFileURL
+        Task {
+            await manager.documentChanged(url: standardized, text: text)
+        }
+    }
+
+    public func notifyDocumentSaved(url: URL, text: String?) {
+        let manager = lspManager
+        let standardized = url.standardizedFileURL
+        Task {
+            await manager.documentSaved(url: standardized, text: text)
+        }
+    }
+
+    public func notifyDocumentClosed(url: URL) {
+        let standardized = url.standardizedFileURL
+        diagnosticsByURL.removeValue(forKey: standardized)
+        let manager = lspManager
+        Task {
+            await manager.documentClosed(url: standardized)
+        }
+    }
+
+    public func shutdownLSP() {
+        let manager = lspManager
+        Task {
+            await manager.shutdownAll()
+        }
     }
 
     public func reloadConfiguration(
@@ -158,6 +228,10 @@ public final class WorkspaceController {
         let updatedTheme = EditorTheme.resolve(named: updatedConfig.theme, themesDirectory: themesDirectory)
         config = updatedConfig
         theme = updatedTheme
+        let manager = lspManager
+        Task {
+            await manager.updateConfig(updatedConfig)
+        }
         for tab in tabs {
             tab.config = updatedConfig
             tab.document.tabWidth = updatedConfig.tabWidth
@@ -200,6 +274,48 @@ public final class WorkspaceController {
         }
         watcher.start()
         configWatcher = watcher
+    }
+
+    private func replaceLSPManager(rootURL: URL) {
+        let previousManager = lspManager
+        Task {
+            await previousManager.shutdownAll()
+        }
+
+        lspGeneration &+= 1
+        let generation = lspGeneration
+        diagnosticsByURL.removeAll()
+
+        let nextManager = LSPWorkspaceManager(rootURL: rootURL, config: config)
+        lspManager = nextManager
+        attachLSPDiagnosticsHandler(to: nextManager, generation: generation)
+
+        for tab in tabs {
+            if let fileURL = tab.fileURL {
+                notifyDocumentOpened(
+                    url: fileURL,
+                    language: tab.language,
+                    text: tab.document.rope.toString()
+                )
+            }
+        }
+    }
+
+    private func attachLSPDiagnosticsHandler(to manager: LSPWorkspaceManager, generation: UInt64) {
+        Task { [weak self] in
+            await manager.setDiagnosticsUpdateHandler { [weak self] uri, diagnostics in
+                guard let url = LSPURI.toFileURL(uri)?.standardizedFileURL else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.lspGeneration == generation else { return }
+                    if diagnostics.isEmpty {
+                        self.diagnosticsByURL.removeValue(forKey: url)
+                    } else {
+                        self.diagnosticsByURL[url] = diagnostics
+                    }
+                    self.onWorkspaceChanged?()
+                }
+            }
+        }
     }
 
     private func makeEditorController() -> EditorController {
