@@ -120,7 +120,11 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public func reloadFromController() {
         let lineCount = controller.document.rope.lineCount
-        viewport.scrollOffset = viewport.clampedScrollOffset(viewport.scrollOffset, lineCount: lineCount)
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            viewport.scrollOffset,
+            lineCount: lineCount,
+            maxLineColumns: maxLineColumns()
+        )
         unmarkText()
         resetCursorBlink()
         requestRender()
@@ -177,14 +181,22 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             metrics: newMetrics,
             showLineNumbers: controller.config.showLineNumbers
         )
-        updated.scrollOffset = updated.clampedScrollOffset(updated.scrollOffset, lineCount: lineCount)
+        updated.scrollOffset = updated.clampedScrollOffset(
+            updated.scrollOffset,
+            lineCount: lineCount,
+            maxLineColumns: maxLineColumns()
+        )
         viewport = updated
     }
 
     private func updateDrawableSize() {
         viewport.viewportSize = bounds.size
         let lineCount = controller.document.rope.lineCount
-        viewport.scrollOffset = viewport.clampedScrollOffset(viewport.scrollOffset, lineCount: lineCount)
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            viewport.scrollOffset,
+            lineCount: lineCount,
+            maxLineColumns: maxLineColumns()
+        )
 
         guard let metalLayer else { return }
         let scale = currentBackingScale
@@ -248,7 +260,77 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let rope = controller.document.rope
         let head = controller.document.selections.primary.head
         let point = rope.point(forByteOffset: min(max(head, 0), rope.byteCount))
-        viewport.ensureVisible(point: point, lineCount: rope.lineCount)
+        viewport.ensureVisible(
+            point: point,
+            lineCount: rope.lineCount,
+            maxLineColumns: maxLineColumns()
+        )
+    }
+
+    private func maxLineColumns() -> Int {
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
+        guard lineCount > 0 else { return 0 }
+        let tabWidth = max(1, controller.document.tabWidth)
+        var maxCols = 0
+
+        if lineCount <= 5_000 {
+            for lineIndex in 0..<lineCount {
+                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                if cols > maxCols {
+                    maxCols = cols
+                }
+            }
+        } else {
+            let visible = viewport.visibleLineRange(lineCount: lineCount)
+            for lineIndex in visible {
+                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                if cols > maxCols {
+                    maxCols = cols
+                }
+            }
+            for selection in controller.document.selections.selections {
+                let clamped = min(max(selection.head, 0), rope.byteCount)
+                let lineIndex = rope.point(forByteOffset: clamped).line
+                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                if cols > maxCols {
+                    maxCols = cols
+                }
+            }
+        }
+
+        return maxCols
+    }
+
+    private static func visualColumnWidth(of line: String, tabWidth: Int) -> Int {
+        var col = 0
+        for scalar in line.unicodeScalars {
+            if scalar == "\t" {
+                col += tabWidth - (col % tabWidth)
+            } else if isWideScalar(scalar) {
+                col += 2
+            } else {
+                col += 1
+            }
+        }
+        return col
+    }
+
+    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if v < 0x1100 { return false }
+        if scalar.properties.isEmojiPresentation { return true }
+        return (0x1100...0x115F).contains(v)
+            || (0x2329...0x232A).contains(v)
+            || (0x2E80...0x303E).contains(v)
+            || (0x3040...0xA4CF).contains(v)
+            || (0xAC00...0xD7A3).contains(v)
+            || (0xF900...0xFAFF).contains(v)
+            || (0xFE10...0xFE19).contains(v)
+            || (0xFE30...0xFE6F).contains(v)
+            || (0xFF00...0xFF60).contains(v)
+            || (0xFFE0...0xFFE6).contains(v)
+            || (0x20000...0x3FFFD).contains(v)
     }
 
     // AppKit uses a bottom-left origin; EditorViewport uses a top-left origin.
@@ -339,7 +421,11 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             x: viewport.scrollOffset.x + deltaX,
             y: viewport.scrollOffset.y + deltaY
         )
-        let clamped = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+        let clamped = viewport.clampedScrollOffset(
+            target,
+            lineCount: controller.document.rope.lineCount,
+            maxLineColumns: maxLineColumns()
+        )
         guard clamped != viewport.scrollOffset else { return }
         viewport.scrollOffset = clamped
         requestRender()
@@ -486,12 +572,20 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             controller.document.selections = .caret(at: primaryHead)
         case #selector(NSResponder.pageUp(_:)):
             let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y - viewport.viewportSize.height)
-            viewport.scrollOffset = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+            viewport.scrollOffset = viewport.clampedScrollOffset(
+                target,
+                lineCount: controller.document.rope.lineCount,
+                maxLineColumns: maxLineColumns()
+            )
             requestRender()
             return
         case #selector(NSResponder.pageDown(_:)):
             let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y + viewport.viewportSize.height)
-            viewport.scrollOffset = viewport.clampedScrollOffset(target, lineCount: controller.document.rope.lineCount)
+            viewport.scrollOffset = viewport.clampedScrollOffset(
+                target,
+                lineCount: controller.document.rope.lineCount,
+                maxLineColumns: maxLineColumns()
+            )
             requestRender()
             return
         default:
