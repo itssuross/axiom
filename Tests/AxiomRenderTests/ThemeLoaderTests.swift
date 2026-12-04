@@ -1,0 +1,132 @@
+import AxiomRender
+import AxiomSyntax
+import Foundation
+import XCTest
+
+final class ThemeLoaderTests: XCTestCase {
+    func testLoadFullTOMLTheme() throws {
+        let toml = """
+        [theme]
+        name = "midnight-custom"
+        is_dark = true
+
+        [colors]
+        background = "#0D1117"
+        foreground = "#F0F6FC"
+        gutter_background = "#090C10"
+        gutter_separator = "#21262D"
+        line_number = "#484F58"
+        active_line_number = "#C9D1D9"
+        current_line_highlight = "#161B22"
+        selection = "#1F6FEB66"
+        cursor = "#58A6FF"
+
+        [syntax]
+        plain = "#F0F6FC"
+        keyword = "#FF7B72"
+        type = "#79C0FF"
+        function = "#D2A8FF"
+        string = "#A5D6FF"
+        number = "#FFA657"
+        comment = "#8B949E"
+        preprocessor = "#F778BA"
+        operator = "#C9D1D9"
+        attribute = "#E3B341"
+        register = "#56D364"
+        instruction = "#FF7B72"
+        label = "#F0883E"
+        """
+
+        let theme = try EditorTheme.load(fromTOML: toml)
+        XCTAssertEqual(theme.name, "midnight-custom")
+        XCTAssertTrue(theme.isDark)
+        XCTAssertEqual(theme.background, RGBAColor(hex: "#0D1117"))
+        XCTAssertEqual(theme.foreground, RGBAColor(hex: "#F0F6FC"))
+        XCTAssertEqual(theme.gutterBackground, RGBAColor(hex: "#090C10"))
+        XCTAssertEqual(theme.gutterSeparator, RGBAColor(hex: "#21262D"))
+        XCTAssertEqual(theme.lineNumber, RGBAColor(hex: "#484F58"))
+        XCTAssertEqual(theme.activeLineNumber, RGBAColor(hex: "#C9D1D9"))
+        XCTAssertEqual(theme.currentLineHighlight, RGBAColor(hex: "#161B22"))
+        XCTAssertEqual(theme.selection, RGBAColor(hex: "#1F6FEB66"))
+        XCTAssertEqual(theme.cursor, RGBAColor(hex: "#58A6FF"))
+        XCTAssertEqual(theme.color(for: .comment), RGBAColor(hex: "#8B949E"))
+        XCTAssertEqual(theme.color(for: .register), RGBAColor(hex: "#56D364"))
+    }
+
+    func testLoadPartialDarkAndLightFallbacks() throws {
+        let partialDark = """
+        [theme]
+        name = "partial-dark"
+
+        [colors]
+        background = "#111111"
+
+        [syntax]
+        keyword = "#FF0000"
+        """
+
+        let darkTheme = try EditorTheme.load(fromTOML: partialDark)
+        XCTAssertEqual(darkTheme.name, "partial-dark")
+        XCTAssertTrue(darkTheme.isDark)
+        XCTAssertEqual(darkTheme.background, RGBAColor(hex: "#111111"))
+        XCTAssertEqual(darkTheme.foreground, EditorTheme.axiomDark.foreground)
+        XCTAssertEqual(darkTheme.color(for: .keyword), RGBAColor(hex: "#FF0000"))
+        XCTAssertEqual(darkTheme.color(for: .string), EditorTheme.axiomDark.color(for: .string))
+
+        let partialLight = """
+        [theme]
+        name = "partial-light"
+        is_dark = false
+
+        [colors]
+        foreground = "#222222"
+
+        [syntax]
+        type = "#0055AA"
+        """
+
+        let lightTheme = try EditorTheme.load(fromTOML: partialLight)
+        XCTAssertEqual(lightTheme.name, "partial-light")
+        XCTAssertFalse(lightTheme.isDark)
+        XCTAssertEqual(lightTheme.background, EditorTheme.axiomLight.background)
+        XCTAssertEqual(lightTheme.foreground, RGBAColor(hex: "#222222"))
+        XCTAssertEqual(lightTheme.color(for: .plain), RGBAColor(hex: "#222222"))
+        XCTAssertEqual(lightTheme.color(for: .type), RGBAColor(hex: "#0055AA"))
+        XCTAssertEqual(lightTheme.color(for: .keyword), EditorTheme.axiomLight.color(for: .keyword))
+    }
+
+    func testResolveCustomThemeFromDirectory() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "axiom-theme-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let customTOML = """
+        [theme]
+        name = "solar-custom"
+        is_dark = false
+
+        [colors]
+        background = "#FDF6E3"
+        cursor = "#268BD2"
+
+        [syntax]
+        instruction = "#DC322F"
+        """
+        let themeURL = tempDir.appending(path: "solar-custom.toml")
+        try customTOML.write(to: themeURL, atomically: true, encoding: .utf8)
+
+        let resolvedByName = EditorTheme.resolve(named: "solar-custom", themesDirectory: tempDir)
+        XCTAssertEqual(resolvedByName.name, "solar-custom")
+        XCTAssertFalse(resolvedByName.isDark)
+        XCTAssertEqual(resolvedByName.background, RGBAColor(hex: "#FDF6E3"))
+        XCTAssertEqual(resolvedByName.cursor, RGBAColor(hex: "#268BD2"))
+        XCTAssertEqual(resolvedByName.color(for: .instruction), RGBAColor(hex: "#DC322F"))
+
+        let resolvedByFile = EditorTheme.resolve(named: "solar-custom.toml", themesDirectory: tempDir)
+        XCTAssertEqual(resolvedByFile, resolvedByName)
+
+        XCTAssertEqual(EditorTheme.resolve(named: "axiom-light", themesDirectory: tempDir), .axiomLight)
+        XCTAssertEqual(EditorTheme.resolve(named: "missing-theme", themesDirectory: tempDir), .axiomDark)
+    }
+}
