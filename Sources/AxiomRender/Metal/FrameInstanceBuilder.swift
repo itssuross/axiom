@@ -1,19 +1,27 @@
 import AxiomCore
+import AxiomLSP
 import AxiomSyntax
 import CoreGraphics
 import Foundation
 import simd
 
-// Layout must match Metal RectInstance (32-byte stride, 16-byte alignment).
+// Layout must match Metal RectInstance (48-byte stride, 16-byte alignment).
 public struct RectInstance: Sendable, Equatable {
     public let origin: SIMD2<Float>
     public let size: SIMD2<Float>
     public let color: SIMD4<Float>
+    public let flags: SIMD4<UInt32>
 
-    public init(origin: SIMD2<Float>, size: SIMD2<Float>, color: SIMD4<Float>) {
+    public init(
+        origin: SIMD2<Float>,
+        size: SIMD2<Float>,
+        color: SIMD4<Float>,
+        flags: SIMD4<UInt32> = .zero
+    ) {
         self.origin = origin
         self.size = size
         self.color = color
+        self.flags = flags
     }
 }
 
@@ -75,6 +83,7 @@ public struct FrameInstances: Sendable, Equatable {
 @MainActor
 public struct FrameInstanceBuilder {
     private static let caretWidthPoints: CGFloat = 2.0
+    private static let diagnosticUnderlineHeightPoints: CGFloat = 3.0
 
     public static func build(
         document: TextDocument,
@@ -82,7 +91,8 @@ public struct FrameInstanceBuilder {
         theme: EditorTheme,
         atlas: GlyphAtlas,
         cursorVisible: Bool = true,
-        syntaxTokens: [Int: [SyntaxToken]] = [:]
+        syntaxTokens: [Int: [SyntaxToken]] = [:],
+        diagnostics: [LSPDiagnostic] = []
     ) -> FrameInstances {
         let rope = document.rope
         let lineCount = rope.lineCount
@@ -120,11 +130,15 @@ public struct FrameInstanceBuilder {
 
             var column = 0
             var utf8Offset = 0
+            var utf16Offset = 0
             var offsetsToColumns: [(utf8Offset: Int, column: Int)] = []
+            var utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)] = []
             offsetsToColumns.reserveCapacity(lineText.unicodeScalars.count + 1)
+            utf16OffsetsToColumns.reserveCapacity(lineText.unicodeScalars.count + 1)
 
             for scalar in lineText.unicodeScalars {
                 offsetsToColumns.append((utf8Offset, column))
+                utf16OffsetsToColumns.append((utf16Offset, column))
                 if scalar == "\t" {
                     column = ((column / tabWidth) + 1) * tabWidth
                 } else {
@@ -163,10 +177,13 @@ public struct FrameInstanceBuilder {
                     column += max(1, entry.advanceCells)
                 }
                 utf8Offset += scalar.utf8.count
+                utf16Offset += scalar.utf16.count
             }
             offsetsToColumns.append((utf8Offset, column))
+            utf16OffsetsToColumns.append((utf16Offset, column))
             lineLayouts[line] = LineLayout(
                 offsetsToColumns: offsetsToColumns,
+                utf16OffsetsToColumns: utf16OffsetsToColumns,
                 totalColumns: column
             )
         }
@@ -212,6 +229,44 @@ public struct FrameInstanceBuilder {
                         color: theme.selection.simd
                     )
                 )
+            }
+        }
+
+        if !diagnostics.isEmpty && !visibleRange.isEmpty {
+            let underlineHeight = Self.diagnosticUnderlineHeightPoints
+            for diagnostic in diagnostics {
+                let startLine = max(0, diagnostic.range.start.line)
+                let endLine = max(startLine, diagnostic.range.end.line)
+                let firstLine = max(visibleRange.lowerBound, startLine)
+                let lastLine = min(visibleRange.upperBound - 1, endLine)
+                guard firstLine <= lastLine else { continue }
+
+                let color = diagnostic.severity == .error
+                    ? theme.diagnosticError.simd
+                    : theme.diagnosticWarning.simd
+
+                for line in firstLine...lastLine {
+                    guard let layout = lineLayouts[line] else { continue }
+                    let startCol = line == startLine
+                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
+                        : 0
+                    let rawEndCol = line == endLine
+                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character))
+                        : layout.totalColumns
+                    let endCol = max(startCol + 1, rawEndCol)
+
+                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(endCol - startCol) * cellWidth
+                    let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y + max(0, lineHeight - underlineHeight)
+                    backgroundRects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(y)),
+                            size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                            color: color,
+                            flags: SIMD4<UInt32>(1, 0, 0, 0)
+                        )
+                    )
+                }
             }
         }
 
@@ -314,6 +369,7 @@ public struct FrameInstanceBuilder {
 
     private struct LineLayout {
         let offsetsToColumns: [(utf8Offset: Int, column: Int)]
+        let utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)]
         let totalColumns: Int
 
         func visualColumn(forUTF8Offset targetOffset: Int) -> Int {
@@ -328,6 +384,20 @@ public struct FrameInstanceBuilder {
                 }
             }
             return offsetsToColumns[low].column
+        }
+
+        func visualColumn(forUTF16Offset targetOffset: Int) -> Int {
+            var low = 0
+            var high = utf16OffsetsToColumns.count - 1
+            while low < high {
+                let mid = (low + high) / 2
+                if utf16OffsetsToColumns[mid].utf16Offset < targetOffset {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return utf16OffsetsToColumns[low].column
         }
     }
 }
