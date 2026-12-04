@@ -261,6 +261,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         requestDefinition()
     }
 
+    @objc public func jumpToNextDiagnostic(_ sender: Any?) {
+        jumpToNextDiagnostic()
+    }
+
+    @objc public func jumpToPreviousDiagnostic(_ sender: Any?) {
+        jumpToPreviousDiagnostic()
+    }
+
+    public func jumpToNextDiagnostic() {
+        jumpToDiagnostic(forward: true)
+    }
+
+    public func jumpToPreviousDiagnostic() {
+        jumpToDiagnostic(forward: false)
+    }
+
     @objc public func toggleSidebar(_ sender: Any?) {
         toggleSidebar()
     }
@@ -678,6 +694,48 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             utf8Offset += scalar.utf8.count
         }
         return TextPoint(line: line, utf8Column: utf8Offset)
+    }
+
+    private func jumpToDiagnostic(forward: Bool) {
+        let sorted = activeDiagnostics().sorted { lhs, rhs in
+            if lhs.range.start.line != rhs.range.start.line {
+                return lhs.range.start.line < rhs.range.start.line
+            }
+            return lhs.range.start.character < rhs.range.start.character
+        }
+        guard !sorted.isEmpty else { return }
+
+        let active = workspace.activeEditor
+        let current = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let target: LSPDiagnostic
+        if forward {
+            target = sorted.first { diag in
+                diag.range.start.line > current.line
+                    || (diag.range.start.line == current.line && diag.range.start.character > current.character)
+            } ?? sorted[0]
+        } else {
+            target = sorted.last { diag in
+                diag.range.start.line < current.line
+                    || (diag.range.start.line == current.line && diag.range.start.character < current.character)
+            } ?? sorted[sorted.count - 1]
+        }
+
+        dismissIntelligencePopups()
+        let rope = active.document.rope
+        let targetPoint = Self.textPoint(for: target.range.start, in: rope)
+        editorView.reveal(point: targetPoint, in: rope)
+        window?.makeFirstResponder(editorView)
+
+        let hover = LSPHover(
+            contents: LSPMarkupContent(kind: "plaintext", value: target.message),
+            range: target.range
+        )
+        hoverPopoverController.show(
+            hover: hover,
+            relativeTo: editorView.primaryCaretViewRect(),
+            of: editorView,
+            theme: workspace.theme
+        )
     }
 
     private func presentErrorAlert(title: String, error: Error) {
