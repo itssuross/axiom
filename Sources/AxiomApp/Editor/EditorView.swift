@@ -1,6 +1,7 @@
 import AppKit
 import AxiomCore
 import AxiomRender
+import AxiomSyntax
 import Dispatch
 import Metal
 import QuartzCore
@@ -16,6 +17,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public var onSelectionChanged: (() -> Void)?
 
     private var renderer: MetalEditorRenderer?
+    private var highlighter = SyntaxHighlighter()
     private var defaultFontSize: Double
     private var cursorVisible: Bool = true
     private var blinkTimer: Timer?
@@ -119,6 +121,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public func reloadFromController() {
+        highlighter.invalidate()
         let lineCount = controller.document.rope.lineCount
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
@@ -222,11 +225,19 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             return
         }
 
+        let visibleRange = viewport.visibleLineRange(lineCount: controller.document.rope.lineCount)
+        let syntaxTokens = highlighter.tokens(
+            forVisibleLines: visibleRange,
+            in: controller.document.rope,
+            language: controller.language
+        )
+
         renderer.render(
             document: controller.document,
             viewport: viewport,
             theme: controller.theme,
             cursorVisible: cursorVisible,
+            syntaxTokens: syntaxTokens,
             to: drawable
         )
     }
