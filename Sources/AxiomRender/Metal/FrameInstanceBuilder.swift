@@ -96,7 +96,10 @@ public struct FrameInstanceBuilder {
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
-        gitLineStatuses: [Int: GitLineStatus] = [:]
+        gitLineStatuses: [Int: GitLineStatus] = [:],
+        searchMatchRanges: [TextRange] = [],
+        activeSearchMatchRange: TextRange? = nil,
+        bracketMatch: BracketPairMatch? = nil
     ) -> FrameInstances {
         let rope = document.rope
         let lineCount = rope.lineCount
@@ -204,6 +207,58 @@ public struct FrameInstanceBuilder {
                     color: theme.currentLineHighlight.simd
                 )
             )
+        }
+
+        // Emit bracket and search highlights in backgroundRects so Metal draws them before text glyphs.
+        if let bracketMatch, !visibleRange.isEmpty {
+            let points = [bracketMatch.openPoint, bracketMatch.closePoint]
+            for point in points where visibleRange.contains(point.line) {
+                guard let layout = lineLayouts[point.line] else { continue }
+                let col = layout.visualColumn(forUTF8Offset: point.utf8Column)
+                let x = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                let y = CGFloat(point.line) * lineHeight - viewport.scrollOffset.y
+                backgroundRects.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(y)),
+                        size: SIMD2<Float>(Float(cellWidth), Float(lineHeight)),
+                        color: theme.bracketMatchHighlight.simd
+                    )
+                )
+            }
+        }
+
+        if !searchMatchRanges.isEmpty && !visibleRange.isEmpty {
+            for matchRange in searchMatchRanges {
+                let firstLine = max(visibleRange.lowerBound, matchRange.start.line)
+                let lastLine = min(visibleRange.upperBound - 1, matchRange.end.line)
+                guard firstLine <= lastLine else { continue }
+
+                let color = (activeSearchMatchRange == matchRange)
+                    ? theme.activeSearchMatchHighlight.simd
+                    : theme.searchMatchHighlight.simd
+
+                for line in firstLine...lastLine {
+                    guard let layout = lineLayouts[line] else { continue }
+                    let startCol = line == matchRange.start.line
+                        ? layout.visualColumn(forUTF8Offset: matchRange.start.utf8Column)
+                        : 0
+                    let endCol = line == matchRange.end.line
+                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column)
+                        : layout.totalColumns + 1
+                    guard endCol > startCol else { continue }
+
+                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(endCol - startCol) * cellWidth
+                    let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                    backgroundRects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(y)),
+                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                            color: color
+                        )
+                    )
+                }
+            }
         }
 
         for selection in clampedSelections where !selection.isCaret {
