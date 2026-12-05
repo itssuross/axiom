@@ -63,9 +63,9 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
 
         let recentHeader = NSStackView(views: [recentHeading, NSView(), clearButton])
         recentHeader.alignment = .centerY
-        let scroller = makeRecentList()
+        let recentList = makeRecentList()
 
-        let stack = NSStackView(views: [heading, version, actions, hints, recentHeader, scroller])
+        let stack = NSStackView(views: [heading, version, actions, hints, recentHeader, recentList])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 5
@@ -77,7 +77,7 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
         content.addSubview(stack)
         let preferredWidth = stack.widthAnchor.constraint(equalToConstant: 440)
         preferredWidth.priority = .defaultHigh
-        let preferredListHeight = scroller.heightAnchor.constraint(equalToConstant: 126)
+        let preferredListHeight = recentList.heightAnchor.constraint(equalToConstant: 126)
         preferredListHeight.priority = .defaultHigh
         let top = stack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 8)
         let bottom = stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -8)
@@ -91,8 +91,8 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
             top,
             bottom,
             recentHeader.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroller.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroller.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            recentList.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            recentList.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
             preferredListHeight
         ])
         reloadRecentWorkspaces()
@@ -118,7 +118,7 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
         return label
     }
 
-    private func makeRecentList() -> NSScrollView {
+    private func makeRecentList() -> NSView {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Workspace"))
         recentTableView.addTableColumn(column)
         recentTableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -141,12 +141,19 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
         scroller.documentView = recentTableView
         recentPlaceholder.textColor = .secondaryLabelColor
         recentPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        scroller.addSubview(recentPlaceholder)
+        let container = NSView()
+        scroller.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scroller)
+        container.addSubview(recentPlaceholder)
         NSLayoutConstraint.activate([
-            recentPlaceholder.centerXAnchor.constraint(equalTo: scroller.centerXAnchor),
-            recentPlaceholder.centerYAnchor.constraint(equalTo: scroller.centerYAnchor),
+            scroller.topAnchor.constraint(equalTo: container.topAnchor),
+            scroller.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scroller.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroller.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            recentPlaceholder.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            recentPlaceholder.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
-        return scroller
+        return container
     }
 
     private func makeButton(_ title: String, action: Selector) -> NSButton {
