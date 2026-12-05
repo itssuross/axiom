@@ -6,7 +6,10 @@ cd "$ROOT_DIR"
 
 swift build -c release
 
-APP_DIR="$ROOT_DIR/build/Axiom.app"
+mkdir -p "$ROOT_DIR/build"
+STAGING_DIR="$(mktemp -d "$ROOT_DIR/build/.axiom-stage.XXXXXXXX")"
+trap 'rm -R "$STAGING_DIR"' EXIT
+APP_DIR="$STAGING_DIR/Axiom.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
 RESOURCES_DIR="$APP_DIR/Contents/Resources"
 
@@ -59,5 +62,18 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 EOF
 
 codesign --force --deep --sign - "$APP_DIR"
+
+swift - "$APP_DIR" "$ROOT_DIR/build/Axiom.app" <<'SWIFT'
+import Darwin
+
+let source = CommandLine.arguments[1]
+let destination = CommandLine.arguments[2]
+if renameatx_np(AT_FDCWD, source, AT_FDCWD, destination, UInt32(RENAME_SWAP)) != 0 {
+    if errno != ENOENT || rename(source, destination) != 0 {
+        perror("Install Axiom.app")
+        exit(EXIT_FAILURE)
+    }
+}
+SWIFT
 
 ln -sf "Axiom.app/Contents/MacOS/Axiom" "$ROOT_DIR/build/axiom"
