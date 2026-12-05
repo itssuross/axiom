@@ -55,7 +55,7 @@ public final class GlyphAtlas {
 
     public var texture: MTLTexture { textures[textures.count - 1] }
     private(set) var textures: [MTLTexture]
-    private var lastRead: MTLCommandBuffer?
+    private var atlasReads: [ObjectIdentifier: MTLCommandBuffer] = [:]
 
     public private(set) var metrics: FontMetrics
 
@@ -118,12 +118,19 @@ public final class GlyphAtlas {
     }
 
     func recordRead(_ commandBuffer: MTLCommandBuffer) {
-        lastRead = commandBuffer
+        atlasReads[ObjectIdentifier(commandBuffer.commandQueue)] = commandBuffer
+    }
+
+    private func waitForAtlasReads() {
+        for commandBuffer in atlasReads.values {
+            commandBuffer.waitUntilCompleted()
+        }
+        atlasReads.removeAll(keepingCapacity: true)
     }
 
     private func clearAtlas(dimension: Int) {
         textures = [Self.makeTexture(device: device, dimension: dimension)]
-        lastRead = nil
+        atlasReads.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
         resetShelf()
     }
@@ -242,8 +249,7 @@ public final class GlyphAtlas {
         }
 
         let slot = allocateSlot(width: pixelWidth, height: pixelHeight)
-        lastRead?.waitUntilCompleted()
-        lastRead = nil
+        waitForAtlasReads()
         pixels.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
             texture.replace(
@@ -317,7 +323,7 @@ public final class GlyphAtlas {
                 growAtlas()
             } else {
                 textures.append(Self.makeTexture(device: device, dimension: maxDimension))
-                lastRead = nil
+                atlasReads.removeAll(keepingCapacity: true)
                 resetShelf()
             }
         }
@@ -329,8 +335,7 @@ public final class GlyphAtlas {
         let newDimension = min(maxDimension, oldWidth * 2)
         let newTexture = Self.makeTexture(device: device, dimension: newDimension)
 
-        lastRead?.waitUntilCompleted()
-        lastRead = nil
+        waitForAtlasReads()
         let bytesPerRow = oldWidth * 4
         var staging = [UInt8](repeating: 0, count: bytesPerRow * oldHeight)
         staging.withUnsafeMutableBytes { rawBuffer in
