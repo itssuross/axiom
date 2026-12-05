@@ -8,7 +8,7 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
     public var onJumpToLocation: ((Int, Int) -> Void)?
     public var isPresented: Bool { panel.isVisible }
 
-    private let panel: SymbolPalettePanel
+    let panel: SymbolPalettePanel
     private let locationField = NSTextField(string: "")
     private var rope = Rope()
 
