@@ -30,6 +30,16 @@ final class EditorErgonomicsIntegrationTests: XCTestCase {
         return EditorView(controller: controller, frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     }
 
+    func testIMECandidateRectTracksCaretAfterTabAndWideText() throws {
+        let prefix = "a\t漢🚀"
+        let editor = try makeEditorView(text: prefix + "B")
+        editor.reveal(point: TextPoint(line: 0, utf8Column: prefix.utf8.count), in: editor.controller.document.rope)
+        var actual = NSRange()
+        let range = NSRange(location: prefix.utf16.count, length: 0)
+        XCTAssertEqual(editor.firstRect(forCharacterRange: range, actualRange: &actual), editor.primaryCaretScreenRect())
+        XCTAssertEqual(actual, range)
+    }
+
     func testSyntaxLanguageCommentPrefixAndSingleQuoteAutoClose() {
         XCTAssertEqual(SyntaxLanguage.swift.lineCommentPrefix, "//")
         XCTAssertEqual(SyntaxLanguage.rust.lineCommentPrefix, "//")
