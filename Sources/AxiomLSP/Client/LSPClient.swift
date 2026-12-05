@@ -47,6 +47,7 @@ public actor LSPClient {
 
     private struct WireVersionedTextDocumentIdentifier: Decodable {
         let uri: String
+        let version: Int?
     }
 
     private struct WireTextDocumentEdit: Decodable {
@@ -80,6 +81,7 @@ public actor LSPClient {
     private var eventContinuation: AsyncStream<IncomingEvent>.Continuation?
     private var nextRequestID = 1
     private var pendingRequests: [JSONRPCID: CheckedContinuation<JSONValue, Error>] = [:]
+    private var openDocumentTexts: [String: String] = [:]
     private var isInitialized = false
     private var diagnosticsHandler: (@Sendable (PublishDiagnosticsParams) -> Void)?
     private var terminationHandler: (@Sendable (Int32) -> Void)?
@@ -229,6 +231,9 @@ public actor LSPClient {
         activeTransport?.terminate()
         transport = nil
         capabilities = nil
+        openDocumentTexts.removeAll()
+        diagnosticsHandler = nil
+        terminationHandler = nil
         eventContinuation?.finish()
         eventContinuation = nil
         eventTask?.cancel()
@@ -238,6 +243,10 @@ public actor LSPClient {
     }
 
     public func didOpen(uri: String, languageID: String, version: Int, text: String) async throws {
+        guard transport != nil, isInitialized else {
+            throw LSPClientError.notInitialized
+        }
+        openDocumentTexts[LSPURI.normalize(uri)] = text
         try await sendNotification(
             method: "textDocument/didOpen",
             params: .object([
@@ -253,19 +262,59 @@ public actor LSPClient {
     }
 
     public func didChange(uri: String, version: Int, text: String) async throws {
-        try await sendNotification(
-            method: "textDocument/didChange",
-            params: .object([
-                "textDocument": .object([
-                    "uri": .string(uri),
-                    "version": .int(Int64(version)),
+        guard transport != nil, isInitialized else {
+            throw LSPClientError.notInitialized
+        }
+        let normalizedURI = LSPURI.normalize(uri)
+        let syncKind = capabilities?.textDocumentSync ?? .full
+
+        switch syncKind {
+        case .none:
+            if openDocumentTexts[normalizedURI] != nil {
+                openDocumentTexts[normalizedURI] = text
+            }
+            return
+
+        case .full:
+            openDocumentTexts[normalizedURI] = text
+            try await sendNotification(
+                method: "textDocument/didChange",
+                params: .object([
+                    "textDocument": .object([
+                        "uri": .string(uri),
+                        "version": .int(Int64(version)),
+                    ]),
+                    "contentChanges": .array([
+                        .object(["text": .string(text)]),
+                    ]),
                 ]),
-                "contentChanges": .array([
-                    .object(["text": .string(text)]),
+                requireInitialized: true
+            )
+
+        case .incremental:
+            let contentChange: JSONValue
+            if let previousText = openDocumentTexts[normalizedURI] {
+                let delta = Self.incrementalChange(from: previousText, to: text)
+                contentChange = .object([
+                    "range": encodeRange(delta.range),
+                    "text": .string(delta.text),
+                ])
+            } else {
+                contentChange = .object(["text": .string(text)])
+            }
+            openDocumentTexts[normalizedURI] = text
+            try await sendNotification(
+                method: "textDocument/didChange",
+                params: .object([
+                    "textDocument": .object([
+                        "uri": .string(uri),
+                        "version": .int(Int64(version)),
+                    ]),
+                    "contentChanges": .array([contentChange]),
                 ]),
-            ]),
-            requireInitialized: true
-        )
+                requireInitialized: true
+            )
+        }
     }
 
     public func didSave(uri: String, text: String?) async throws {
@@ -283,6 +332,7 @@ public actor LSPClient {
     }
 
     public func didClose(uri: String) async throws {
+        openDocumentTexts.removeValue(forKey: LSPURI.normalize(uri))
         try await sendNotification(
             method: "textDocument/didClose",
             params: .object([
@@ -593,6 +643,7 @@ public actor LSPClient {
         params: JSONValue?,
         requireInitialized: Bool
     ) async throws -> JSONValue {
+        try Task.checkCancellation()
         guard let activeTransport = transport else {
             throw LSPClientError.notInitialized
         }
@@ -604,14 +655,24 @@ public actor LSPClient {
         nextRequestID += 1
         let message = JSONRPCMessage.request(id: requestID, method: method, params: params)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[requestID] = continuation
-            Task {
-                do {
-                    try await activeTransport.send(message)
-                } catch {
-                    self.failPendingRequest(id: requestID, error: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                pendingRequests[requestID] = continuation
+                Task {
+                    do {
+                        try await activeTransport.send(message)
+                    } catch {
+                        self.failPendingRequest(id: requestID, error: error)
+                    }
+                }
+            }
+        } onCancel: {
+            Task {
+                await self.cancelPendingRequest(id: requestID)
             }
         }
     }
@@ -700,16 +761,29 @@ public actor LSPClient {
 
     private func handleProcessExit(status: Int32) {
         let wasActive = transport != nil
+        let handler = terminationHandler
         transport = nil
         isInitialized = false
         capabilities = nil
+        openDocumentTexts.removeAll()
+        diagnosticsHandler = nil
+        terminationHandler = nil
+        eventContinuation?.finish()
+        eventContinuation = nil
+        eventTask = nil
 
-        // Fail every awaiting request so callers never hang after an unexpected crash.
         failAllPendingRequests(with: LSPClientError.processTerminated(status))
 
-        if wasActive, let handler = terminationHandler {
+        if wasActive, let handler {
             handler(status)
         }
+    }
+
+    private func cancelPendingRequest(id: JSONRPCID) {
+        guard let continuation = pendingRequests.removeValue(forKey: id) else {
+            return
+        }
+        continuation.resume(throwing: CancellationError())
     }
 
     private func failPendingRequest(id: JSONRPCID, error: Error) {
@@ -818,18 +892,82 @@ public actor LSPClient {
     }
 
     private func convertWorkspaceEdit(_ wireEdit: WireWorkspaceEdit) -> LSPWorkspaceEdit? {
-        var changesByURI: [String: [LSPTextEdit]] = wireEdit.changes ?? [:]
-        if let documentChanges = wireEdit.documentChanges {
-            for change in documentChanges {
+        var documentChanges: [LSPTextDocumentEdit] = []
+        if let wireDocumentChanges = wireEdit.documentChanges {
+            for change in wireDocumentChanges {
                 if let textDocEdit = try? decodeValue(WireTextDocumentEdit.self, from: change) {
-                    changesByURI[textDocEdit.textDocument.uri, default: []].append(contentsOf: textDocEdit.edits)
+                    documentChanges.append(
+                        LSPTextDocumentEdit(
+                            uri: textDocEdit.textDocument.uri,
+                            version: textDocEdit.textDocument.version,
+                            edits: textDocEdit.edits
+                        )
+                    )
                 }
             }
         }
-        guard !changesByURI.isEmpty else {
+        let workspaceEdit = LSPWorkspaceEdit(
+            changesByURI: wireEdit.changes ?? [:],
+            documentChanges: documentChanges
+        )
+        guard !workspaceEdit.changesByURI.isEmpty else {
             return nil
         }
-        return LSPWorkspaceEdit(changesByURI: changesByURI)
+        return workspaceEdit
+    }
+
+    static func incrementalChange(
+        from previousText: String,
+        to newText: String
+    ) -> (range: LSPRange, text: String) {
+        let oldScalars = Array(previousText.unicodeScalars)
+        let newScalars = Array(newText.unicodeScalars)
+        let oldCount = oldScalars.count
+        let newCount = newScalars.count
+
+        var prefix = 0
+        let minCount = min(oldCount, newCount)
+        while prefix < minCount && oldScalars[prefix] == newScalars[prefix] {
+            prefix += 1
+        }
+
+        let maxSuffix = min(oldCount - prefix, newCount - prefix)
+        var suffix = 0
+        while suffix < maxSuffix
+            && oldScalars[oldCount - 1 - suffix] == newScalars[newCount - 1 - suffix]
+        {
+            suffix += 1
+        }
+
+        let oldChangeEnd = oldCount - suffix
+        let newChangeEnd = newCount - suffix
+
+        var line = 0
+        var character = 0
+        for idx in 0..<prefix {
+            let scalar = oldScalars[idx]
+            if scalar == "\n" {
+                line += 1
+                character = 0
+            } else {
+                character += scalar.utf16.count
+            }
+        }
+        let start = LSPPosition(line: line, character: character)
+
+        for idx in prefix..<oldChangeEnd {
+            let scalar = oldScalars[idx]
+            if scalar == "\n" {
+                line += 1
+                character = 0
+            } else {
+                character += scalar.utf16.count
+            }
+        }
+        let end = LSPPosition(line: line, character: character)
+
+        let replacement = String(String.UnicodeScalarView(newScalars[prefix..<newChangeEnd]))
+        return (LSPRange(start: start, end: end), replacement)
     }
 
     private func encodeCommandArguments(_ arguments: [JSONValue]?) -> [String]? {
