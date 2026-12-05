@@ -1,27 +1,35 @@
 import AppKit
 import AxiomCore
+import AxiomFS
 import Foundation
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [EditorWindowController] = []
+    public private(set) var settingsWindowController: SettingsWindowController?
     private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
+    private let configFileURL: URL
+    private var configWatcher: FileSystemWatcher?
+    private var lastSyncedConfig: AxiomConfig?
     public var sessionStore: WorkspaceSessionStore
 
     public init(
         initialDirectoryURL: URL? = nil,
         initialFileURLs: [URL] = [],
-        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore()
+        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore(),
+        configFileURL: URL = AxiomConfig.defaultConfigURL
     ) {
         self.initialDirectoryURL = initialDirectoryURL
         self.initialFileURLs = initialFileURLs
         self.sessionStore = sessionStore
+        self.configFileURL = configFileURL
         super.init()
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
+        startConfigWatcherIfNeeded()
 
         if let initialDirectoryURL {
             let windowController = openWindow(url: nil)
@@ -76,11 +84,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        configWatcher?.stop()
+        configWatcher = nil
         for controller in windowControllers {
             controller.saveWorkspaceSessionNow()
             controller.terminalPanelController.shutdownAllSessions()
             controller.workspace.shutdownLSP()
         }
+    }
+
+    @objc public func showSettings(_ sender: Any?) {
+        let controller: SettingsWindowController
+        if let existing = settingsWindowController {
+            existing.reloadFromDisk()
+            controller = existing
+        } else {
+            let created = SettingsWindowController(configFileURL: configFileURL)
+            created.onConfigChanged = { [weak self] updatedConfig in
+                self?.applyConfigFromSettings(updatedConfig)
+            }
+            created.onOpenConfigFile = { [weak self] url in
+                self?.openConfigFile(at: url)
+            }
+            settingsWindowController = created
+            controller = created
+        }
+        startConfigWatcherIfNeeded()
+        controller.showWindow(sender)
+        controller.window?.makeKeyAndOrderFront(sender)
     }
 
     @objc public func newWindow(_ sender: Any?) {
@@ -105,6 +136,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     public func openWindow(url: URL?) -> EditorWindowController {
         let windowController = EditorWindowController(sessionStore: sessionStore)
+        let existingWorkspaceChanged = windowController.workspace.onWorkspaceChanged
+        windowController.workspace.onWorkspaceChanged = { [weak self, weak windowController] in
+            existingWorkspaceChanged?()
+            guard let self, let windowController else { return }
+            let updatedConfig = windowController.workspace.config
+            if self.lastSyncedConfig != updatedConfig {
+                self.lastSyncedConfig = updatedConfig
+                self.settingsWindowController?.applyExternalConfig(updatedConfig)
+            }
+        }
         windowController.onWindowWillClose = { [weak self] closed in
             self?.windowControllers.removeAll { $0 === closed }
         }
@@ -119,6 +160,56 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             window.makeFirstResponder(windowController.editorView)
         }
         return windowController
+    }
+
+    private func applyConfigFromSettings(_ updatedConfig: AxiomConfig) {
+        lastSyncedConfig = updatedConfig
+        startConfigWatcherIfNeeded()
+        for controller in windowControllers {
+            controller.workspace.reloadConfiguration(configURL: configFileURL)
+        }
+    }
+
+    private func openConfigFile(at url: URL) {
+        startConfigWatcherIfNeeded()
+        if let existing = activeWindowController() {
+            existing.openFile(at: url)
+            existing.window?.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(url: url)
+        }
+    }
+
+    private func startConfigWatcherIfNeeded() {
+        guard configWatcher == nil else { return }
+        let configDirectory = configFileURL.deletingLastPathComponent()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: configDirectory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else {
+            return
+        }
+
+        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] batch in
+            let relevant = batch.requiresFullRescan || batch.changedPaths.contains { path in
+                path.hasSuffix("/config.toml") || path.hasSuffix(".toml")
+            }
+            guard relevant, let delegate = self else { return }
+            Task { @MainActor in
+                delegate.handleConfigFileChangedOnDisk()
+            }
+        }
+        watcher.start()
+        configWatcher = watcher
+    }
+
+    private func handleConfigFileChangedOnDisk() {
+        let updatedConfig = EditorController.loadDefaultConfig(from: configFileURL)
+        lastSyncedConfig = updatedConfig
+        settingsWindowController?.applyExternalConfig(updatedConfig)
+        for controller in windowControllers where controller.workspace.config != updatedConfig {
+            controller.workspace.reloadConfiguration(configURL: configFileURL)
+        }
     }
 
     private func activeWindowController() -> EditorWindowController? {
@@ -140,6 +231,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        appMenu.addItem(.separator())
+        let settingsItem = NSMenuItem(
+            title: "Settings…",
+            action: #selector(showSettings(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Quit Axiom",
