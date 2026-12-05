@@ -108,7 +108,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             self?.acceptCompletion(item)
         }
     }()
-    private lazy var goToLineController = GoToLinePanelController()
     private var isSavingBeforeClose = false
     private var isReopeningTab = false
     private var binaryFileNotice: String?
@@ -116,31 +115,64 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private var pendingExternalConflicts: [URL] = []
     private var isPresentingExternalConflict = false
     private let hoverPopoverController = HoverPopoverController()
-    private lazy var symbolPaletteController: SymbolPalettePanelController = {
-        SymbolPalettePanelController { [weak self] selection in
+    private var goToLineController: GoToLinePanelController?
+
+    private func goToLineForPresentation() -> GoToLinePanelController {
+        if let goToLineController { return goToLineController }
+        let controller = GoToLinePanelController()
+        goToLineController = controller
+        return controller
+    }
+    private var symbolPaletteController: SymbolPalettePanelController?
+
+    private func symbolPaletteForPresentation() -> SymbolPalettePanelController {
+        if let symbolPaletteController { return symbolPaletteController }
+        let controller = SymbolPalettePanelController { [weak self] selection in
             self?.handleSymbolSelection(selection)
         }
-    }()
-    private lazy var codeActionPopoverController: CodeActionPopoverController = {
-        CodeActionPopoverController { [weak self] action in
+        symbolPaletteController = controller
+        return controller
+    }
+    private var codeActionPopoverController: CodeActionPopoverController?
+
+    private func codeActionPopoverForPresentation() -> CodeActionPopoverController {
+        if let codeActionPopoverController { return codeActionPopoverController }
+        let controller = CodeActionPopoverController { [weak self] action in
             self?.applyCodeAction(action)
         }
-    }()
-    private lazy var commandPaletteController: CommandPaletteController = {
-        CommandPaletteController { [weak self] commandID in
+        codeActionPopoverController = controller
+        return controller
+    }
+    private var commandPaletteController: CommandPaletteController?
+
+    private func commandPaletteForPresentation() -> CommandPaletteController {
+        if let commandPaletteController { return commandPaletteController }
+        let controller = CommandPaletteController { [weak self] commandID in
             self?.executeCommand(id: commandID)
         }
-    }()
-    private lazy var renameSymbolPopoverController: RenameSymbolPopoverController = {
-        RenameSymbolPopoverController { [weak self] newName in
+        commandPaletteController = controller
+        return controller
+    }
+    private var renameSymbolPopoverController: RenameSymbolPopoverController?
+
+    private func renameSymbolPopoverForPresentation() -> RenameSymbolPopoverController {
+        if let renameSymbolPopoverController { return renameSymbolPopoverController }
+        let controller = RenameSymbolPopoverController { [weak self] newName in
             self?.performRename(to: newName)
         }
-    }()
-    private lazy var referencesPaletteController: ReferencesPaletteController = {
-        ReferencesPaletteController { [weak self] location in
+        renameSymbolPopoverController = controller
+        return controller
+    }
+    private var referencesPaletteController: ReferencesPaletteController?
+
+    private func referencesPaletteForPresentation() -> ReferencesPaletteController {
+        if let referencesPaletteController { return referencesPaletteController }
+        let controller = ReferencesPaletteController { [weak self] location in
             self?.handleReferenceSelection(location)
         }
-    }()
+        referencesPaletteController = controller
+        return controller
+    }
     private var completionGeneration: UInt64 = 0
     private var hoverGeneration: UInt64 = 0
     private var definitionGeneration: UInt64 = 0
@@ -566,7 +598,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     public func showCommandPalette() {
         dismissIntelligencePopups()
-        commandPaletteController.present(
+        commandPaletteForPresentation().present(
             commands: commandRegistry.allCommands(),
             relativeTo: window,
             theme: workspace.theme
@@ -577,12 +609,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         guard let pane = activePaneViewController else { return }
         dismissIntelligencePopups()
         let editorView = pane.editorView
-        goToLineController.onJumpToLocation = { [weak pane, weak editorView] line, column in
+        let controller = goToLineForPresentation()
+        controller.onJumpToLocation = { [weak pane, weak editorView] line, column in
             guard let pane, let editorView, pane.editorView === editorView else { return }
             editorView.reveal(line: line, character: column)
             pane.focusEditor()
         }
-        goToLineController.present(in: editorView.controller.document.rope, relativeTo: window)
+        controller.present(in: editorView.controller.document.rope, relativeTo: window)
     }
 
     @discardableResult
@@ -594,12 +627,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         if let pane = activePaneViewController {
             pane.view.layoutSubtreeIfNeeded()
             let topLine = workspace.scrollTopLine(for: pane.editorView.controller)
-            let rope = pane.editorView.controller.document.rope
-            // Revealing the bottom first lets the saved line align with the top, within scroll bounds.
-            let bottom = rope.byteCount
-            pane.editorView.reveal(byteRange: bottom..<bottom)
-            let offset = rope.lineByteRange(at: min(topLine, rope.lineCount - 1)).lowerBound
-            pane.editorView.reveal(byteRange: offset..<offset)
+            pane.editorView.scrollToTopLine(topLine)
             pane.focusEditor()
         }
         return true
@@ -653,7 +681,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 }
 
                 self.pendingRenameContext = (url: url, position: position)
-                self.renameSymbolPopoverController.show(
+                self.renameSymbolPopoverForPresentation().show(
                     initialName: initialName,
                     relativeTo: pane.editorView.primaryCaretViewRect(),
                     of: pane.editorView,
@@ -688,7 +716,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 else {
                     return
                 }
-                self.referencesPaletteController.present(
+                self.referencesPaletteForPresentation().present(
                     locations: locations,
                     relativeTo: self.window,
                     workspaceRootURL: self.workspace.rootURL,
@@ -710,8 +738,40 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
+    private static let focusedEditorActions: [String: Selector] = [
+        "edit.undo": #selector(undo(_:)),
+        "edit.redo": #selector(redo(_:)),
+        "edit.toggleLineComment": #selector(toggleLineComment(_:)),
+        "editor.moveLineUp": #selector(moveSelectedLinesUp(_:)),
+        "edit.moveLineUp": #selector(moveSelectedLinesUp(_:)),
+        "editor.moveLineDown": #selector(moveSelectedLinesDown(_:)),
+        "edit.moveLineDown": #selector(moveSelectedLinesDown(_:)),
+        "edit.duplicateLineDown": #selector(duplicateSelectedLinesDown(_:)),
+        "editor.duplicateLine": #selector(duplicateSelectionOrLine(_:)),
+        "editor.deleteLine": #selector(deleteSelectedLines(_:)),
+        "editor.joinLines": #selector(joinLines(_:)),
+        "editor.indentLines": #selector(indentSelectedLines(_:)),
+        "editor.outdentLines": #selector(outdentSelectedLines(_:)),
+        "editor.formatDocument": #selector(formatDocument(_:)),
+        "selection.selectNextOccurrence": #selector(selectNextOccurrence(_:)),
+        "selection.selectAllOccurrences": #selector(selectAllOccurrences(_:)),
+        "lsp.triggerCompletion": #selector(triggerCompletion(_:)),
+        "lsp.codeActions": #selector(showCodeActions(_:)),
+        "lsp.renameSymbol": #selector(renameSymbolAtCaret(_:)),
+    ]
+
+    private var hasFocusedEditor: Bool {
+        guard let editor = activePaneViewController?.editorView else { return false }
+        return window?.firstResponder === editor
+    }
+
     @discardableResult
     public func executeCommand(id commandID: String) -> Bool {
+        if let action = Self.focusedEditorActions[commandID] {
+            guard hasFocusedEditor else { return false }
+            perform(action, with: nil)
+            return true
+        }
         switch commandID {
         case "workbench.commandPalette":
             showCommandPalette()
@@ -735,30 +795,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             closeActiveTab()
         case "file.reopenClosedTab":
             reopenLastClosedTab()
-        case "edit.undo":
-            undo(nil)
-        case "edit.redo":
-            redo(nil)
-        case "edit.toggleLineComment":
-            toggleLineComment()
-        case "editor.moveLineUp", "edit.moveLineUp":
-            moveSelectedLinesUp()
-        case "editor.moveLineDown", "edit.moveLineDown":
-            moveSelectedLinesDown()
-        case "edit.duplicateLineDown":
-            duplicateSelectedLinesDown()
-        case "editor.duplicateLine":
-            duplicateSelectionOrLine(nil)
-        case "editor.deleteLine":
-            deleteSelectedLines(nil)
-        case "editor.joinLines":
-            joinLines(nil)
-        case "editor.indentLines":
-            indentSelectedLines(nil)
-        case "editor.outdentLines":
-            outdentSelectedLines(nil)
-        case "editor.formatDocument":
-            formatDocument()
         case "edit.find":
             showFindInFile()
         case "edit.replace":
@@ -769,10 +805,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             findPreviousInFile()
         case "edit.findInProject":
             showProjectSearch()
-        case "selection.selectNextOccurrence":
-            selectNextOccurrence()
-        case "selection.selectAllOccurrences":
-            selectAllOccurrences()
         case "view.explorer":
             showExplorerSidebar()
         case "view.search":
@@ -817,18 +849,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             jumpToNextGitHunk(nil)
         case "navigation.previousGitHunk":
             jumpToPreviousGitHunk(nil)
-        case "lsp.triggerCompletion":
-            requestCompletion()
-        case "lsp.codeActions":
-            showCodeActions()
         case "lsp.showHover":
             requestHover()
         case "lsp.goToDefinition":
             requestDefinition()
         case "lsp.findReferences":
             findReferencesAtCaret()
-        case "lsp.renameSymbol":
-            renameSymbolAtCaret()
         case "lsp.documentSymbols":
             showDocumentSymbols()
         case "lsp.workspaceSymbols":
@@ -872,7 +898,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         dismissIntelligencePopups()
         let active = workspace.activeEditor
         guard let url = active.fileURL else {
-            symbolPaletteController.present(
+            symbolPaletteForPresentation().present(
                 mode: .documentSymbols([]),
                 relativeTo: window,
                 theme: workspace.theme
@@ -893,7 +919,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 else {
                     return
                 }
-                self.symbolPaletteController.present(
+                self.symbolPaletteForPresentation().present(
                     mode: .documentSymbols(symbols),
                     relativeTo: self.window,
                     theme: self.workspace.theme
@@ -904,7 +930,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     public func showWorkspaceSymbols() {
         dismissIntelligencePopups()
-        symbolPaletteController.present(
+        symbolPaletteForPresentation().present(
             mode: .workspaceSymbols,
             relativeTo: window,
             workspaceManager: workspace.lspManager,
@@ -918,7 +944,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         guard let activePane = activePaneViewController else { return }
         let active = workspace.activeEditor
         guard let url = active.fileURL else {
-            codeActionPopoverController.show(
+            codeActionPopoverForPresentation().show(
                 actions: [],
                 relativeTo: activePane.editorView.primaryCaretViewRect(),
                 of: activePane.editorView,
@@ -946,7 +972,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 else {
                     return
                 }
-                self.codeActionPopoverController.show(
+                self.codeActionPopoverForPresentation().show(
                     actions: actions,
                     relativeTo: pane.editorView.primaryCaretViewRect(),
                     of: pane.editorView,
@@ -1135,6 +1161,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func renameSymbolAtCaret(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         renameSymbolAtCaret()
     }
 
@@ -1143,6 +1170,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func formatDocument(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         formatDocument()
     }
 
@@ -1155,6 +1183,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func showCodeActions(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         showCodeActions()
     }
 
@@ -1199,46 +1228,57 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func selectNextOccurrence(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         selectNextOccurrence()
     }
 
     @objc public func selectAllOccurrences(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         selectAllOccurrences()
     }
 
     @objc public func toggleLineComment(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         toggleLineComment()
     }
 
     @objc public func moveSelectedLinesUp(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         moveSelectedLinesUp()
     }
 
     @objc public func moveSelectedLinesDown(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         moveSelectedLinesDown()
     }
 
     @objc public func duplicateSelectedLinesDown(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         duplicateSelectedLinesDown()
     }
 
     @objc public func duplicateSelectionOrLine(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         activePaneViewController?.editorView.duplicateSelectionOrLine()
     }
 
     @objc public func deleteSelectedLines(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         activePaneViewController?.editorView.deleteSelectedLines()
     }
 
     @objc public func joinLines(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         activePaneViewController?.editorView.joinLines()
     }
 
     @objc public func indentSelectedLines(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         activePaneViewController?.editorView.indentSelectedLines()
     }
 
     @objc public func outdentSelectedLines(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         activePaneViewController?.editorView.outdentSelectedLines()
     }
 
@@ -1293,6 +1333,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func undo(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         guard workspace.activeEditor.document.undo() else { return }
         dismissIntelligencePopups()
         workspace.activeEditor.notifyStateChanged()
@@ -1303,6 +1344,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func redo(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         guard workspace.activeEditor.document.redo() else { return }
         dismissIntelligencePopups()
         workspace.activeEditor.notifyStateChanged()
@@ -1313,6 +1355,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func triggerCompletion(_ sender: Any?) {
+        guard hasFocusedEditor else { return }
         requestCompletion()
     }
 
@@ -1379,6 +1422,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let action = menuItem.action, Self.focusedEditorActions.values.contains(action) {
+            return hasFocusedEditor
+        }
         if menuItem.action == #selector(clearTerminalScrollback(_:)) {
             return terminalPanelController.hasActiveSessions
         }
@@ -1483,6 +1529,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         syncWorkspaceUI()
         syncActiveTabUI()
+        window?.contentView?.layoutSubtreeIfNeeded()
 
         for paneID in splitContainerViewController.orderedPaneIDs() {
             guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
@@ -1492,12 +1539,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             }
             let controller = paneVC.editorView.controller
             let topLine = workspace.scrollTopLine(for: controller)
-            if topLine > 0 {
-                let rope = controller.document.rope
-                let clampedLine = min(topLine, max(0, rope.lineCount - 1))
-                let offset = rope.byteOffset(for: TextPoint(line: clampedLine, utf8Column: 0))
-                paneVC.editorView.reveal(byteRange: offset..<offset, select: false)
-            }
+            paneVC.editorView.scrollToTopLine(topLine)
         }
 
         activePaneViewController?.focusEditor()
@@ -1515,12 +1557,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     public func windowWillClose(_ notification: Notification) {
         saveWorkspaceSessionNow()
         dismissIntelligencePopups()
-        symbolPaletteController.dismiss()
-        goToLineController.dismiss()
-        commandPaletteController.dismiss()
-        referencesPaletteController.dismiss()
-        renameSymbolPopoverController.dismiss()
-        codeActionPopoverController.dismiss()
+        symbolPaletteController?.dismiss()
+        goToLineController?.dismiss()
+        commandPaletteController?.dismiss()
+        referencesPaletteController?.dismiss()
         quickOpenController.close()
         terminalPanelController.shutdownAllSessions()
         workspace.shutdownLSP()
@@ -1622,8 +1662,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             guard let self else { return }
             guard changedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
-            self.codeActionPopoverController.dismiss()
-            self.renameSymbolPopoverController.dismiss()
+            self.codeActionPopoverController?.dismiss()
+            self.renameSymbolPopoverController?.dismiss()
             if self.suppressCompletionDismissOnNextSelectionChange {
                 self.suppressCompletionDismissOnNextSelectionChange = false
             } else if self.completionPopupController.isVisible {
@@ -1638,8 +1678,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             }
             guard editedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
-            self.codeActionPopoverController.dismiss()
-            self.renameSymbolPopoverController.dismiss()
+            self.codeActionPopoverController?.dismiss()
+            self.renameSymbolPopoverController?.dismiss()
             if self.completionPopupController.isVisible {
                 self.suppressCompletionDismissOnNextSelectionChange = true
                 let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
@@ -1685,42 +1725,42 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                     return false
                 }
             }
-            if self.codeActionPopoverController.isShown {
+            if self.codeActionPopoverController?.isShown == true {
                 switch event.keyCode {
                 case 126:
-                    self.codeActionPopoverController.moveSelection(delta: -1)
+                    self.codeActionPopoverController?.moveSelection(delta: -1)
                     return true
                 case 125:
-                    self.codeActionPopoverController.moveSelection(delta: 1)
+                    self.codeActionPopoverController?.moveSelection(delta: 1)
                     return true
                 case 36, 76:
-                    self.codeActionPopoverController.confirmSelection()
+                    self.codeActionPopoverController?.confirmSelection()
                     return true
                 case 53:
-                    self.codeActionPopoverController.dismiss()
+                    self.codeActionPopoverController?.dismiss()
                     return true
                 default:
                     return false
                 }
             }
-            if self.goToLineController.isPresented && event.keyCode == 53 {
-                self.goToLineController.dismiss()
+            if self.goToLineController?.isPresented == true && event.keyCode == 53 {
+                self.goToLineController?.dismiss()
                 return true
             }
-            if self.symbolPaletteController.isPresented && event.keyCode == 53 {
-                self.symbolPaletteController.dismiss()
+            if self.symbolPaletteController?.isPresented == true && event.keyCode == 53 {
+                self.symbolPaletteController?.dismiss()
                 return true
             }
-            if self.commandPaletteController.isPresented && event.keyCode == 53 {
-                self.commandPaletteController.dismiss()
+            if self.commandPaletteController?.isPresented == true && event.keyCode == 53 {
+                self.commandPaletteController?.dismiss()
                 return true
             }
-            if self.referencesPaletteController.isPresented && event.keyCode == 53 {
-                self.referencesPaletteController.dismiss()
+            if self.referencesPaletteController?.isPresented == true && event.keyCode == 53 {
+                self.referencesPaletteController?.dismiss()
                 return true
             }
-            if self.renameSymbolPopoverController.isShown && event.keyCode == 53 {
-                self.renameSymbolPopoverController.dismiss()
+            if self.renameSymbolPopoverController?.isShown == true && event.keyCode == 53 {
+                self.renameSymbolPopoverController?.dismiss()
                 return true
             }
             if self.hoverPopoverController.isShown && event.keyCode == 53 {
@@ -1869,7 +1909,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func syncWorkspaceUI() {
-        if !isReopeningTab { recordVisibleScrollPositions() }
+        if !isReopeningTab && !isRestoringSession { recordVisibleScrollPositions() }
         sidebarContainerViewController.reload(
             projectIndex: workspace.projectIndex,
             gitStatus: workspace.gitStatus,
@@ -2031,8 +2071,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         pendingRenameContext = nil
         completionPopupController.dismiss()
         hoverPopoverController.dismiss()
-        codeActionPopoverController.dismiss()
-        renameSymbolPopoverController.dismiss()
+        codeActionPopoverController?.dismiss()
+        renameSymbolPopoverController?.dismiss()
     }
 
     private func performRename(to newName: String) {
