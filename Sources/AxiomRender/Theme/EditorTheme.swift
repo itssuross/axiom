@@ -86,6 +86,9 @@ public struct EditorTheme: Sendable, Equatable {
     public let cursor: RGBAColor
     public let diagnosticError: RGBAColor
     public let diagnosticWarning: RGBAColor
+    public let gitAdded: RGBAColor
+    public let gitModified: RGBAColor
+    public let gitDeleted: RGBAColor
     public let syntaxColors: [SyntaxTokenKind: RGBAColor]
 
     public static var defaultThemesDirectory: URL {
@@ -107,6 +110,9 @@ public struct EditorTheme: Sendable, Equatable {
         cursor: RGBAColor,
         diagnosticError: RGBAColor? = nil,
         diagnosticWarning: RGBAColor? = nil,
+        gitAdded: RGBAColor? = nil,
+        gitModified: RGBAColor? = nil,
+        gitDeleted: RGBAColor? = nil,
         syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil
     ) {
         self.name = name
@@ -124,6 +130,12 @@ public struct EditorTheme: Sendable, Equatable {
             ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
         self.diagnosticWarning = diagnosticWarning
             ?? (isDark ? RGBAColor(hex: "#E3B341")! : RGBAColor(hex: "#BF8700")!)
+        self.gitAdded = gitAdded
+            ?? (isDark ? RGBAColor(hex: "#3FB950")! : RGBAColor(hex: "#1A7F37")!)
+        self.gitModified = gitModified
+            ?? (isDark ? RGBAColor(hex: "#58A6FF")! : RGBAColor(hex: "#0969DA")!)
+        self.gitDeleted = gitDeleted
+            ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
         if let syntaxColors {
             self.syntaxColors = syntaxColors
         } else {
@@ -147,6 +159,9 @@ public struct EditorTheme: Sendable, Equatable {
         cursor: RGBAColor(hex: "#58A6FF")!,
         diagnosticError: RGBAColor(hex: "#F85149")!,
         diagnosticWarning: RGBAColor(hex: "#E3B341")!,
+        gitAdded: RGBAColor(hex: "#3FB950")!,
+        gitModified: RGBAColor(hex: "#58A6FF")!,
+        gitDeleted: RGBAColor(hex: "#F85149")!,
         syntaxColors: defaultDarkSyntaxColors
     )
 
@@ -164,6 +179,9 @@ public struct EditorTheme: Sendable, Equatable {
         cursor: RGBAColor(hex: "#0969DA")!,
         diagnosticError: RGBAColor(hex: "#CF222E")!,
         diagnosticWarning: RGBAColor(hex: "#BF8700")!,
+        gitAdded: RGBAColor(hex: "#1A7F37")!,
+        gitModified: RGBAColor(hex: "#0969DA")!,
+        gitDeleted: RGBAColor(hex: "#CF222E")!,
         syntaxColors: defaultLightSyntaxColors
     )
 
@@ -192,6 +210,9 @@ public struct EditorTheme: Sendable, Equatable {
         let cursor = parseColor(colorsTable?["cursor"]) ?? base.cursor
         let diagnosticError = parseColor(colorsTable?["diagnostic_error"]) ?? base.diagnosticError
         let diagnosticWarning = parseColor(colorsTable?["diagnostic_warning"]) ?? base.diagnosticWarning
+        let gitAdded = parseColor(colorsTable?["git_added"]) ?? base.gitAdded
+        let gitModified = parseColor(colorsTable?["git_modified"]) ?? base.gitModified
+        let gitDeleted = parseColor(colorsTable?["git_deleted"]) ?? base.gitDeleted
 
         var syntaxColors = base.syntaxColors
         syntaxColors[.plain] = foreground
@@ -232,6 +253,9 @@ public struct EditorTheme: Sendable, Equatable {
             cursor: cursor,
             diagnosticError: diagnosticError,
             diagnosticWarning: diagnosticWarning,
+            gitAdded: gitAdded,
+            gitModified: gitModified,
+            gitDeleted: gitDeleted,
             syntaxColors: syntaxColors
         )
     }
