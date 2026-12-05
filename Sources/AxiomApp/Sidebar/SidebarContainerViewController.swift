@@ -7,12 +7,14 @@ public final class SidebarContainerViewController: NSViewController {
     public enum Mode: Int, Sendable, Equatable {
         case explorer = 0
         case search = 1
+        case sourceControl = 2
     }
 
     private static let modeStripHeight: CGFloat = 28.0
 
     public let fileTreeViewController: FileTreeSidebarViewController
     public let searchViewController: ProjectSearchSidebarViewController
+    public let sourceControlViewController: SourceControlViewController
     public private(set) var mode: Mode = .explorer
 
     private var currentTheme: EditorTheme = .axiomDark
@@ -25,12 +27,14 @@ public final class SidebarContainerViewController: NSViewController {
 
     public init(
         fileTreeViewController: FileTreeSidebarViewController = FileTreeSidebarViewController(),
-        searchViewController: ProjectSearchSidebarViewController = ProjectSearchSidebarViewController()
+        searchViewController: ProjectSearchSidebarViewController = ProjectSearchSidebarViewController(),
+        sourceControlViewController: SourceControlViewController = SourceControlViewController()
     ) {
         self.fileTreeViewController = fileTreeViewController
         self.searchViewController = searchViewController
+        self.sourceControlViewController = sourceControlViewController
         self.modeControl = NSSegmentedControl(
-            labels: ["Explorer", "Search"],
+            labels: ["Explorer", "Search", "Git"],
             trackingMode: .selectOne,
             target: nil,
             action: nil
@@ -73,13 +77,17 @@ public final class SidebarContainerViewController: NSViewController {
 
         addChild(fileTreeViewController)
         addChild(searchViewController)
+        addChild(sourceControlViewController)
 
         let fileTreeView = fileTreeViewController.view
         let searchView = searchViewController.view
+        let sourceControlView = sourceControlViewController.view
         fileTreeView.translatesAutoresizingMaskIntoConstraints = false
         searchView.translatesAutoresizingMaskIntoConstraints = false
+        sourceControlView.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(fileTreeView)
         contentContainer.addSubview(searchView)
+        contentContainer.addSubview(sourceControlView)
 
         NSLayoutConstraint.activate([
             modeStripView.topAnchor.constraint(equalTo: container.topAnchor),
@@ -115,6 +123,11 @@ public final class SidebarContainerViewController: NSViewController {
             searchView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
             searchView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
             searchView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+
+            sourceControlView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            sourceControlView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            sourceControlView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            sourceControlView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
         ])
 
         applyModeVisibility()
@@ -136,22 +149,38 @@ public final class SidebarContainerViewController: NSViewController {
         searchViewController.focusSearchField(prefill: prefill)
     }
 
+    public func showSourceControl() {
+        _ = view
+        mode = .sourceControl
+        modeControl.selectedSegment = Mode.sourceControl.rawValue
+        applyModeVisibility()
+        sourceControlViewController.refreshStatus()
+    }
+
     public func reload(
         projectIndex: ProjectIndex?,
         gitStatus: GitRepositoryStatus?,
-        theme: EditorTheme
+        theme: EditorTheme,
+        workspaceRoot: URL? = nil
     ) {
         currentTheme = theme
         _ = view
         applyTheme(theme)
         fileTreeViewController.reload(projectIndex: projectIndex, gitStatus: gitStatus, theme: theme)
         searchViewController.update(projectIndex: projectIndex, theme: theme)
+        sourceControlViewController.update(
+            repositoryRoot: workspaceRoot ?? projectIndex?.rootURL,
+            theme: theme
+        )
     }
 
     @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
-        if sender.selectedSegment == Mode.search.rawValue {
+        switch Mode(rawValue: sender.selectedSegment) {
+        case .search:
             showSearch(prefill: nil)
-        } else {
+        case .sourceControl:
+            showSourceControl()
+        case .explorer, .none:
             showExplorer()
         }
     }
@@ -159,6 +188,7 @@ public final class SidebarContainerViewController: NSViewController {
     private func applyModeVisibility() {
         fileTreeViewController.view.isHidden = mode != .explorer
         searchViewController.view.isHidden = mode != .search
+        sourceControlViewController.view.isHidden = mode != .sourceControl
     }
 
     private func applyTheme(_ theme: EditorTheme) {
