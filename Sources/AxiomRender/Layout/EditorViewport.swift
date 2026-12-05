@@ -177,7 +177,7 @@ public struct EditorViewport: Sendable, Equatable {
         for character in lineText {
             let text = String(character)
             let width = cellAdvance(for: text, column: currentColumn, tabWidth: tabWidth, font: font)
-            if targetColumn < CGFloat(currentColumn) + CGFloat(width) / 2 {
+            if width > 0 && targetColumn <= CGFloat(currentColumn) + CGFloat(width) / 2 {
                 break
             }
             utf8Offset += text.utf8.count
