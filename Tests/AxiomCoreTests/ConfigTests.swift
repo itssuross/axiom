@@ -260,6 +260,46 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(highConfig.terminalFontSize, 48.0)
     }
 
+    func testTerminalAndSaveHygieneSettingsRoundTrip() throws {
+        let defaults = AxiomConfig.default
+        XCTAssertNil(defaults.terminalFontFamily)
+        XCTAssertEqual(defaults.terminalShellArgs, [])
+        XCTAssertEqual(defaults.terminalEnv, [:])
+        XCTAssertFalse(defaults.trimTrailingWhitespace)
+        XCTAssertFalse(defaults.insertFinalNewline)
+
+        let source = #"""
+        [terminal]
+        font_family = "JetBrainsMono Nerd Font"
+        shell_args = ["-l", "with spaces", "", "\"quoted\""]
+
+        [terminal.env]
+        COLORTERM = "truecolor"
+        "custom.key" = "one\ntwo\\three"
+        EMPTY = ""
+
+        [editor]
+        trim_trailing_whitespace = true
+        insert_final_newline = true
+        """#
+
+        let config = try AxiomConfig.load(fromTOML: source)
+        XCTAssertEqual(config.terminalFontFamily, "JetBrainsMono Nerd Font")
+        XCTAssertEqual(config.terminalShellArgs, ["-l", "with spaces", "", "\"quoted\""])
+        XCTAssertEqual(config.terminalEnv, [
+            "COLORTERM": "truecolor",
+            "custom.key": "one\ntwo\\three",
+            "EMPTY": "",
+        ])
+        XCTAssertTrue(config.trimTrailingWhitespace)
+        XCTAssertTrue(config.insertFinalNewline)
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: config.serializedTOML()), config)
+
+        var envOnly = defaults
+        envOnly.terminalEnv = config.terminalEnv
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: envOnly.serializedTOML()), envOnly)
+    }
+
     func testAxiomConfigTasksParsing() throws {
         XCTAssertNil(AxiomConfig.default.buildCommand)
         XCTAssertNil(AxiomConfig.default.testCommand)
