@@ -21,6 +21,8 @@ public struct AxiomConfig: Sendable, Equatable {
     public var terminalShell: String?
     public var terminalFontSize: Double?
     public var restoreSession: WorkspaceSessionMode
+    public var buildCommand: String?
+    public var testCommand: String?
 
     public static let `default` = AxiomConfig()
 
@@ -43,7 +45,9 @@ public struct AxiomConfig: Sendable, Equatable {
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
         terminalFontSize: Double? = nil,
-        restoreSession: WorkspaceSessionMode = .auto
+        restoreSession: WorkspaceSessionMode = .auto,
+        buildCommand: String? = nil,
+        testCommand: String? = nil
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -59,6 +63,8 @@ public struct AxiomConfig: Sendable, Equatable {
         self.terminalShell = terminalShell
         self.terminalFontSize = terminalFontSize.map { Self.clamp($0, to: 8.0...48.0) }
         self.restoreSession = restoreSession
+        self.buildCommand = buildCommand
+        self.testCommand = testCommand
     }
 
     public static func load(fromTOML source: String) throws -> AxiomConfig {
@@ -140,7 +146,127 @@ public struct AxiomConfig: Sendable, Equatable {
             }
         }
 
+        if let tasks = root["tasks"]?.tableValue {
+            if let value = tasks["build_command"]?.stringValue, !value.isEmpty {
+                config.buildCommand = value
+            }
+            if let value = tasks["test_command"]?.stringValue, !value.isEmpty {
+                config.testCommand = value
+            }
+        }
+
         return config
+    }
+
+    public func serializedTOML() -> String {
+        var sections: [String] = []
+
+        let appearanceLines = [
+            "[appearance]",
+            "font_family = \(Self.escapeTOMLString(fontFamily))",
+            "font_size = \(fontSize)",
+            "line_height_multiplier = \(lineHeightMultiplier)",
+            "theme = \(Self.escapeTOMLString(theme))",
+        ]
+        sections.append(appearanceLines.joined(separator: "\n"))
+
+        let editorLines = [
+            "[editor]",
+            "tab_width = \(tabWidth)",
+            "insert_spaces = \(insertSpaces ? "true" : "false")",
+            "auto_indent = \(autoIndent ? "true" : "false")",
+            "auto_close_brackets = \(autoCloseBrackets ? "true" : "false")",
+            "show_line_numbers = \(showLineNumbers ? "true" : "false")",
+            "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
+        ]
+        sections.append(editorLines.joined(separator: "\n"))
+
+        var terminalLines: [String] = []
+        if let terminalShell, !terminalShell.isEmpty {
+            terminalLines.append("shell = \(Self.escapeTOMLString(terminalShell))")
+        }
+        if let terminalFontSize {
+            terminalLines.append("font_size = \(terminalFontSize)")
+        }
+        if !terminalLines.isEmpty {
+            sections.append((["[terminal]"] + terminalLines).joined(separator: "\n"))
+        }
+
+        var lspLines: [String] = []
+        for language in lspServers.keys.sorted() {
+            guard let command = lspServers[language],
+                  let first = command.first,
+                  !first.isEmpty
+            else {
+                continue
+            }
+            let key = Self.formatTOMLKey(language)
+            let serializedCommand = command
+                .map { Self.escapeTOMLString($0) }
+                .joined(separator: ", ")
+            lspLines.append("\(key) = [\(serializedCommand)]")
+        }
+        if !lspLines.isEmpty {
+            sections.append((["[lsp]"] + lspLines).joined(separator: "\n"))
+        }
+
+        let workspaceLines = [
+            "[workspace]",
+            "restore_session = \(Self.escapeTOMLString(restoreSession.rawValue))",
+        ]
+        sections.append(workspaceLines.joined(separator: "\n"))
+
+        var taskLines: [String] = []
+        if let buildCommand, !buildCommand.isEmpty {
+            taskLines.append("build_command = \(Self.escapeTOMLString(buildCommand))")
+        }
+        if let testCommand, !testCommand.isEmpty {
+            taskLines.append("test_command = \(Self.escapeTOMLString(testCommand))")
+        }
+        if !taskLines.isEmpty {
+            sections.append((["[tasks]"] + taskLines).joined(separator: "\n"))
+        }
+
+        return sections.joined(separator: "\n\n") + "\n"
+    }
+
+    private static func formatTOMLKey(_ key: String) -> String {
+        let isBare = !key.isEmpty && key.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || (v >= 0x30 && v <= 0x39)
+                || v == 0x2D
+                || v == 0x5F
+        }
+        return isBare ? key : escapeTOMLString(key)
+    }
+
+    // TOML basic strings require escaping backslashes, quotes, and ASCII control characters.
+    private static func escapeTOMLString(_ value: String) -> String {
+        var escaped = "\""
+        escaped.reserveCapacity(value.count + 2)
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\\": escaped.append("\\\\")
+            case "\"": escaped.append("\\\"")
+            case "\u{08}": escaped.append("\\b")
+            case "\t": escaped.append("\\t")
+            case "\n": escaped.append("\\n")
+            case "\u{0C}": escaped.append("\\f")
+            case "\r": escaped.append("\\r")
+            default:
+                if scalar.value < 0x20 || scalar.value == 0x7F {
+                    let hex = String(scalar.value, radix: 16, uppercase: true)
+                    let padding = String(repeating: "0", count: max(0, 4 - hex.count))
+                    escaped.append("\\u\(padding)\(hex)")
+                } else {
+                    escaped.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        escaped.append("\"")
+        return escaped
     }
 
     private static func numericDouble(_ value: TOMLValue?) -> Double? {
