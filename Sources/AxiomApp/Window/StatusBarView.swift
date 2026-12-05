@@ -92,7 +92,8 @@ public final class StatusBarView: NSView {
     public func update(
         controller: EditorController,
         diagnostics: [LSPDiagnostic] = [],
-        branchName: String? = nil
+        branchName: String? = nil,
+        workspaceRoot: URL? = nil
     ) {
         if let branchName, !branchName.isEmpty {
             gitBranchLabel.stringValue = "git: \(branchName)"
@@ -102,7 +103,20 @@ public final class StatusBarView: NSView {
             gitBranchLabel.isHidden = true
         }
 
-        let baseName = controller.fileURL?.path ?? "Untitled"
+        let baseName: String
+        if let fileURL = controller.fileURL {
+            let path = fileURL.standardizedFileURL.path
+            if let workspaceRoot {
+                let rootPath = workspaceRoot.standardizedFileURL.path
+                let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+                baseName = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : fileURL.lastPathComponent
+            } else {
+                baseName = fileURL.lastPathComponent
+            }
+        } else {
+            baseName = "Untitled"
+        }
+        fileLabel.toolTip = controller.fileURL?.path
         fileLabel.stringValue = controller.document.isDirty ? "\(baseName) • Modified" : baseName
 
         let errorCount = diagnostics.reduce(into: 0) { count, diag in
