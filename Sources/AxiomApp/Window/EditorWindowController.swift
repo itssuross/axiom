@@ -28,6 +28,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         sidebarContainerViewController.fileTreeViewController
     }
 
+    public var sourceControlViewController: SourceControlViewController {
+        sidebarContainerViewController.sourceControlViewController
+    }
+
     public var activePaneViewController: EditorPaneViewController? {
         splitContainerViewController.paneViewController(for: workspace.activePaneID)
     }
@@ -169,6 +173,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         terminalPanelController.onRequestHide = { [weak self] in
             self?.hideTerminal()
         }
+        terminalPanelController.onOpenFileLocation = { [weak self] location in
+            self?.openFileLocation(location)
+        }
         sidebarContainerViewController.fileTreeViewController.onOpenFile = { [weak self] url in
             self?.openFile(at: url)
         }
@@ -177,6 +184,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         }
         sidebarContainerViewController.searchViewController.onDidReplaceAll = { [weak self] in
             self?.handleProjectReplaceAll()
+        }
+        sidebarContainerViewController.sourceControlViewController.onOpenFile = { [weak self] url in
+            self?.openFile(at: url)
+        }
+        sidebarContainerViewController.sourceControlViewController.onRepositoryMutated = { [weak self] in
+            self?.handleSourceControlMutated()
         }
 
         workspace.onWorkspaceChanged = { [weak self] in
@@ -303,6 +316,47 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         let prefill = singleLineSelectionText()
         sidebarContainerViewController.showSearch(prefill: prefill)
         scheduleDebouncedSessionSave()
+    }
+
+    public func showSourceControl() {
+        if sidebarSplitItem.isCollapsed {
+            sidebarSplitItem.isCollapsed = false
+        }
+        sidebarContainerViewController.showSourceControl()
+        scheduleDebouncedSessionSave()
+    }
+
+    @discardableResult
+    public func runBuildTask() -> ResolvedWorkspaceTask? {
+        runWorkspaceTask(.build)
+    }
+
+    @discardableResult
+    public func runTestTask() -> ResolvedWorkspaceTask? {
+        runWorkspaceTask(.test)
+    }
+
+    public func openFileLocation(_ location: FileLineLocation) {
+        let targetURL: URL
+        if location.path.hasPrefix("/") {
+            targetURL = URL(fileURLWithPath: location.path).standardizedFileURL
+        } else if let rootURL = workspace.rootURL {
+            targetURL = rootURL.appending(path: location.path).standardizedFileURL
+        } else {
+            return
+        }
+
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            return
+        }
+
+        openFile(at: targetURL)
+        guard let pane = activePaneViewController else { return }
+        // Compiler and test output use 1-based line/column coordinates; EditorView.reveal expects 0-based indices.
+        let zeroBasedLine = max(0, location.line - 1)
+        let zeroBasedColumn = max(0, (location.column ?? 1) - 1)
+        pane.editorView.reveal(line: zeroBasedLine, character: zeroBasedColumn)
+        pane.focusEditor()
     }
 
     public func showFindInFile() {
@@ -575,6 +629,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func showProjectSearch(_ sender: Any?) {
         showProjectSearch()
+    }
+
+    @objc public func showSourceControl(_ sender: Any?) {
+        showSourceControl()
+    }
+
+    @objc public func runBuildTask(_ sender: Any?) {
+        _ = runBuildTask()
+    }
+
+    @objc public func runTestTask(_ sender: Any?) {
+        _ = runTestTask()
     }
 
     @objc public func showFindInFile(_ sender: Any?) {
@@ -895,6 +961,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         syncWindowMetadata()
     }
 
+    private func handleSourceControlMutated() {
+        workspace.reloadOpenFilesFromDisk()
+        workspace.refreshGitState()
+        splitContainerViewController.reloadAllPaneEditorViews()
+        splitContainerViewController.syncAllPanes()
+        syncWindowMetadata()
+    }
+
+    @discardableResult
+    private func runWorkspaceTask(_ kind: WorkspaceTaskKind) -> ResolvedWorkspaceTask? {
+        guard let task = WorkspaceTaskResolver.resolveTask(
+            kind,
+            config: workspace.config,
+            workspaceRoot: workspace.rootURL
+        ) else {
+            return nil
+        }
+        showTerminal()
+        terminalPanelController.runCommand(task.command)
+        return task
+    }
+
     private func singleLineSelectionText() -> String? {
         let document = workspace.activeEditor.document
         let rope = document.rope
@@ -1086,7 +1174,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         sidebarContainerViewController.reload(
             projectIndex: workspace.projectIndex,
             gitStatus: workspace.gitStatus,
-            theme: workspace.theme
+            theme: workspace.theme,
+            workspaceRoot: workspace.rootURL
         )
         terminalPanelController.defaultWorkingDirectory = workspace.rootURL
         terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
