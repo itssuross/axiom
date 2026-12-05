@@ -255,6 +255,81 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         applyFontSize(defaultFontSize)
     }
 
+    public func selectNextOccurrence() {
+        unmarkText()
+        controller.document.selectNextOccurrence()
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func selectAllOccurrences() {
+        unmarkText()
+        controller.document.selectAllOccurrences()
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func toggleLineComment() {
+        unmarkText()
+        let previousRope = controller.document.rope
+        let prefix = controller.language.lineCommentPrefix ?? "//"
+        controller.document.toggleLineComment(prefix: prefix)
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        if controller.document.rope != previousRope {
+            controller.notifyStateChanged()
+            onTextEdited?()
+        }
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func moveSelectedLinesUp() {
+        unmarkText()
+        let previousRope = controller.document.rope
+        controller.document.moveSelectedLinesUp()
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        if controller.document.rope != previousRope {
+            controller.notifyStateChanged()
+            onTextEdited?()
+        }
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func moveSelectedLinesDown() {
+        unmarkText()
+        let previousRope = controller.document.rope
+        controller.document.moveSelectedLinesDown()
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        if controller.document.rope != previousRope {
+            controller.notifyStateChanged()
+            onTextEdited?()
+        }
+        onSelectionChanged?()
+        requestRender()
+    }
+
+    public func duplicateSelectedLinesDown() {
+        unmarkText()
+        let previousRope = controller.document.rope
+        controller.document.duplicateSelectedLinesDown()
+        ensurePrimaryCaretVisible()
+        resetCursorBlink()
+        if controller.document.rope != previousRope {
+            controller.notifyStateChanged()
+            onTextEdited?()
+        }
+        onSelectionChanged?()
+        requestRender()
+    }
+
     private func applyFontSize(_ size: Double) {
         let clamped = min(max(size, Self.minFontSize), Self.maxFontSize)
         guard clamped != controller.config.fontSize else { return }
@@ -583,6 +658,22 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 return
             }
         }
+        let arrowFlags = flags.subtracting([.numericPad, .function])
+        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first {
+            if arrowFlags == .option {
+                if Int(scalar.value) == NSUpArrowFunctionKey {
+                    moveSelectedLinesUp()
+                    return
+                }
+                if Int(scalar.value) == NSDownArrowFunctionKey {
+                    moveSelectedLinesDown()
+                    return
+                }
+            } else if arrowFlags == [.option, .shift], Int(scalar.value) == NSDownArrowFunctionKey {
+                duplicateSelectedLinesDown()
+                return
+            }
+        }
 
         resetCursorBlink()
         interpretKeyEvents([event])
@@ -673,6 +764,14 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             controller.document.moveRight(extendingSelection: false)
         case #selector(NSResponder.moveRightAndModifySelection(_:)):
             controller.document.moveRight(extendingSelection: true)
+        case #selector(NSResponder.moveWordLeft(_:)):
+            controller.document.moveWordLeft(extendSelection: false)
+        case #selector(NSResponder.moveWordLeftAndModifySelection(_:)):
+            controller.document.moveWordLeft(extendSelection: true)
+        case #selector(NSResponder.moveWordRight(_:)):
+            controller.document.moveWordRight(extendSelection: false)
+        case #selector(NSResponder.moveWordRightAndModifySelection(_:)):
+            controller.document.moveWordRight(extendSelection: true)
         case #selector(NSResponder.moveUp(_:)):
             controller.document.moveUp(extendingSelection: false)
         case #selector(NSResponder.moveUpAndModifySelection(_:)):
@@ -714,10 +813,18 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             controller.document.insertTab(timestampNanoseconds: now)
             didMutateDocument = true
         case #selector(NSResponder.deleteBackward(_:)):
-            controller.document.deleteBackward(timestampNanoseconds: now)
+            if !tryDeleteMatchedBracketPair(timestampNanoseconds: now) {
+                controller.document.deleteBackward(timestampNanoseconds: now)
+            }
             didMutateDocument = true
         case #selector(NSResponder.deleteForward(_:)):
             controller.document.deleteForward(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.deleteWordBackward(_:)):
+            controller.document.deleteWordBackward(timestampNanoseconds: now)
+            didMutateDocument = true
+        case #selector(NSResponder.deleteWordForward(_:)):
+            controller.document.deleteWordForward(timestampNanoseconds: now)
             didMutateDocument = true
         case #selector(NSResponder.selectAll(_:)):
             controller.document.selectAll()
@@ -773,7 +880,28 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         applyReplacementRangeIfNeeded(replacementRange)
         clearMarkedRange()
 
-        controller.document.insertText(text, timestampNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        let now = DispatchTime.now().uptimeNanoseconds
+        if controller.config.autoCloseBrackets, text.count == 1, let typedChar = text.first {
+            // Check overtype skip before auto-close so symmetric quotes (" and ') advance past existing closers.
+            if trySkipClosingDelimiter(typedChar) {
+                ensurePrimaryCaretVisible()
+                resetCursorBlink()
+                onSelectionChanged?()
+                requestRender()
+                return
+            }
+            if tryAutoCloseOpeningDelimiter(typedChar, timestampNanoseconds: now) {
+                ensurePrimaryCaretVisible()
+                resetCursorBlink()
+                controller.notifyStateChanged()
+                onTextEdited?()
+                onSelectionChanged?()
+                requestRender()
+                return
+            }
+        }
+
+        controller.document.insertText(text, timestampNanoseconds: now)
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         controller.notifyStateChanged()
@@ -972,5 +1100,174 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private static func isWordScalar(_ scalar: Unicode.Scalar) -> Bool {
         scalar == "_" || CharacterSet.alphanumerics.contains(scalar)
+    }
+
+    private func trySkipClosingDelimiter(_ typedChar: Character) -> Bool {
+        guard BracketMatcher.isClosingDelimiter(typedChar) else {
+            return false
+        }
+        if typedChar == "'" && !controller.language.autoClosesSingleQuote {
+            return false
+        }
+        let rope = controller.document.rope
+        let active = controller.document.selections.clamped(to: rope.byteCount)
+        guard active.selections.allSatisfy(\.isCaret) else {
+            return false
+        }
+        let canSkip = active.selections.allSatisfy { selection in
+            guard let next = scalarAfter(selection.start, in: rope) else {
+                return false
+            }
+            return Character(next.scalar) == typedChar
+        }
+        guard canSkip else {
+            return false
+        }
+        controller.document.moveRight(extendingSelection: false)
+        return true
+    }
+
+    private func tryAutoCloseOpeningDelimiter(
+        _ typedChar: Character,
+        timestampNanoseconds now: UInt64
+    ) -> Bool {
+        if typedChar == "'" && !controller.language.autoClosesSingleQuote {
+            return false
+        }
+        guard let closingChar = BracketMatcher.closingPair(for: typedChar) else {
+            return false
+        }
+        let rope = controller.document.rope
+        let active = controller.document.selections.clamped(to: rope.byteCount)
+        let openString = String(typedChar)
+        let closeString = String(closingChar)
+        let openBytes = openString.utf8.count
+        let closeBytes = closeString.utf8.count
+
+        if active.selections.contains(where: { !$0.isCaret }) {
+            if active.selections.count == 1 {
+                let selection = active.selections[0]
+                let innerText = rope.slice(byteRange: selection.range)
+                controller.document.insertText(openString + innerText + closeString, timestampNanoseconds: now)
+                let innerStart = selection.start + openBytes
+                let innerEnd = selection.end + openBytes
+                let wrapped = selection.isReversed
+                    ? Selection(anchor: innerEnd, head: innerStart)
+                    : Selection(anchor: innerStart, head: innerEnd)
+                controller.document.selections = SelectionSet([wrapped], primaryIndex: 0)
+                return true
+            }
+
+            var wrappedSelections: [Selection] = []
+            wrappedSelections.reserveCapacity(active.selections.count)
+            var delta = 0
+            for selection in active.selections {
+                let shiftedStart = selection.start + delta
+                let shiftedEnd = selection.end + delta
+                let innerText = controller.document.rope.slice(byteRange: shiftedStart..<shiftedEnd)
+                controller.document.selections = SelectionSet(
+                    [Selection(anchor: shiftedStart, head: shiftedEnd)],
+                    primaryIndex: 0
+                )
+                controller.document.insertText(openString + innerText + closeString, timestampNanoseconds: now)
+                let innerStart = shiftedStart + openBytes
+                let innerEnd = innerStart + innerText.utf8.count
+                let wrapped = selection.isReversed
+                    ? Selection(anchor: innerEnd, head: innerStart)
+                    : Selection(anchor: innerStart, head: innerEnd)
+                wrappedSelections.append(wrapped)
+                delta += openBytes + closeBytes
+            }
+            controller.document.selections = SelectionSet(wrappedSelections, primaryIndex: active.primaryIndex)
+            return true
+        }
+
+        let canAutoClose = active.selections.allSatisfy { selection in
+            guard let next = scalarAfter(selection.start, in: rope) else {
+                return true
+            }
+            return next.scalar == " "
+                || next.scalar == "\t"
+                || next.scalar == ")"
+                || next.scalar == "]"
+                || next.scalar == "}"
+        }
+        guard canAutoClose else {
+            return false
+        }
+
+        controller.document.insertText(openString + closeString, timestampNanoseconds: now)
+        controller.document.moveLeft(extendingSelection: false)
+        return true
+    }
+
+    private func tryDeleteMatchedBracketPair(timestampNanoseconds now: UInt64) -> Bool {
+        guard controller.config.autoCloseBrackets else {
+            return false
+        }
+        let rope = controller.document.rope
+        let active = controller.document.selections.clamped(to: rope.byteCount)
+        guard active.selections.allSatisfy(\.isCaret) else {
+            return false
+        }
+
+        var expanded: [Selection] = []
+        expanded.reserveCapacity(active.selections.count)
+        var lastEnd = 0
+        for selection in active.selections {
+            guard let before = scalarBefore(selection.start, in: rope),
+                  let after = scalarAfter(selection.start, in: rope),
+                  BracketMatcher.closingPair(for: Character(before.scalar)) == Character(after.scalar),
+                  before.range.lowerBound >= lastEnd
+            else {
+                return false
+            }
+            expanded.append(Selection(anchor: before.range.lowerBound, head: after.range.upperBound))
+            lastEnd = after.range.upperBound
+        }
+
+        controller.document.selections = SelectionSet(expanded, primaryIndex: active.primaryIndex)
+        controller.document.deleteBackward(timestampNanoseconds: now)
+        return true
+    }
+
+    private func scalarBefore(_ offset: Int, in rope: Rope) -> (scalar: Unicode.Scalar, range: Range<Int>)? {
+        let clamped = min(max(offset, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: clamped)
+        guard point.utf8Column > 0 else {
+            return nil
+        }
+        let lineText = rope.line(at: point.line)
+        guard point.utf8Column <= lineText.utf8.count else {
+            return nil
+        }
+        let endIdx = lineText.utf8.index(lineText.utf8.startIndex, offsetBy: point.utf8Column)
+        guard let scalarEnd = endIdx.samePosition(in: lineText.unicodeScalars),
+              scalarEnd > lineText.unicodeScalars.startIndex
+        else {
+            return nil
+        }
+        let scalarStart = lineText.unicodeScalars.index(before: scalarEnd)
+        let scalar = lineText.unicodeScalars[scalarStart]
+        let byteLen = scalar.utf8.count
+        return (scalar, (clamped - byteLen)..<clamped)
+    }
+
+    private func scalarAfter(_ offset: Int, in rope: Rope) -> (scalar: Unicode.Scalar, range: Range<Int>)? {
+        let clamped = min(max(offset, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: clamped)
+        let lineText = rope.line(at: point.line)
+        guard point.utf8Column < lineText.utf8.count else {
+            return nil
+        }
+        let startIdx = lineText.utf8.index(lineText.utf8.startIndex, offsetBy: point.utf8Column)
+        guard let scalarStart = startIdx.samePosition(in: lineText.unicodeScalars),
+              scalarStart < lineText.unicodeScalars.endIndex
+        else {
+            return nil
+        }
+        let scalar = lineText.unicodeScalars[scalarStart]
+        let byteLen = scalar.utf8.count
+        return (scalar, clamped..<(clamped + byteLen))
     }
 }
