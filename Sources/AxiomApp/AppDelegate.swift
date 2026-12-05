@@ -176,6 +176,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Paste", action: #selector(EditorView.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(
+            withTitle: "Select Next Occurrence",
+            action: #selector(EditorWindowController.selectNextOccurrence(_:)),
+            keyEquivalent: "d"
+        )
+        let selectAllOccurrencesItem = NSMenuItem(
+            title: "Select All Occurrences",
+            action: #selector(EditorWindowController.selectAllOccurrences(_:)),
+            keyEquivalent: "L"
+        )
+        selectAllOccurrencesItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(selectAllOccurrencesItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(
+            withTitle: "Toggle Line Comment",
+            action: #selector(EditorWindowController.toggleLineComment(_:)),
+            keyEquivalent: "/"
+        )
+        let moveLineUpItem = NSMenuItem(
+            title: "Move Line Up",
+            action: #selector(EditorWindowController.moveSelectedLinesUp(_:)),
+            keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        )
+        moveLineUpItem.keyEquivalentModifierMask = [.option]
+        editMenu.addItem(moveLineUpItem)
+        let moveLineDownItem = NSMenuItem(
+            title: "Move Line Down",
+            action: #selector(EditorWindowController.moveSelectedLinesDown(_:)),
+            keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        )
+        moveLineDownItem.keyEquivalentModifierMask = [.option]
+        editMenu.addItem(moveLineDownItem)
+        let duplicateLineDownItem = NSMenuItem(
+            title: "Duplicate Line Down",
+            action: #selector(EditorWindowController.duplicateSelectedLinesDown(_:)),
+            keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        )
+        duplicateLineDownItem.keyEquivalentModifierMask = [.option, .shift]
+        editMenu.addItem(duplicateLineDownItem)
         editMenu.addItem(.separator())
         editMenu.addItem(
             withTitle: "Find…",
@@ -274,12 +313,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(
             withTitle: "Split Right",
             action: #selector(EditorWindowController.splitRight(_:)),
-            keyEquivalent: "d"
+            keyEquivalent: "\\"
         )
         let splitDownItem = NSMenuItem(
             title: "Split Down",
             action: #selector(EditorWindowController.splitDown(_:)),
-            keyEquivalent: "D"
+            keyEquivalent: "\\"
         )
         splitDownItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(splitDownItem)
