@@ -449,7 +449,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(EditorWindowController.showSourceControl(_:)),
             keyEquivalent: "G"
         )
-        sourceControlItem.keyEquivalentModifierMask = [.command, .shift]
+        sourceControlItem.keyEquivalentModifierMask = [.control, .shift]
         viewMenu.addItem(sourceControlItem)
         viewMenu.addItem(
             withTitle: "Toggle Sidebar",
