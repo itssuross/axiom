@@ -53,9 +53,9 @@ final class PatchReleaseOverlayTests: XCTestCase {
 
         for (show, dismiss, isShown) in [
             ({ actions.show(actions: [], relativeTo: NSRect(x: 10, y: 10, width: 1, height: 1), of: first) },
-             actions.dismiss, { actions.isShown }),
+             { actions.dismiss() }, { actions.isShown }),
             ({ rename.show(initialName: "name", relativeTo: NSRect(x: 10, y: 10, width: 1, height: 1), of: first) },
-             rename.dismiss, { rename.isShown })
+             { rename.dismiss() }, { rename.isShown })
         ] {
             XCTAssertTrue(window.makeFirstResponder(first))
             show()
