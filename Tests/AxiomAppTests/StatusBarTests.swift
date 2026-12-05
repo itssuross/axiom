@@ -41,7 +41,7 @@ final class StatusBarTests: XCTestCase {
         )
         statusBar.update(controller: controller)
 
-        XCTAssertEqual(statusBar.cursorLabel.stringValue, "Ln 2, Col 3 (2 cursors)")
+        XCTAssertEqual(statusBar.cursorLabel.stringValue, "Ln 2, Col 3 (2 selections)")
     }
 
     func testTabsIndentationAndLightThemeDisplay() {
