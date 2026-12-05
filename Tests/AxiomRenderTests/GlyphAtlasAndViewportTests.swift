@@ -301,7 +301,7 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
             viewport.ensureVisible(point: expected, in: rope)
             XCTAssertEqual(viewport.scrollOffset.x, 2 * cell)
             let rect = viewport.screenRect(forLine: line, columnRange: 4..<5, lineCount: rope.lineCount)
-            XCTAssertEqual(viewport.textPoint(at: CGPoint(x: rect.x + cell / 4, y: rect.y), in: rope), expected)
+            XCTAssertEqual(viewport.textPoint(at: CGPoint(x: rect.x + cell / 2, y: rect.y), in: rope), expected)
         }
     }
 
