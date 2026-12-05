@@ -105,6 +105,38 @@ final class SessionRestorationTests: XCTestCase {
         XCTAssertEqual(restored.scrollTopLine(for: restoredRight.tabs[0]), 7)
     }
 
+    func testRestoredCaretAlignsToScalarAndSavedLineStartsAtTop() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "sample.txt")
+        try ("🚀hello\n" + String(repeating: "line\n", count: 200)).write(to: file, atomically: true, encoding: .utf8)
+        let snapshot = WorkspaceSessionSnapshot(
+            sessionID: "utf8-and-scroll",
+            workspaceRootPath: nil,
+            sidebarVisible: false,
+            sidebarWidth: 240,
+            terminalVisible: false,
+            terminalHeight: 240,
+            rootSplit: .pane(tabs: [SessionTabState(filePath: file.path, cursorByteOffset: 2, scrollTopLine: 50)],
+                             activeTabIndex: 0)
+        )
+        let controller = EditorWindowController(
+            workspace: WorkspaceController(config: .default),
+            sessionStore: WorkspaceSessionStore(baseDirectoryURL: root)
+        )
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 720, height: 300))
+
+        controller.applyRestoredSession(snapshot)
+
+        XCTAssertEqual(controller.editorView.controller.document.selections.primary.head, 0)
+        let viewport = controller.editorView.viewport
+        XCTAssertGreaterThan(viewport.viewportSize.height, 0)
+        XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + 50 * viewport.metrics.lineHeightPoints, accuracy: 0.001)
+        XCTAssertTrue(viewport.visibleLineRange(lineCount: 201).contains(50))
+    }
+
     func testRestoreSkipsDeletedFilesAndFallsBackToEmptyPane() throws {
         let root = try makeTempDirectory(prefix: "axiom-session-missing")
         defer { try? FileManager.default.removeItem(at: root) }
