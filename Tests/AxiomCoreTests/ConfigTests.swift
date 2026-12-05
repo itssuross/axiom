@@ -228,4 +228,35 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.showLineNumbers, false)
         XCTAssertEqual(config.highlightCurrentLine, false)
     }
+
+    func testAxiomConfigTerminalOverridesAndClamping() throws {
+        XCTAssertNil(AxiomConfig.default.terminalShell)
+        XCTAssertNil(AxiomConfig.default.terminalFontSize)
+
+        let valid = """
+        [terminal]
+        shell = "/bin/zsh"
+        font_size = 12.5
+        """
+        let validConfig = try AxiomConfig.load(fromTOML: valid)
+        XCTAssertEqual(validConfig.terminalShell, "/bin/zsh")
+        XCTAssertEqual(validConfig.terminalFontSize, 12.5)
+
+        let lowAndEmpty = """
+        [terminal]
+        shell = ""
+        font_size = 4.0
+        """
+        let lowConfig = try AxiomConfig.load(fromTOML: lowAndEmpty)
+        XCTAssertNil(lowConfig.terminalShell)
+        XCTAssertEqual(lowConfig.terminalFontSize, 8.0)
+
+        let high = """
+        [terminal]
+        font_size = 96
+        """
+        let highConfig = try AxiomConfig.load(fromTOML: high)
+        XCTAssertNil(highConfig.terminalShell)
+        XCTAssertEqual(highConfig.terminalFontSize, 48.0)
+    }
 }
