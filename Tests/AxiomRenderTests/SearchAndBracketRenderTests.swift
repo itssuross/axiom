@@ -128,7 +128,7 @@ final class SearchAndBracketRenderTests: XCTestCase {
         XCTAssertEqual(bracketRects[0].size.y, Float(lineHeight), accuracy: 0.01)
 
         XCTAssertEqual(bracketRects[1].origin.x, Float(textOriginX), accuracy: 0.01)
-        XCTAssertEqual(bracketRects[1].origin.y, Float(2 * lineHeight), accuracy: 0.01)
+        XCTAssertEqual(bracketRects[1].origin.y, Float(viewport.topPadding + 2 * lineHeight), accuracy: 0.01)
         XCTAssertEqual(bracketRects[1].size.x, Float(cellWidth), accuracy: 0.01)
         XCTAssertEqual(bracketRects[1].size.y, Float(lineHeight), accuracy: 0.01)
     }
