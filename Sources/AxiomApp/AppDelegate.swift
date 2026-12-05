@@ -4,9 +4,11 @@ import AxiomFS
 import Foundation
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var windowControllers: [EditorWindowController] = []
     public private(set) var settingsWindowController: SettingsWindowController?
+    private var aboutWindowController: AboutAxiomWindowController?
+    private let recentWorkspacesStore: RecentWorkspacesStore
     public let commandRegistry: CommandRegistry
     private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
@@ -21,11 +23,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         initialFileURLs: [URL] = [],
         sessionStore: WorkspaceSessionStore = WorkspaceSessionStore(),
         configFileURL: URL = AxiomConfig.defaultConfigURL,
-        keymapFileURL: URL = KeymapConfig.defaultKeymapURL
+        keymapFileURL: URL = KeymapConfig.defaultKeymapURL,
+        recentWorkspacesStore: RecentWorkspacesStore = RecentWorkspacesStore()
     ) {
         self.initialDirectoryURL = initialDirectoryURL
         self.initialFileURLs = initialFileURLs
         self.sessionStore = sessionStore
+        self.recentWorkspacesStore = recentWorkspacesStore
         self.configFileURL = configFileURL
         self.keymapFileURL = keymapFileURL
         self.commandRegistry = CommandRegistry(keymap: KeymapConfig.loadFromDisk(at: keymapFileURL))
@@ -38,7 +42,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if let initialDirectoryURL {
             let windowController = openWindow(url: nil)
-            windowController.openDirectory(at: initialDirectoryURL)
+            windowController.openWorkspaceFolder(at: initialDirectoryURL)
             for fileURL in initialFileURLs {
                 windowController.openFile(at: fileURL)
             }
@@ -98,6 +102,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc public func showAbout(_ sender: Any?) {
+        let controller = aboutWindowController ?? AboutAxiomWindowController()
+        aboutWindowController = controller
+        controller.showWindow(sender)
+        controller.window?.makeKeyAndOrderFront(sender)
+    }
+
     @objc public func showSettings(_ sender: Any?) {
         let controller: SettingsWindowController
         if let existing = settingsWindowController {
@@ -144,6 +155,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             sessionStore: sessionStore,
             commandRegistry: commandRegistry
         )
+        windowController.recentWorkspacesStore = recentWorkspacesStore
+        windowController.onWorkspaceOpened = { [weak self] _ in
+            self?.refreshWelcomeRecentWorkspaces()
+        }
+        windowController.onRequestShowAbout = { [weak self] in
+            self?.showAbout(nil)
+        }
+        windowController.onRequestClearRecentWorkspaces = { [weak self] in
+            self?.clearRecentWorkspaces(nil)
+        }
         windowController.onRequestShowSettings = { [weak self] in
             self?.showSettings(nil)
         }
@@ -174,6 +195,70 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             window.makeFirstResponder(windowController.editorView)
         }
         return windowController
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let entries = recentWorkspacesStore.loadEntries()
+        let names = Dictionary(grouping: entries, by: \.name)
+        for entry in entries {
+            let url = URL(fileURLWithPath: entry.path, isDirectory: true)
+            let title = (names[entry.name]?.count ?? 0) > 1 ? entry.path : entry.name
+            let item = NSMenuItem(title: title, action: #selector(openRecentWorkspace(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+            item.toolTip = entry.path
+            menu.addItem(item)
+        }
+        if !entries.isEmpty {
+            menu.addItem(.separator())
+        }
+        let clear = makeCommandMenuItem(
+            title: "Clear Menu",
+            action: #selector(clearRecentWorkspaces(_:)),
+            commandID: "file.clearRecentWorkspaces",
+            target: self
+        )
+        clear.isEnabled = !recentWorkspacesStore.loadEntries(pruningMissing: false).isEmpty
+        menu.addItem(clear)
+        commandRegistry.applyBindings(to: menu)
+    }
+
+    @objc private func openRecentWorkspace(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else {
+            refreshWelcomeRecentWorkspaces()
+            return
+        }
+
+        let controller: EditorWindowController
+        if let active = activeWindowController(), active.isPristineEmpty {
+            controller = active
+        } else {
+            controller = openWindow(url: nil)
+        }
+        controller.openWorkspaceFolder(at: url)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func clearRecentWorkspaces(_ sender: Any?) {
+        do {
+            try recentWorkspacesStore.clear()
+            refreshWelcomeRecentWorkspaces()
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Unable to Clear Recent Workspaces"
+            alert.runModal()
+        }
+    }
+
+    private func refreshWelcomeRecentWorkspaces() {
+        for controller in windowControllers {
+            controller.welcomeViewController?.reloadRecentWorkspaces()
+        }
     }
 
     private func applyConfigFromSettings(_ updatedConfig: AxiomConfig) {
@@ -231,7 +316,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func activeWindowController() -> EditorWindowController? {
-        if let keyWindow = NSApp.keyWindow,
+        if let keyWindow = NSApp?.keyWindow ?? NSApp?.mainWindow,
            let match = windowControllers.first(where: { $0.window === keyWindow })
         {
             return match
@@ -257,9 +342,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Axiom")
         appMenu.addItem(
-            withTitle: "About Axiom",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-            keyEquivalent: ""
+            makeCommandMenuItem(
+                title: "About Axiom",
+                action: #selector(showAbout(_:)),
+                commandID: "app.about",
+                target: self
+            )
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
@@ -284,6 +372,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(makeCommandMenuItem(title: "New Tab", action: #selector(EditorWindowController.newTab(_:)), commandID: "file.newTab"))
         fileMenu.addItem(makeCommandMenuItem(title: "New Window", action: #selector(newWindow(_:)), commandID: "file.newWindow", target: self))
         fileMenu.addItem(makeCommandMenuItem(title: "Open…", action: #selector(EditorWindowController.openDocument(_:)), commandID: "file.open"))
+        let openRecentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        let openRecentMenu = NSMenu(title: "Open Recent")
+        openRecentMenu.autoenablesItems = false
+        openRecentMenu.delegate = self
+        menuNeedsUpdate(openRecentMenu)
+        openRecentItem.submenu = openRecentMenu
+        fileMenu.addItem(openRecentItem)
         fileMenu.addItem(makeCommandMenuItem(title: "Quick Open…", action: #selector(EditorWindowController.showQuickOpen(_:)), commandID: "navigation.quickOpen"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeCommandMenuItem(title: "Save", action: #selector(EditorWindowController.saveDocument(_:)), commandID: "file.save"))
