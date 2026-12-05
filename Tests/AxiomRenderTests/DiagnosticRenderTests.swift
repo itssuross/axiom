@@ -82,14 +82,14 @@ final class DiagnosticRenderTests: XCTestCase {
         let emojiLineRect = wavyRects[1]
         XCTAssertEqual(emojiLineRect.color, theme.diagnosticWarning.simd)
         XCTAssertEqual(emojiLineRect.origin.x, Float(textOriginX + 2 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(emojiLineRect.origin.y, Float(2 * lineHeight - 3.0), accuracy: 0.01)
+        XCTAssertEqual(emojiLineRect.origin.y, Float(viewport.topPadding + 2 * lineHeight - 3.0), accuracy: 0.01)
         XCTAssertEqual(emojiLineRect.size.x, Float(3 * cellWidth), accuracy: 0.01)
         XCTAssertEqual(emojiLineRect.size.y, 3.0, accuracy: 0.01)
 
         let zeroWidthRect = wavyRects[2]
         XCTAssertEqual(zeroWidthRect.color, theme.diagnosticWarning.simd)
         XCTAssertEqual(zeroWidthRect.origin.x, Float(textOriginX + 2 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(zeroWidthRect.origin.y, Float(3 * lineHeight - 3.0), accuracy: 0.01)
+        XCTAssertEqual(zeroWidthRect.origin.y, Float(viewport.topPadding + 3 * lineHeight - 3.0), accuracy: 0.01)
         XCTAssertEqual(zeroWidthRect.size.x, Float(1 * cellWidth), accuracy: 0.01)
         XCTAssertEqual(zeroWidthRect.size.y, 3.0, accuracy: 0.01)
 
