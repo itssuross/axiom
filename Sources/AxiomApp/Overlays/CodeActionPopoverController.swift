@@ -74,7 +74,9 @@ public final class CodeActionPopoverController: NSViewController,
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        popover.contentViewController = self
+        let contentController = NSViewController()
+        contentController.view = view
+        popover.contentViewController = contentController
         applyTheme(currentTheme)
     }
 
@@ -175,8 +177,8 @@ public final class CodeActionPopoverController: NSViewController,
         theme: EditorTheme = .axiomDark
     ) {
         configure(actions: actions, theme: theme)
-        anchorView = positioningView
         guard positioningView.window != nil else { return }
+        anchorView = positioningView
 
         let clampedRect = positioningRect.intersection(positioningView.bounds)
         let anchorRect = clampedRect.isNull || clampedRect.isEmpty ? positioningRect : clampedRect
@@ -209,11 +211,11 @@ public final class CodeActionPopoverController: NSViewController,
     }
 
     public func dismiss() {
-        if popover.isShown {
-            popover.performClose(nil)
+        guard popover.isShown else {
+            anchorView = nil
+            return
         }
-        restoreFocusToAnchor()
-        onDismiss?()
+        popover.performClose(nil)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -247,7 +249,7 @@ public final class CodeActionPopoverController: NSViewController,
         badgeLabel?.stringValue = action.isPreferred ? "★" : "•"
         badgeLabel?.textColor = action.isPreferred
             ? NSColor.controlAccentColor
-            : Self.nsColor(currentTheme.lineNumber)
+            : .secondaryLabelColor
 
         titleLabel?.stringValue = action.title
         titleLabel?.font = NSFont.systemFont(ofSize: 13, weight: action.isPreferred ? .semibold : .regular)
@@ -256,7 +258,7 @@ public final class CodeActionPopoverController: NSViewController,
         kindLabel?.stringValue = action.isPreferred ? "Preferred" : (action.kind ?? "")
         kindLabel?.textColor = action.isPreferred
             ? NSColor.controlAccentColor
-            : Self.nsColor(currentTheme.lineNumber)
+            : .secondaryLabelColor
 
         return cell
     }
@@ -275,9 +277,12 @@ public final class CodeActionPopoverController: NSViewController,
     }
 
     private func restoreFocusToAnchor() {
-        if let anchorView, let window = anchorView.window {
-            window.makeFirstResponder(anchorView)
-        }
+        let anchor = anchorView
+        anchorView = nil
+        guard let anchor, let window = anchor.window,
+              window.firstResponder === window || window.firstResponder === anchor
+        else { return }
+        window.makeFirstResponder(anchor)
     }
 
     private func computeContentSize() -> NSSize {
@@ -348,7 +353,8 @@ public final class CodeActionPopoverController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        emptyLabel.textColor = Self.nsColor(theme.lineNumber)
+        glassView.tintColor = Self.nsColor(theme.background)
+        emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
 
