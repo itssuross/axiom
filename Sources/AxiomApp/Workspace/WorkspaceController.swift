@@ -438,6 +438,43 @@ public final class WorkspaceController {
         }
     }
 
+    public func formatActiveDocument() async {
+        await formatDocument(for: activeEditor)
+    }
+
+    public func formatDocument(for editor: EditorController) async {
+        guard let url = editor.fileURL?.standardizedFileURL else { return }
+        let tabSize = config.tabWidth
+        let insertSpaces = config.insertSpaces
+        let manager = lspManager
+        let edits = await manager.formatDocument(for: url, tabSize: tabSize, insertSpaces: insertSpaces)
+        guard !edits.isEmpty,
+              editor.fileURL?.standardizedFileURL == url
+        else {
+            return
+        }
+        let workspaceEdit = LSPWorkspaceEdit(changesByURI: [LSPURI.fromFileURL(url): edits])
+        applyWorkspaceEdit(workspaceEdit)
+    }
+
+    @discardableResult
+    public func saveActiveDocument() async throws -> Bool {
+        try await saveDocument(activeEditor)
+    }
+
+    @discardableResult
+    public func saveDocument(_ editor: EditorController) async throws -> Bool {
+        guard let url = editor.fileURL?.standardizedFileURL else {
+            return false
+        }
+        if config.formatOnSave {
+            await formatDocument(for: editor)
+        }
+        try editor.save()
+        notifyDocumentSaved(url: url, text: editor.document.rope.toString())
+        return true
+    }
+
     public func gitLineStatuses(for url: URL) -> [Int: GitLineStatus] {
         gitLineStatusesByURL[url.standardizedFileURL] ?? [:]
     }
