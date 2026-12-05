@@ -380,6 +380,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         terminalMenu.addItem(makeCommandMenuItem(title: "Close Terminal", action: #selector(EditorWindowController.closeTerminalTab(_:)), commandID: "terminal.closeTab"))
         terminalMenu.addItem(.separator())
         terminalMenu.addItem(makeCommandMenuItem(title: "Clear Terminal", action: #selector(TerminalView.clearTerminal(_:)), commandID: "terminal.clear"))
+        terminalMenu.addItem(
+            makeCommandMenuItem(
+                title: "Clear Terminal Scrollback",
+                action: #selector(EditorWindowController.clearTerminalScrollback(_:)),
+                commandID: "terminal.clearScrollback"
+            )
+        )
         terminalMenu.addItem(.separator())
         terminalMenu.addItem(makeCommandMenuItem(title: "Run Build Task", action: #selector(EditorWindowController.runBuildTask(_:)), commandID: "tasks.runBuild"))
         terminalMenu.addItem(makeCommandMenuItem(title: "Run Test Task", action: #selector(EditorWindowController.runTestTask(_:)), commandID: "tasks.runTest"))
