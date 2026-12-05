@@ -10,6 +10,49 @@ public enum LSPTransportError: Error, Sendable, Equatable {
     case writeFailed
 }
 
+protocol LSPTransportWriteHandle: AnyObject, Sendable {
+    func writeAll(_ data: Data) throws
+    func close() throws
+}
+
+private final class FileHandleWriteChannel: LSPTransportWriteHandle, @unchecked Sendable {
+    // Exclusively owned by LSPProcessTransport's synchronized write/close lifecycle.
+    private let fileHandle: FileHandle
+
+    init(fileHandle: FileHandle) {
+        self.fileHandle = fileHandle
+    }
+
+    func writeAll(_ data: Data) throws {
+        let fd = fileHandle.fileDescriptor
+        guard fd >= 0 else {
+            throw LSPTransportError.writeFailed
+        }
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuffer.count {
+                let written = Darwin.write(
+                    fd,
+                    baseAddress.advanced(by: totalWritten),
+                    rawBuffer.count - totalWritten
+                )
+                if written > 0 {
+                    totalWritten += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else {
+                    throw LSPTransportError.writeFailed
+                }
+            }
+        }
+    }
+
+    func close() throws {
+        try fileHandle.close()
+    }
+}
+
 public final class LSPProcessTransport: Sendable {
     private enum LifecycleState {
         case idle
@@ -19,16 +62,18 @@ public final class LSPProcessTransport: Sendable {
 
     private struct RunningState {
         let process: Process
-        let stdinPipe: Pipe
+        var stdinHandle: (any LSPTransportWriteHandle)?
         let stdoutSource: any DispatchSourceRead
         let stderrSource: any DispatchSourceRead
-        var stdinClosed: Bool
+        var stdinClosing: Bool
     }
 
     // State is accessed exclusively under lock; non-Sendable Foundation/Dispatch handles never escape.
     private struct Box: @unchecked Sendable {
         var lifecycle: LifecycleState = .idle
         var didNotifyExit: Bool = false
+        var activeWriteCount: Int = 0
+        var pendingCloseHandle: (any LSPTransportWriteHandle)?
     }
 
     public let executableURL: URL
@@ -39,13 +84,14 @@ public final class LSPProcessTransport: Sendable {
     private let onMessage: @Sendable (Result<JSONRPCMessage, Error>) -> Void
     private let onStderr: (@Sendable (Data) -> Void)?
     private let onExit: @Sendable (Int32) -> Void
+    private let makeWriteHandle: @Sendable (FileHandle) -> any LSPTransportWriteHandle
 
     private let readQueue = DispatchQueue(label: "com.axiom.lsp.transport.read", qos: .userInitiated)
     private let stderrQueue = DispatchQueue(label: "com.axiom.lsp.transport.stderr", qos: .utility)
     private let writeQueue = DispatchQueue(label: "com.axiom.lsp.transport.write", qos: .userInitiated)
     private let state = Mutex(Box())
 
-    public init(
+    public convenience init(
         executableURL: URL,
         arguments: [String] = [],
         currentDirectoryURL: URL? = nil,
@@ -54,6 +100,28 @@ public final class LSPProcessTransport: Sendable {
         onStderr: (@Sendable (Data) -> Void)? = nil,
         onExit: @escaping @Sendable (Int32) -> Void
     ) {
+        self.init(
+            executableURL: executableURL,
+            arguments: arguments,
+            currentDirectoryURL: currentDirectoryURL,
+            environment: environment,
+            onMessage: onMessage,
+            onStderr: onStderr,
+            onExit: onExit,
+            makeWriteHandle: { FileHandleWriteChannel(fileHandle: $0) }
+        )
+    }
+
+    init(
+        executableURL: URL,
+        arguments: [String] = [],
+        currentDirectoryURL: URL? = nil,
+        environment: [String: String]? = nil,
+        onMessage: @escaping @Sendable (Result<JSONRPCMessage, Error>) -> Void,
+        onStderr: (@Sendable (Data) -> Void)? = nil,
+        onExit: @escaping @Sendable (Int32) -> Void,
+        makeWriteHandle: @escaping @Sendable (FileHandle) -> any LSPTransportWriteHandle
+    ) {
         self.executableURL = executableURL
         self.arguments = arguments
         self.currentDirectoryURL = currentDirectoryURL
@@ -61,6 +129,7 @@ public final class LSPProcessTransport: Sendable {
         self.onMessage = onMessage
         self.onStderr = onStderr
         self.onExit = onExit
+        self.makeWriteHandle = makeWriteHandle
     }
 
     deinit {
@@ -85,6 +154,7 @@ public final class LSPProcessTransport: Sendable {
 
         let stdinFD = stdinPipe.fileHandleForWriting.fileDescriptor
         _ = fcntl(stdinFD, F_SETNOSIGPIPE, 1)
+        let stdinHandle = makeWriteHandle(stdinPipe.fileHandleForWriting)
 
         let stdoutFD = stdoutPipe.fileHandleForReading.fileDescriptor
         let stderrFD = stderrPipe.fileHandleForReading.fileDescriptor
@@ -100,10 +170,10 @@ public final class LSPProcessTransport: Sendable {
                 box.lifecycle = .running(
                     RunningState(
                         process: process,
-                        stdinPipe: stdinPipe,
+                        stdinHandle: stdinHandle,
                         stdoutSource: stdoutSource,
                         stderrSource: stderrSource,
-                        stdinClosed: false
+                        stdinClosing: false
                     )
                 )
             case .running:
@@ -198,7 +268,7 @@ public final class LSPProcessTransport: Sendable {
             stdoutSource.resume()
             stderrSource.cancel()
             stderrSource.resume()
-            try? stdinPipe.fileHandleForWriting.close()
+            try? stdinHandle.close()
             try? stdinPipe.fileHandleForReading.close()
             try? stdoutPipe.fileHandleForWriting.close()
             try? stderrPipe.fileHandleForWriting.close()
@@ -233,77 +303,87 @@ public final class LSPProcessTransport: Sendable {
     }
 
     public func terminate() {
-        let runningToStop: RunningState? = state.withLock { box in
-            guard case .running(var running) = box.lifecycle else {
+        let stopAction: (process: Process, handleToClose: (any LSPTransportWriteHandle)?)? = state.withLock { box in
+            guard case .running(let running) = box.lifecycle else {
                 return nil
             }
-            if !running.stdinClosed {
-                try? running.stdinPipe.fileHandleForWriting.close()
-                running.stdinClosed = true
-                box.lifecycle = .running(running)
-            }
-            return running
+            let handleToClose = takeCloseableStdinHandle(in: &box)
+            return (running.process, handleToClose)
         }
 
-        guard let running = runningToStop else { return }
-        if running.process.isRunning {
-            running.process.terminate()
+        guard let stopAction else { return }
+        try? stopAction.handleToClose?.close()
+        if stopAction.process.isRunning {
+            stopAction.process.terminate()
         }
     }
 
     private func writeFrameSynchronously(_ frame: Data) throws {
-        let fd: Int32 = try state.withLock { box in
+        let handle: any LSPTransportWriteHandle = try state.withLock { box in
             switch box.lifecycle {
             case .idle:
                 throw LSPTransportError.notStarted
             case .terminated(let status):
                 throw LSPTransportError.processTerminated(status)
             case .running(let running):
-                guard !running.stdinClosed else {
+                guard !running.stdinClosing, let stdinHandle = running.stdinHandle else {
                     throw LSPTransportError.writeFailed
                 }
-                return running.stdinPipe.fileHandleForWriting.fileDescriptor
+                box.activeWriteCount += 1
+                return stdinHandle
             }
         }
 
-        try frame.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-            var totalWritten = 0
-            while totalWritten < rawBuffer.count {
-                let written = Darwin.write(
-                    fd,
-                    baseAddress.advanced(by: totalWritten),
-                    rawBuffer.count - totalWritten
-                )
-                if written > 0 {
-                    totalWritten += written
-                } else if written < 0 && errno == EINTR {
-                    continue
-                } else {
-                    throw LSPTransportError.writeFailed
+        defer {
+            let handleToClose: (any LSPTransportWriteHandle)? = state.withLock { box in
+                box.activeWriteCount -= 1
+                if box.activeWriteCount == 0 {
+                    let pending = box.pendingCloseHandle
+                    box.pendingCloseHandle = nil
+                    return pending
                 }
+                return nil
             }
+            try? handleToClose?.close()
         }
+
+        try handle.writeAll(frame)
     }
 
     private func handleTermination(status: Int32) {
-        let shouldNotify: Bool = state.withLock { box in
-            if case .running(let running) = box.lifecycle {
-                if !running.stdinClosed {
-                    try? running.stdinPipe.fileHandleForWriting.close()
-                }
-            }
+        let result: (handleToClose: (any LSPTransportWriteHandle)?, shouldNotify: Bool) = state.withLock { box in
+            let handleToClose = takeCloseableStdinHandle(in: &box)
             box.lifecycle = .terminated(status)
             if box.didNotifyExit {
-                return false
+                return (handleToClose, false)
             }
             box.didNotifyExit = true
-            return true
+            return (handleToClose, true)
         }
 
-        if shouldNotify {
+        try? result.handleToClose?.close()
+
+        if result.shouldNotify {
             onExit(status)
         }
+    }
+
+    private func takeCloseableStdinHandle(in box: inout Box) -> (any LSPTransportWriteHandle)? {
+        guard case .running(var running) = box.lifecycle else {
+            return nil
+        }
+        guard !running.stdinClosing, let handle = running.stdinHandle else {
+            return nil
+        }
+        running.stdinClosing = true
+        running.stdinHandle = nil
+        box.lifecycle = .running(running)
+
+        if box.activeWriteCount == 0 {
+            return handle
+        }
+        box.pendingCloseHandle = handle
+        return nil
     }
 
     private static func setNonBlocking(_ fd: Int32) {
