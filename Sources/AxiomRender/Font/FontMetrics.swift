@@ -66,6 +66,15 @@ public struct FontMetrics: Sendable, Equatable {
         )
     }
 
+    public init(terminalConfig config: AxiomConfig, backingScaleFactor: CGFloat = 2.0) {
+        self.init(
+            fontFamily: config.terminalFontFamily ?? config.fontFamily,
+            pointSize: CGFloat(config.terminalFontSize ?? config.fontSize),
+            lineHeightMultiplier: CGFloat(config.lineHeightMultiplier),
+            backingScaleFactor: backingScaleFactor
+        )
+    }
+
     public func makeCTFont(isBold: Bool = false, isItalic: Bool = false) -> CTFont {
         Self.resolveCTFont(
             family: fontFamily,
