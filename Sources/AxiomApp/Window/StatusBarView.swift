@@ -122,9 +122,9 @@ public final class StatusBarView: NSView {
         let rope = controller.document.rope
         let head = min(max(controller.document.selections.primary.head, 0), rope.byteCount)
         let point = rope.point(forByteOffset: head)
-        let cursorCount = controller.document.selections.selections.count
-        if cursorCount > 1 {
-            cursorLabel.stringValue = "Ln \(point.line + 1), Col \(point.utf8Column + 1) (\(cursorCount) cursors)"
+        let selectionCount = controller.document.selections.selections.count
+        if selectionCount > 1 {
+            cursorLabel.stringValue = "Ln \(point.line + 1), Col \(point.utf8Column + 1) (\(selectionCount) selections)"
         } else {
             cursorLabel.stringValue = "Ln \(point.line + 1), Col \(point.utf8Column + 1)"
         }
