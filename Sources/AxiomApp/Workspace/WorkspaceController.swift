@@ -34,6 +34,22 @@ public final class WorkspaceController {
         let scrollTopLine: Int
     }
 
+    private enum DiskContent: Equatable, Sendable {
+        case text(String)
+        case binary(modifiedAt: Date?)
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.text(let lhs), .text(let rhs)):
+                lhs.utf8.elementsEqual(rhs.utf8)
+            case (.binary(let lhs), .binary(let rhs)):
+                lhs == rhs
+            default:
+                false
+            }
+        }
+    }
+
     private static let gitQueue = DispatchQueue(label: "axiom.workspace.git", qos: .utility)
 
     public private(set) var rootURL: URL?
@@ -49,8 +65,13 @@ public final class WorkspaceController {
     public var theme: EditorTheme
     public var onWorkspaceChanged: (() -> Void)?
     public var onActiveTabChanged: (() -> Void)?
+    public var onBinaryFileRejected: ((URL) -> Void)?
+    public var onExternalConflictDetected: ((URL) -> Void)?
+    var onFileReloaded: ((URL) -> Void)?
 
     private var watcher: FileSystemWatcher?
+    private var externalDirectoryWatchers: [URL: FileSystemWatcher] = [:]
+    private var knownDiskContent: [URL: DiskContent] = [:]
     private var configWatcher: FileSystemWatcher?
     private var watchGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
@@ -213,6 +234,10 @@ public final class WorkspaceController {
             }
 
             if hasWorkspaceFileChange {
+                Task { @MainActor [weak controller] in
+                    guard let controller, controller.watchGeneration == generation else { return }
+                    controller.handleWatchedFileChanges(batch, under: standardized)
+                }
                 DispatchQueue.global(qos: .userInitiated).async { [weak controller] in
                     guard let updated = try? DirectoryScanner.scan(rootURL: standardized) else {
                         return
@@ -236,16 +261,22 @@ public final class WorkspaceController {
         }
         newWatcher.start()
         watcher = newWatcher
+        updateExternalDirectoryWatchers()
 
         refreshGitState()
         onWorkspaceChanged?()
     }
 
     public func openFile(url: URL) throws {
-        try openFile(url: url, restoring: nil)
+        try openFile(at: url)
     }
 
-    private func openFile(url: URL, restoring closedTab: ClosedTab?) throws {
+    @discardableResult
+    public func openFile(at url: URL) throws -> Bool {
+        try openFile(at: url, restoring: nil)
+    }
+
+    private func openFile(at url: URL, restoring closedTab: ClosedTab?) throws -> Bool {
         let standardized = url.standardizedFileURL
         let paneIndex = activePaneIndex
 
@@ -261,35 +292,20 @@ public final class WorkspaceController {
                 onWorkspaceChanged?()
                 onActiveTabChanged?()
             }
-            return
+            return true
         }
 
-        if panes[paneIndex].tabs.count == 1 {
-            let only = panes[paneIndex].tabs[0]
-            if only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty {
-                try only.open(url: standardized)
-                restoreClosedTab(closedTab, in: only)
-                if rootURL == nil {
-                    try? openDirectory(url: standardized.deletingLastPathComponent())
-                } else {
-                    notifyDocumentOpened(
-                        url: standardized,
-                        language: only.language,
-                        text: only.document.rope.toString()
-                    )
-                    refreshGitState()
-                }
-                onWorkspaceChanged?()
-                onActiveTabChanged?()
-                return
-            }
-        }
-
-        let editor = makeEditorController()
-        try editor.open(url: standardized)
+        let only = panes[paneIndex].tabs[0]
+        let reusesUntitled = panes[paneIndex].tabs.count == 1
+            && only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty
+        let editor = reusesUntitled ? only : makeEditorController()
+        guard try loadFile(at: standardized, in: editor) else { return false }
         restoreClosedTab(closedTab, in: editor)
-        panes[paneIndex].tabs.append(editor)
-        panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
+        if !reusesUntitled {
+            panes[paneIndex].tabs.append(editor)
+            panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
+        }
+        updateExternalDirectoryWatchers()
 
         if rootURL == nil {
             try? openDirectory(url: standardized.deletingLastPathComponent())
@@ -304,6 +320,19 @@ public final class WorkspaceController {
 
         onWorkspaceChanged?()
         onActiveTabChanged?()
+        return true
+    }
+
+    private func loadFile(at url: URL, in editor: EditorController) throws -> Bool {
+        if try BinaryFileDetector.isBinaryFile(at: url) {
+            onBinaryFileRejected?(url)
+            return false
+        }
+        try editor.open(url: url)
+        if knownDiskContent[url] == nil {
+            knownDiskContent[url] = .text(editor.document.rope.toString())
+        }
+        return true
     }
 
     public func newUntitledTab() {
@@ -369,8 +398,9 @@ public final class WorkspaceController {
     public func reopenLastClosedTab() -> Bool {
         while let closedTab = recentlyClosedTabs.popLast() {
             do {
-                try openFile(url: closedTab.url, restoring: closedTab)
-                return true
+                if try openFile(at: closedTab.url, restoring: closedTab) {
+                    return true
+                }
             } catch {
                 continue
             }
@@ -450,16 +480,20 @@ public final class WorkspaceController {
 
     private func restoreClosedTab(_ closedTab: ClosedTab?, in editor: EditorController) {
         guard let closedTab else { return }
+        restorePosition(closedTab.cursorByteOffset, scrollTopLine: closedTab.scrollTopLine, in: editor)
+    }
+
+    private func restorePosition(_ cursorByteOffset: Int, scrollTopLine: Int, in editor: EditorController) {
         let rope = editor.document.rope
         let bytes = rope.toString().utf8
-        var offset = min(max(0, closedTab.cursorByteOffset), bytes.count)
+        var offset = min(max(0, cursorByteOffset), bytes.count)
         var boundary = bytes.index(bytes.startIndex, offsetBy: offset)
         while boundary != bytes.endIndex && bytes[boundary] & 0xC0 == 0x80 {
             bytes.formIndex(before: &boundary)
             offset -= 1
         }
         editor.document.selections = .caret(at: offset)
-        setScrollTopLine(min(closedTab.scrollTopLine, rope.lineCount - 1), for: editor)
+        setScrollTopLine(min(scrollTopLine, rope.lineCount - 1), for: editor)
     }
 
     public func handleFileRenamed(from oldURL: URL, to newURL: URL) {
@@ -499,9 +533,11 @@ public final class WorkspaceController {
         }
 
         for migrated in migratedURLs {
+            knownDiskContent[migrated.new] = knownDiskContent.removeValue(forKey: migrated.old)
             notifyDocumentClosed(url: migrated.old)
             notifyDocumentOpened(url: migrated.new, language: migrated.language, text: migrated.text)
         }
+        updateExternalDirectoryWatchers()
 
         let staleDiagKeys = diagnosticsByURL.keys.filter { key in
             key == oldStandardized || key.path.hasPrefix(oldPrefix)
@@ -762,7 +798,14 @@ public final class WorkspaceController {
         }
 
         let text = editor.document.rope.toString()
+        knownDiskContent[url] = .text(text)
+        let cleanCopies = allEditors.filter {
+            $0 !== editor && $0.fileURL?.standardizedFileURL == url && !$0.document.isDirty
+                && $0.document.rope != editor.document.rope
+        }
+        reloadEditors(cleanCopies, at: url, text: text)
         if destination != nil {
+            updateExternalDirectoryWatchers()
             if let previousURL, previousURL != url {
                 notifyDocumentClosedIfUnused(url: previousURL)
             }
@@ -901,24 +944,114 @@ public final class WorkspaceController {
     }
 
     public func reloadOpenFilesFromDisk() {
-        var didReloadAny = false
-        for editor in allEditors {
-            guard let url = editor.fileURL?.standardizedFileURL,
-                  !editor.document.isDirty,
-                  let diskText = try? String(contentsOf: url, encoding: .utf8)
-            else {
-                continue
-            }
-            if diskText != editor.document.rope.toString() {
-                try? editor.open(url: url)
-                notifyDocumentChanged(url: url, text: editor.document.rope.toString())
-                didReloadAny = true
-            }
-        }
+        handleExternalFileChanges(at: allEditors.compactMap(\.fileURL))
         refreshGitState()
-        if didReloadAny {
-            onWorkspaceChanged?()
+    }
+
+    public func handleExternalFileChanges(at urls: [URL]) {
+        var visited = Set<URL>()
+        for url in urls.map(\.standardizedFileURL) where visited.insert(url).inserted {
+            guard let previous = knownDiskContent[url],
+                  let content = readDiskContent(at: url),
+                  previous != content
+            else { continue }
+
+            knownDiskContent[url] = content
+            let editors = allEditors.filter { $0.fileURL?.standardizedFileURL == url }
+            let hasDirtyEditor = editors.contains { $0.document.isDirty }
+            if case .text(let text) = content {
+                let cleanEditors = editors.filter { !$0.document.isDirty }
+                reloadEditors(cleanEditors, at: url, text: text)
+                if !hasDirtyEditor, !cleanEditors.isEmpty {
+                    notifyDocumentChanged(url: url, text: text)
+                }
+            } else if !hasDirtyEditor {
+                onBinaryFileRejected?(url)
+            }
+            if hasDirtyEditor {
+                onExternalConflictDetected?(url)
+            }
         }
+    }
+
+    public func reloadOpenFileFromDisk(at url: URL) {
+        let standardized = url.standardizedFileURL
+        let editors = allEditors.filter { $0.fileURL?.standardizedFileURL == standardized }
+        guard !editors.isEmpty, let content = readDiskContent(at: standardized) else { return }
+        guard case .text(let text) = content else {
+            onBinaryFileRejected?(standardized)
+            return
+        }
+        knownDiskContent[standardized] = content
+        reloadEditors(editors, at: standardized, text: text)
+        notifyDocumentChanged(url: standardized, text: text)
+    }
+
+    private func readDiskContent(at url: URL) -> DiskContent? {
+        guard let isBinary = try? BinaryFileDetector.isBinaryFile(at: url) else { return nil }
+        if isBinary {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            return .binary(modifiedAt: values?.contentModificationDate)
+        }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return .text(text)
+    }
+
+    private func reloadEditors(_ editors: [EditorController], at url: URL, text: String) {
+        guard !editors.isEmpty else { return }
+        for editor in editors {
+            let previous = editor.document
+            editor.document = TextDocument(
+                text: text,
+                tabWidth: previous.tabWidth,
+                insertSpaces: previous.insertSpaces,
+                autoIndent: previous.autoIndent
+            )
+            restorePosition(previous.selections.primary.head, scrollTopLine: scrollTopLine(for: editor), in: editor)
+            editor.notifyStateChanged()
+        }
+        onFileReloaded?(url)
+        onWorkspaceChanged?()
+    }
+
+    private func handleWatchedFileChanges(_ batch: FileChangeBatch, under directory: URL) {
+        let paths = Set(batch.changedPaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        let urls = knownDiskContent.keys.filter { url in
+            let watchedURL = url.resolvingSymlinksInPath()
+            guard Self.contains(watchedURL, in: directory) else { return false }
+            if batch.requiresFullRescan { return true }
+            return paths.contains { path in
+                watchedURL.path == path || watchedURL.path.hasPrefix(path + "/") || url.path == path
+            }
+        }
+        handleExternalFileChanges(at: Array(urls))
+    }
+
+    private func updateExternalDirectoryWatchers() {
+        let watchedRoot = watcher == nil ? nil : rootURL?.resolvingSymlinksInPath()
+        let directories = Set(knownDiskContent.keys.compactMap { url -> URL? in
+            let resolved = url.resolvingSymlinksInPath()
+            if let watchedRoot, Self.contains(resolved, in: watchedRoot) { return nil }
+            return resolved.deletingLastPathComponent()
+        })
+        for directory in externalDirectoryWatchers.keys where !directories.contains(directory) {
+            externalDirectoryWatchers.removeValue(forKey: directory)?.stop()
+        }
+        for directory in directories where externalDirectoryWatchers[directory] == nil {
+            let watcher = FileSystemWatcher(rootURL: directory) { [weak self] batch in
+                Task { @MainActor in
+                    guard let self, self.externalDirectoryWatchers[directory] != nil else { return }
+                    self.handleWatchedFileChanges(batch, under: directory)
+                }
+            }
+            externalDirectoryWatchers[directory] = watcher
+            watcher.start()
+        }
+    }
+
+    private static func contains(_ url: URL, in directory: URL) -> Bool {
+        let path = directory.resolvingSymlinksInPath().path
+        return url.path.hasPrefix(path.hasSuffix("/") ? path : path + "/")
     }
 
     public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
@@ -1000,6 +1133,8 @@ public final class WorkspaceController {
         let standardized = url.standardizedFileURL
         let stillOpen = allEditors.contains { $0.fileURL?.standardizedFileURL == standardized }
         if !stillOpen {
+            knownDiskContent.removeValue(forKey: standardized)
+            updateExternalDirectoryWatchers()
             notifyDocumentClosed(url: standardized)
         }
     }
@@ -1099,6 +1234,7 @@ public final class WorkspaceController {
         let previousURLs = Set(allEditors.compactMap { $0.fileURL?.standardizedFileURL })
 
         tabIDs.removeAll()
+        knownDiskContent.removeAll()
         let restored = reconstructSplitNode(snapshot.rootSplit)
         if let restored, !restored.panes.isEmpty {
             panes = restored.panes
@@ -1132,7 +1268,9 @@ public final class WorkspaceController {
         if !restoredDirectory {
             watcher?.stop()
             watcher = nil
+            watchGeneration &+= 1
             rootURL = nil
+            updateExternalDirectoryWatchers()
             projectIndex = nil
             gitStatus = nil
             gitLineStatusesByURL = [:]
@@ -1218,7 +1356,7 @@ public final class WorkspaceController {
                 let url = URL(fileURLWithPath: savedTab.filePath).standardizedFileURL
                 let editor = makeEditorController()
                 do {
-                    try editor.open(url: url)
+                    guard try loadFile(at: url, in: editor) else { continue }
                 } catch {
                     continue
                 }
