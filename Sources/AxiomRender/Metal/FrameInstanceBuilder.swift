@@ -97,8 +97,8 @@ public struct FrameInstanceBuilder {
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
         gitLineStatuses: [Int: GitLineStatus] = [:],
-        searchMatchRanges: [TextRange] = [],
-        activeSearchMatchRange: TextRange? = nil,
+        searchMatchRanges: [AxiomCore.TextRange] = [],
+        activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil
     ) -> FrameInstances {
         let rope = document.rope
