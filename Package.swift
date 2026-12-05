@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "AxiomFS", targets: ["AxiomFS"]),
         .library(name: "AxiomSyntax", targets: ["AxiomSyntax"]),
         .library(name: "AxiomLSP", targets: ["AxiomLSP"]),
+        .library(name: "AxiomTerminal", targets: ["AxiomTerminal"]),
         .executable(name: "AxiomApp", targets: ["AxiomApp"]),
     ],
     targets: [
@@ -45,6 +46,11 @@ let package = Package(
         .target(
             name: "AxiomLSP",
             dependencies: ["AxiomCore", "AxiomSyntax"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .target(
+            name: "AxiomTerminal",
+            dependencies: ["AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
         .executableTarget(
@@ -80,6 +86,11 @@ let package = Package(
         .testTarget(
             name: "AxiomLSPTests",
             dependencies: ["AxiomLSP", "AxiomCore", "AxiomSyntax"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "AxiomTerminalTests",
+            dependencies: ["AxiomTerminal", "AxiomCore"],
             swiftSettings: strictSwiftSettings
         ),
     ]
