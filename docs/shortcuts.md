@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Complete macOS keyboard shortcut reference for Axiom. Default bindings can be overridden in `~/.config/axiom/keymap.toml` (see [Configuration](configuration.md#keymap-overrides-keymaptoml)).
+These are the default shortcuts in Axiom v1.0.0. See [Configuration](configuration.md#keymap-overrides-keymaptoml) for commands you can rebind in `~/.config/axiom/keymap.toml`.
 
 ## File
 
@@ -30,6 +30,11 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Move Line Up | `Option+Up` |
 | Move Line Down | `Option+Down` |
 | Duplicate Line Down | `Option+Shift+Down` |
+| Duplicate Line or Selection | `Cmd+Shift+D` |
+| Delete Line | `Cmd+Shift+K` |
+| Join Lines | `Ctrl+J` |
+| Indent Lines | `Cmd+]` |
+| Outdent Lines | `Cmd+[` |
 | Format Document | `Option+Shift+F` |
 
 ## Navigation and Symbols
@@ -42,13 +47,17 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Go to Symbol in Document | `Cmd+Shift+O` |
 | Go to Symbol in Workspace | `Cmd+T` |
 | Quick Fix / Code Actions | `Cmd+.` |
-| Trigger Completion | `Ctrl+Space` (or `.`, `::`) |
+| Trigger Completion | `Ctrl+Space` |
 | Show Hover Documentation | `F1` |
 | Rename Symbol | `F2` |
 | Go to Definition | `F12` or `Cmd+Click` |
 | Find All References | `Shift+F12` |
 | Next Diagnostic | `F8` |
 | Previous Diagnostic | `Shift+F8` |
+| Next Git Change (Next Git Hunk) | `Option+F8` |
+| Previous Git Change (Previous Git Hunk) | `Option+Shift+F8` |
+
+Typing `.` or `::` can also trigger completion.
 
 ## Search and Multi-Cursor
 
@@ -79,7 +88,7 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Previous Tab | `Cmd+Shift+[` |
 | Next Tab | `Cmd+Shift+]` |
 | Select Tab 1–8 / Last Tab | `Cmd+1`–`Cmd+8` / `Cmd+9` |
-| Zoom In | `Cmd++` (`Cmd+=`) |
+| Zoom In | `Cmd+=` |
 | Zoom Out | `Cmd+-` |
 | Reset Zoom | `Cmd+0` |
 
