@@ -42,7 +42,7 @@ final class EditorWindowFocusAndConfigurationTests: XCTestCase {
             try config.serializedTOML().write(to: configURL, atomically: true, encoding: .utf8)
             controller.workspace.reloadConfiguration(configURL: configURL)
 
-            func check(_ editor: EditorView) {
+            @MainActor func check(_ editor: EditorView) {
                 XCTAssertEqual(editor.viewport.metrics.fontFamily, "Menlo")
                 XCTAssertEqual(editor.viewport.metrics.pointSize, 19)
                 XCTAssertEqual(editor.viewport.metrics.lineHeightMultiplier, 1.8)
