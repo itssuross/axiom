@@ -597,9 +597,61 @@ public final class WorkspaceController {
 
     public func diagnosticsAtPrimaryCaret(in editor: EditorView) -> [LSPDiagnostic] {
         let selectionRange = currentLSPSelectionRange(in: editor)
+        return diagnostics(in: editor).filter { Self.rangesOverlap($0.range, selectionRange) }
+    }
+
+    public func jumpToNextDiagnostic(in editor: EditorView) {
+        jumpToDiagnostic(in: editor, forward: true)
+    }
+
+    public func jumpToPreviousDiagnostic(in editor: EditorView) {
+        jumpToDiagnostic(in: editor, forward: false)
+    }
+
+    public func jumpToNextGitHunk(in editor: EditorView) {
+        jumpToGitHunk(in: editor, forward: true)
+    }
+
+    public func jumpToPreviousGitHunk(in editor: EditorView) {
+        jumpToGitHunk(in: editor, forward: false)
+    }
+
+    private func diagnostics(in editor: EditorView) -> [LSPDiagnostic] {
         let workspaceDiagnostics = editor.controller.fileURL.map { diagnostics(for: $0) } ?? []
-        let candidates = workspaceDiagnostics.isEmpty ? editor.diagnostics : workspaceDiagnostics
-        return candidates.filter { Self.rangesOverlap($0.range, selectionRange) }
+        return workspaceDiagnostics.isEmpty ? editor.diagnostics : workspaceDiagnostics
+    }
+
+    @discardableResult
+    func jumpToDiagnostic(in editor: EditorView, forward: Bool) -> LSPDiagnostic? {
+        let document = editor.controller.document
+        let rope = document.rope
+        let current = document.selections.primary.clamped(to: rope.byteCount).head
+        let targets = diagnostics(in: editor)
+            .filter { (0..<rope.lineCount).contains($0.range.start.line) }
+            .map { (offset: Self.byteOffset(for: $0.range.start, in: rope), diagnostic: $0) }
+            .sorted { $0.offset < $1.offset }
+        let target = forward
+            ? targets.first { $0.offset > current } ?? targets.first
+            : targets.last { $0.offset < current } ?? targets.last
+        guard let target else { return nil }
+        editor.reveal(point: rope.point(forByteOffset: target.offset), in: rope)
+        return target.diagnostic
+    }
+
+    private func jumpToGitHunk(in editor: EditorView, forward: Bool) {
+        let document = editor.controller.document
+        let rope = document.rope
+        let workspaceStatuses = editor.controller.fileURL.map { gitLineStatuses(for: $0) } ?? [:]
+        let statuses = workspaceStatuses.isEmpty ? editor.gitLineStatuses : workspaceStatuses
+        let lines = statuses.keys.filter { (0..<rope.lineCount).contains($0) }.sorted()
+        guard !lines.isEmpty else { return }
+        let current = document.selections.primary.clamped(to: rope.byteCount).head
+        let currentLine = rope.point(forByteOffset: current).line
+        let target = forward
+            ? lines.first { $0 > currentLine } ?? lines.first
+            : lines.last { $0 < currentLine } ?? lines.last
+        guard let target else { return }
+        editor.reveal(point: TextPoint(line: target, utf8Column: 0), in: rope)
     }
 
     public func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
