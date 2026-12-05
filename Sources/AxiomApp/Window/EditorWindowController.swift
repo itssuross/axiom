@@ -5,7 +5,7 @@ import AxiomLSP
 import AxiomRender
 
 @MainActor
-public final class EditorWindowController: NSWindowController, NSWindowDelegate {
+public final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     private static let defaultWindowSize = NSSize(width: 1200, height: 780)
 
     public let workspace: WorkspaceController
@@ -676,6 +676,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             closeTerminalTab()
         case "terminal.clear":
             terminalPanelController.terminalView.clearTerminal()
+        case "terminal.clearScrollback":
+            clearTerminalScrollback()
         case "app.settings":
             if let onRequestShowSettings {
                 onRequestShowSettings()
@@ -1096,6 +1098,21 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func closeTerminalTab(_ sender: Any?) {
         closeTerminalTab()
+    }
+
+    public func clearTerminalScrollback() {
+        terminalPanelController.clearActiveTerminalScrollback()
+    }
+
+    @objc public func clearTerminalScrollback(_ sender: Any?) {
+        clearTerminalScrollback()
+    }
+
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(clearTerminalScrollback(_:)) {
+            return terminalPanelController.hasActiveSessions
+        }
+        return true
     }
 
     @objc public func clearTerminal(_ sender: Any?) {
