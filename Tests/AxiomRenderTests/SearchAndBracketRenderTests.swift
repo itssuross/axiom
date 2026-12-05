@@ -24,15 +24,15 @@ final class SearchAndBracketRenderTests: XCTestCase {
             showLineNumbers: true
         )
 
-        let firstMatch = TextRange(
+        let firstMatch = AxiomCore.TextRange(
             start: TextPoint(line: 0, utf8Column: 7),
             end: TextPoint(line: 0, utf8Column: 10)
         )
-        let secondMatch = TextRange(
+        let secondMatch = AxiomCore.TextRange(
             start: TextPoint(line: 1, utf8Column: 15),
             end: TextPoint(line: 1, utf8Column: 18)
         )
-        let offscreenMatch = TextRange(
+        let offscreenMatch = AxiomCore.TextRange(
             start: TextPoint(line: 18, utf8Column: 8),
             end: TextPoint(line: 18, utf8Column: 11)
         )
@@ -133,7 +133,7 @@ final class SearchAndBracketRenderTests: XCTestCase {
             showLineNumbers: true
         )
 
-        let multiLineMatch = TextRange(
+        let multiLineMatch = AxiomCore.TextRange(
             start: TextPoint(line: 0, utf8Column: 6),
             end: TextPoint(line: 1, utf8Column: 5)
         )
