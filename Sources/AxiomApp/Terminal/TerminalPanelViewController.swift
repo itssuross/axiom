@@ -409,7 +409,8 @@ public final class TerminalPanelViewController: NSViewController {
         terminalView.theme = theme
         terminalView.updateFont(
             name: config.terminalFontFamily ?? config.fontFamily,
-            size: CGFloat(config.terminalFontSize ?? config.fontSize)
+            size: CGFloat(config.terminalFontSize ?? config.fontSize),
+            lineHeightMultiplier: CGFloat(config.lineHeightMultiplier)
         )
         problemsPanelController.updateTheme(theme)
         if isViewLoaded {
