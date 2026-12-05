@@ -214,7 +214,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         controller.document.selections = .caret(at: offset)
         viewport.ensureVisible(
             point: targetPoint,
-            lineCount: rope.lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: maxLineColumns()
         )
         resetCursorBlink()
@@ -254,7 +255,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
         viewport.ensureVisible(
             point: startPoint,
-            lineCount: rope.lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: maxLineColumns()
         )
         requestRender()
@@ -264,10 +266,15 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let rope = controller.document.rope
         let head = min(max(controller.document.selections.primary.head, 0), rope.byteCount)
         let point = rope.point(forByteOffset: head)
-        let lineText = rope.line(at: point.line)
-        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
-        let prefix = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self)
-        let visualCol = Self.visualColumnWidth(of: prefix, tabWidth: max(1, controller.document.tabWidth))
+        return caretViewRect(at: point, in: rope)
+    }
+
+    private func caretViewRect(at point: TextPoint, in rope: Rope) -> NSRect {
+        let visualCol = viewport.visualColumn(
+            in: rope.line(at: point.line),
+            utf8Offset: point.utf8Column,
+            tabWidth: controller.document.tabWidth
+        )
         let vpRect = viewport.screenRect(
             forLine: point.line,
             columnRange: visualCol..<(visualCol + 1),
@@ -513,7 +520,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let point = rope.point(forByteOffset: min(max(head, 0), rope.byteCount))
         viewport.ensureVisible(
             point: point,
-            lineCount: rope.lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: maxLineColumns()
         )
     }
@@ -527,7 +535,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         if lineCount <= 5_000 {
             for lineIndex in 0..<lineCount {
-                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
                 if cols > maxCols {
                     maxCols = cols
                 }
@@ -535,7 +543,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         } else {
             let visible = viewport.visibleLineRange(lineCount: lineCount)
             for lineIndex in visible {
-                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
                 if cols > maxCols {
                     maxCols = cols
                 }
@@ -543,7 +551,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             for selection in controller.document.selections.selections {
                 let clamped = min(max(selection.head, 0), rope.byteCount)
                 let lineIndex = rope.point(forByteOffset: clamped).line
-                let cols = Self.visualColumnWidth(of: rope.line(at: lineIndex), tabWidth: tabWidth)
+                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
                 if cols > maxCols {
                     maxCols = cols
                 }
@@ -553,36 +561,6 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         return maxCols
     }
 
-    private static func visualColumnWidth(of line: String, tabWidth: Int) -> Int {
-        var col = 0
-        for scalar in line.unicodeScalars {
-            if scalar == "\t" {
-                col += tabWidth - (col % tabWidth)
-            } else if isWideScalar(scalar) {
-                col += 2
-            } else {
-                col += 1
-            }
-        }
-        return col
-    }
-
-    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
-        let v = scalar.value
-        if v < 0x1100 { return false }
-        if scalar.properties.isEmojiPresentation { return true }
-        return (0x1100...0x115F).contains(v)
-            || (0x2329...0x232A).contains(v)
-            || (0x2E80...0x303E).contains(v)
-            || (0x3040...0xA4CF).contains(v)
-            || (0xAC00...0xD7A3).contains(v)
-            || (0xF900...0xFAFF).contains(v)
-            || (0xFE10...0xFE19).contains(v)
-            || (0xFE30...0xFE6F).contains(v)
-            || (0xFF00...0xFF60).contains(v)
-            || (0xFFE0...0xFFE6).contains(v)
-            || (0x20000...0x3FFFD).contains(v)
-    }
 
     // AppKit uses a bottom-left origin; EditorViewport uses a top-left origin.
     private func viewportPoint(fromWindowPoint windowPoint: NSPoint) -> CGPoint {
@@ -596,7 +574,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
         let rope = controller.document.rope
-        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope, tabWidth: controller.document.tabWidth)
         let offset = rope.byteOffset(for: textPoint)
 
         if event.modifierFlags.contains(.option) {
@@ -638,7 +616,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
         let rope = controller.document.rope
-        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope, tabWidth: controller.document.tabWidth)
         let offset = rope.byteOffset(for: textPoint)
 
         if isOptionDrag {
@@ -1093,19 +1071,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         let byteOffset = rope.byteOffset(forUTF16Offset: clampedLocation)
         let point = rope.point(forByteOffset: byteOffset)
-        let screenRect = viewport.screenRect(
-            forLine: point.line,
-            columnRange: point.utf8Column..<(point.utf8Column + 1),
-            lineCount: rope.lineCount
-        )
-
-        // Flip viewport top-left rect back to AppKit bottom-left view coordinates before converting to screen space.
-        let viewRect = NSRect(
-            x: screenRect.x,
-            y: bounds.height - (screenRect.y + screenRect.height),
-            width: screenRect.width,
-            height: screenRect.height
-        )
+        let viewRect = caretViewRect(at: point, in: rope)
         let windowRect = convert(viewRect, to: nil)
         return window?.convertToScreen(windowRect) ?? windowRect
     }
@@ -1115,7 +1081,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let windowPoint = window.convertPoint(fromScreen: point)
         let vpPoint = viewportPoint(fromWindowPoint: windowPoint)
         let rope = controller.document.rope
-        let textPoint = viewport.textPoint(at: vpPoint, in: rope)
+        let textPoint = viewport.textPoint(at: vpPoint, in: rope, tabWidth: controller.document.tabWidth)
         let byteOffset = rope.byteOffset(for: textPoint)
         return rope.utf16Offset(forByteOffset: byteOffset)
     }
