@@ -19,6 +19,14 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     public var onRequestShowSettings: (() -> Void)?
     public var onRequestNewWindow: (() -> Void)?
 
+    public enum DirtyCloseDecision: Sendable {
+        case save
+        case discard
+        case cancel
+    }
+
+    public var dirtyCloseDecision: ((EditorController) -> DirtyCloseDecision)?
+
     public var isSidebarVisible: Bool {
         !sidebarSplitItem.isCollapsed
     }
@@ -83,6 +91,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             self?.acceptCompletion(item)
         }
     }()
+    private lazy var goToLineController = GoToLinePanelController()
+    private var isSavingBeforeClose = false
+    private var isReopeningTab = false
     private let hoverPopoverController = HoverPopoverController()
     private lazy var symbolPaletteController: SymbolPalettePanelController = {
         SymbolPalettePanelController { [weak self] selection in
@@ -461,6 +472,43 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         )
     }
 
+    public func showGoToLine() {
+        guard let pane = activePaneViewController else { return }
+        dismissIntelligencePopups()
+        let editorView = pane.editorView
+        goToLineController.onJumpToLocation = { [weak pane, weak editorView] line, column in
+            guard let pane, let editorView, pane.editorView === editorView else { return }
+            editorView.reveal(line: line, character: column)
+            pane.focusEditor()
+        }
+        goToLineController.present(in: editorView.controller.document.rope, relativeTo: window)
+    }
+
+    @discardableResult
+    public func reopenLastClosedTab() -> Bool {
+        recordVisibleScrollPositions()
+        isReopeningTab = true
+        defer { isReopeningTab = false }
+        guard workspace.reopenLastClosedTab() else { return false }
+        if let pane = activePaneViewController {
+            pane.view.layoutSubtreeIfNeeded()
+            let topLine = workspace.scrollTopLine(for: pane.editorView.controller)
+            let rope = pane.editorView.controller.document.rope
+            // Revealing the bottom first lets the saved line align with the top, within scroll bounds.
+            let bottom = rope.byteCount
+            pane.editorView.reveal(byteRange: bottom..<bottom)
+            let offset = rope.lineByteRange(at: min(topLine, rope.lineCount - 1)).lowerBound
+            pane.editorView.reveal(byteRange: offset..<offset)
+            pane.focusEditor()
+        }
+        return true
+    }
+
+    public func selectTab(atOneBasedIndex index: Int) {
+        workspace.selectTab(atOneBasedIndex: index)
+        activePaneViewController?.focusEditor()
+    }
+
     public func renameSymbolAtCaret() {
         dismissIntelligencePopups()
         guard let activePane = activePaneViewController else { return }
@@ -581,7 +629,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         case "file.saveAs":
             saveDocumentAs(nil)
         case "file.closeTab":
-            closeCurrentTab()
+            closeActiveTab()
+        case "file.reopenClosedTab":
+            reopenLastClosedTab()
         case "edit.undo":
             undo(nil)
         case "edit.redo":
@@ -644,6 +694,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             resetZoom(nil)
         case "navigation.quickOpen":
             showQuickOpen()
+        case "navigation.goToLine":
+            showGoToLine()
         case "navigation.nextDiagnostic":
             jumpToNextDiagnostic()
         case "navigation.previousDiagnostic":
@@ -685,7 +737,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 NSApp?.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: self)
             }
         default:
-            return false
+            let prefix = "view.selectTab"
+            guard commandID.hasPrefix(prefix),
+                  let index = Int(commandID.dropFirst(prefix.count)),
+                  (1...9).contains(index),
+                  commandID == "\(prefix)\(index)"
+            else { return false }
+            selectTab(atOneBasedIndex: index)
         }
         return true
     }
@@ -791,16 +849,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         let targetPaneID = workspace.activePaneID
         guard let pane = workspace.pane(for: targetPaneID) else { return }
 
-        for (index, tab) in pane.tabs.enumerated() where tab.document.isDirty {
-            workspace.selectTab(at: index, inPane: targetPaneID)
-            if !confirmCloseTab(tab) {
-                return
-            }
+        let finish = { [weak self] in
+            guard let self, self.workspace.pane(for: targetPaneID)?.tabs.map(ObjectIdentifier.init)
+                    == pane.tabs.map(ObjectIdentifier.init)
+            else { return }
+            self.removePane(id: targetPaneID)
         }
+        if confirmClosing(pane.tabs, selectDirtyTabs: true, onDeferredApproval: finish) {
+            finish()
+        }
+    }
 
+    private func removePane(id paneID: UUID) {
+        recordVisibleScrollPositions()
         dismissIntelligencePopups()
-        _ = splitContainerViewController.removeLeaf(paneID: targetPaneID)
-        workspace.closePane(id: targetPaneID)
+        _ = splitContainerViewController.removeLeaf(paneID: paneID)
+        workspace.closePane(id: paneID)
         activePaneViewController?.focusEditor()
         syncWindowMetadata()
     }
@@ -830,6 +894,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func closeCurrentTab() {
+        closeActiveTab()
+    }
+
+    public func closeActiveTab() {
         if workspace.tabs.count > 1 {
             closeTab(at: workspace.activeTabIndex, inPane: workspace.activePaneID)
             return
@@ -859,18 +927,50 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
         let tab = pane.tabs[index]
-        guard confirmCloseTab(tab) else { return }
+        let finish = { [weak self] in
+            guard let self, let currentPane = self.workspace.pane(for: paneID),
+                  let currentIndex = currentPane.tabs.firstIndex(where: { $0 === tab })
+            else { return }
 
-        if pane.tabs.count == 1 && workspace.panes.count > 1 {
-            dismissIntelligencePopups()
-            _ = splitContainerViewController.removeLeaf(paneID: paneID)
-            workspace.closePane(id: paneID)
-            activePaneViewController?.focusEditor()
-            syncWindowMetadata()
-            return
+            if currentPane.tabs.count == 1 && self.workspace.panes.count > 1 {
+                self.removePane(id: paneID)
+            } else {
+                self.recordVisibleScrollPositions()
+                self.workspace.closeTab(at: currentIndex, inPane: paneID)
+            }
         }
+        if confirmClosing([tab], onDeferredApproval: finish) {
+            finish()
+        }
+    }
 
-        workspace.closeTab(at: index, inPane: paneID)
+    private func closeTabs(in paneID: UUID, keeping index: Int, onlyToRight: Bool) {
+        guard let pane = workspace.pane(for: paneID), pane.tabs.indices.contains(index),
+              let id = workspace.tabID(for: pane.tabs[index])
+        else { return }
+
+        let closing = pane.tabs.enumerated().compactMap { candidateIndex, tab in
+            let shouldClose = onlyToRight ? candidateIndex > index : candidateIndex != index
+            return shouldClose ? tab : nil
+        }
+        guard !closing.isEmpty else { return }
+
+        let finish = { [weak self] in
+            guard let self, self.workspace.pane(for: paneID)?.tabs.map(ObjectIdentifier.init)
+                    == pane.tabs.map(ObjectIdentifier.init)
+            else { return }
+            self.recordVisibleScrollPositions()
+            self.workspace.focusPane(id: paneID)
+            if onlyToRight {
+                self.workspace.closeTabsToRight(of: id)
+            } else {
+                self.workspace.closeOtherTabs(keeping: id)
+            }
+            self.activePaneViewController?.focusEditor()
+        }
+        if confirmClosing(closing, onDeferredApproval: finish) {
+            finish()
+        }
     }
 
     @objc public func newTab(_ sender: Any?) {
@@ -892,6 +992,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     @objc public func showQuickOpen(_ sender: Any?) {
         showQuickOpen()
+    }
+
+    @objc public func showGoToLine(_ sender: Any?) {
+        showGoToLine()
+    }
+
+    @objc public func reopenLastClosedTab(_ sender: Any?) {
+        reopenLastClosedTab()
+    }
+
+    @objc public func selectNumberedTab(_ sender: NSMenuItem) {
+        selectTab(atOneBasedIndex: sender.tag)
     }
 
     @objc public func showCommandPalette(_ sender: Any?) {
@@ -1154,17 +1266,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         pendingSessionSaveWorkItem?.cancel()
         pendingSessionSaveWorkItem = nil
 
-        for paneID in splitContainerViewController.orderedPaneIDs() {
-            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
-                  paneVC.isViewLoaded
-            else {
-                continue
-            }
-            let viewport = paneVC.editorView.viewport
-            let lineHeight = max(1.0, viewport.metrics.lineHeightPoints)
-            let topLine = max(0, Int(floor(max(0, viewport.scrollOffset.y - viewport.topPadding) / lineHeight)))
-            workspace.setScrollTopLine(topLine, for: paneVC.editorView.controller)
-        }
+        recordVisibleScrollPositions()
 
         let sidebarFrameWidth = sidebarContainerViewController.isViewLoaded
             ? sidebarContainerViewController.view.frame.width
@@ -1244,21 +1346,19 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        for pane in workspace.panes {
-            for (index, tab) in pane.tabs.enumerated() where tab.document.isDirty {
-                workspace.selectTab(at: index, inPane: pane.id)
-                if !confirmCloseTab(tab) {
-                    return false
-                }
-            }
+        let tabs = workspace.allEditors
+        return confirmClosing(tabs, selectDirtyTabs: true) { [weak self, weak sender] in
+            guard let self, self.workspace.allEditors.map(ObjectIdentifier.init) == tabs.map(ObjectIdentifier.init)
+            else { return }
+            sender?.close()
         }
-        return true
     }
 
     public func windowWillClose(_ notification: Notification) {
         saveWorkspaceSessionNow()
         dismissIntelligencePopups()
         symbolPaletteController.dismiss()
+        goToLineController.dismiss()
         commandPaletteController.dismiss()
         referencesPaletteController.dismiss()
         renameSymbolPopoverController.dismiss()
@@ -1350,6 +1450,14 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         paneVC.onCloseTab = { [weak self] paneID, index in
             self?.closeTab(at: index, inPane: paneID)
         }
+        paneVC.tabBarView.onCloseOtherTabs = { [weak self, weak paneVC] index in
+            guard let paneVC else { return }
+            self?.closeTabs(in: paneVC.paneID, keeping: index, onlyToRight: false)
+        }
+        paneVC.tabBarView.onCloseTabsToRight = { [weak self, weak paneVC] index in
+            guard let paneVC else { return }
+            self?.closeTabs(in: paneVC.paneID, keeping: index, onlyToRight: true)
+        }
         paneVC.onEditorStateChanged = { [weak self] _ in
             self?.syncWindowMetadata()
         }
@@ -1437,6 +1545,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                     return false
                 }
             }
+            if self.goToLineController.isPresented && event.keyCode == 53 {
+                self.goToLineController.dismiss()
+                return true
+            }
             if self.symbolPaletteController.isPresented && event.keyCode == 53 {
                 self.symbolPaletteController.dismiss()
                 return true
@@ -1461,9 +1573,63 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
-    private func confirmCloseTab(_ tab: EditorController) -> Bool {
-        guard tab.document.isDirty else { return true }
+    private func confirmClosing(
+        _ tabs: [EditorController],
+        selectDirtyTabs: Bool = false,
+        onDeferredApproval: @escaping () -> Void
+    ) -> Bool {
+        guard !isSavingBeforeClose else { return false }
 
+        var deferredSaves: [EditorController] = []
+        for tab in tabs where tab.document.isDirty {
+            if selectDirtyTabs,
+               let pane = workspace.panes.first(where: { $0.tabs.contains(where: { $0 === tab }) }),
+               let index = pane.tabs.firstIndex(where: { $0 === tab })
+            {
+                workspace.selectTab(at: index, inPane: pane.id)
+            }
+
+            switch dirtyCloseDecision?(tab) ?? promptToSave(tab) {
+            case .save:
+                if workspace.config.formatOnSave && tab.fileURL != nil {
+                    deferredSaves.append(tab)
+                } else if !performSave(for: tab) {
+                    return false
+                }
+            case .discard:
+                continue
+            case .cancel:
+                return false
+            }
+        }
+
+        guard !deferredSaves.isEmpty else { return true }
+        isSavingBeforeClose = true
+        let initialRopes = Dictionary(uniqueKeysWithValues: tabs.map { (ObjectIdentifier($0), $0.document.rope) })
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isSavingBeforeClose = false }
+
+            var approvedRopes = initialRopes
+            for tab in deferredSaves {
+                let id = ObjectIdentifier(tab)
+                guard tab.document.rope == approvedRopes[id] else { return }
+                do {
+                    guard try await self.workspace.saveDocument(tab), !tab.document.isDirty else { return }
+                } catch {
+                    self.presentErrorAlert(title: "Unable to Save File", error: error)
+                    return
+                }
+                approvedRopes[id] = tab.document.rope
+            }
+
+            guard tabs.allSatisfy({ $0.document.rope == approvedRopes[ObjectIdentifier($0)] }) else { return }
+            onDeferredApproval()
+        }
+        return false
+    }
+
+    private func promptToSave(_ tab: EditorController) -> DirtyCloseDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Do you want to save the changes made to “\(tab.displayTitle)”?"
@@ -1474,11 +1640,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return performSave(for: tab)
+            return .save
         case .alertSecondButtonReturn:
-            return true
+            return .discard
         default:
-            return false
+            return .cancel
         }
     }
 
@@ -1488,11 +1654,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             return performSaveAs(for: tab)
         }
         do {
-            try tab.save()
-            if let url = tab.fileURL {
-                workspace.notifyDocumentSaved(url: url, text: tab.document.rope.toString())
+            let beforeSave = tab.document.rope
+            let saved = try workspace.writeDocument(tab)
+            if tab.document.rope != beforeSave {
+                splitContainerViewController.reloadAllPaneEditorViews()
             }
-            return true
+            return saved
         } catch {
             presentErrorAlert(title: "Unable to Save File", error: error)
             return false
@@ -1509,19 +1676,29 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         guard panel.runModal() == .OK, let url = panel.url else {
             return false
         }
-        let previousURL = tab.fileURL
         do {
-            try tab.saveAs(url: url)
-            if let previousURL, previousURL.standardizedFileURL != url.standardizedFileURL {
-                workspace.notifyDocumentClosed(url: previousURL)
-            }
-            let text = tab.document.rope.toString()
-            workspace.notifyDocumentOpened(url: url, language: tab.language, text: text)
-            workspace.notifyDocumentSaved(url: url, text: text)
-            return true
+            let saved = try workspace.writeDocument(tab, as: url)
+            splitContainerViewController.reloadAllPaneEditorViews()
+            return saved
         } catch {
             presentErrorAlert(title: "Unable to Save File", error: error)
             return false
+        }
+    }
+
+    private func recordVisibleScrollPositions() {
+        for paneID in splitContainerViewController.orderedPaneIDs() {
+            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
+                  paneVC.isViewLoaded,
+                  let pane = workspace.pane(for: paneID),
+                  pane.tabs.contains(where: { $0 === paneVC.editorView.controller })
+            else {
+                continue
+            }
+            let viewport = paneVC.editorView.viewport
+            let lineHeight = max(1.0, viewport.metrics.lineHeightPoints)
+            let topLine = max(0, Int(floor(max(0, viewport.scrollOffset.y - viewport.topPadding) / lineHeight)))
+            workspace.setScrollTopLine(topLine, for: paneVC.editorView.controller)
         }
     }
 
@@ -1533,6 +1710,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func syncWorkspaceUI() {
+        if !isReopeningTab { recordVisibleScrollPositions() }
         sidebarContainerViewController.reload(
             projectIndex: workspace.projectIndex,
             gitStatus: workspace.gitStatus,
