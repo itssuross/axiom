@@ -64,6 +64,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let showLineNumbersCheckbox: NSButton
     public let highlightCurrentLineCheckbox: NSButton
     public let autoCloseBracketsCheckbox: NSButton
+    public let formatOnSaveCheckbox: NSButton
 
     public let terminalShellField: NSTextField
     public let terminalFontSizeField: NSTextField
@@ -102,6 +103,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.showLineNumbersCheckbox = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
         self.highlightCurrentLineCheckbox = NSButton(checkboxWithTitle: "Highlight current line", target: nil, action: nil)
         self.autoCloseBracketsCheckbox = NSButton(checkboxWithTitle: "Auto-close brackets and quotes", target: nil, action: nil)
+        self.formatOnSaveCheckbox = NSButton(checkboxWithTitle: "Format on save", target: nil, action: nil)
 
         self.terminalShellField = NSTextField(string: "")
         self.terminalFontSizeField = NSTextField(string: "")
@@ -306,6 +308,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         autoCloseBracketsCheckbox.target = self
         autoCloseBracketsCheckbox.action = #selector(checkboxChanged(_:))
 
+        formatOnSaveCheckbox.target = self
+        formatOnSaveCheckbox.action = #selector(checkboxChanged(_:))
+
         terminalShellField.placeholderString = "/bin/zsh"
         terminalShellField.delegate = self
         terminalShellField.target = self
@@ -426,6 +431,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             [NSGridCell.emptyContentView, showLineNumbersCheckbox],
             [NSGridCell.emptyContentView, highlightCurrentLineCheckbox],
             [NSGridCell.emptyContentView, autoCloseBracketsCheckbox],
+            [NSGridCell.emptyContentView, formatOnSaveCheckbox],
         ])
     }
 
@@ -525,6 +531,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         showLineNumbersCheckbox.state = config.showLineNumbers ? .on : .off
         highlightCurrentLineCheckbox.state = config.highlightCurrentLine ? .on : .off
         autoCloseBracketsCheckbox.state = config.autoCloseBrackets ? .on : .off
+        formatOnSaveCheckbox.state = config.formatOnSave ? .on : .off
 
         terminalShellField.stringValue = config.terminalShell ?? ""
         if let termSize = config.terminalFontSize {
@@ -649,6 +656,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             applyUserMutation { $0.highlightCurrentLine = enabled }
         } else if sender === autoCloseBracketsCheckbox {
             applyUserMutation { $0.autoCloseBrackets = enabled }
+        } else if sender === formatOnSaveCheckbox {
+            applyUserMutation { $0.formatOnSave = enabled }
         }
     }
 
