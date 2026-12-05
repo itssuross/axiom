@@ -225,6 +225,70 @@ final class AxiomTerminalTests: XCTestCase {
         XCTAssertTrue(grid.cursor.isVisible)
     }
 
+    func testParserConsumesControlStringsAndIntermediateEscapesAcrossFeeds() {
+        var grid = TerminalGrid(columns: 20, rows: 2)
+        var parser = ANSIVTParser()
+        let input = "\u{1B}[31m\u{1B}P+q544e\u{1B}\\\u{1B}_Gf=32;AAAA\u{1B}\\"
+            + "\u{1B}^message\u{18}\u{1B}Xtext\u{1A}\u{1B}#8\u{1B}% G\u{1B}[<0mOK"
+        for byte in input.utf8 {
+            parser.feed(Data([byte]), into: &grid)
+        }
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "OK")
+        XCTAssertEqual(grid.visibleRow(0)[0].foreground, .ansi(1))
+    }
+
+    func testPTYTerminationReapsSessionAfterSlaveCloses() throws {
+        let session = PTYSession(
+            executable: "/bin/sh",
+            arguments: ["-c", #"trap '' HUP; sleep 15 </dev/null >/dev/null 2>&1 & printf '%s %s\n' "$$" "$!"; exec </dev/null >/dev/null 2>&1; wait"#],
+            environment: [:]
+        )
+        defer { session.terminate() }
+        try session.start()
+        let pids = try waitForPTYProcessIDs(in: session)
+        XCTAssertEqual(pids.count, 2)
+        session.terminate()
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline && pids.contains(where: { kill($0, 0) == 0 }) {
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        for pid in pids {
+            XCTAssertEqual(kill(pid, 0), -1, "Process \(pid) survived terminal shutdown")
+            XCTAssertEqual(errno, ESRCH)
+        }
+    }
+
+    func testPTYWriteReturnsUnderBackpressure() throws {
+        let session = PTYSession(
+            executable: "/bin/sh",
+            arguments: ["-c", #"stty -echo; printf '%s\n' "$$"; kill -STOP "$$""#],
+            environment: [:]
+        )
+        defer { session.terminate() }
+        try session.start()
+        let pid = try XCTUnwrap(waitForPTYProcessIDs(in: session).first)
+        let returned = expectation(description: "Large write returns while the PTY is stalled")
+        DispatchQueue.global().async {
+            session.write(Data(repeating: 65, count: 1024 * 1024))
+            returned.fulfill()
+        }
+        wait(for: [returned], timeout: 1)
+        XCTAssertEqual(kill(pid, 0), 0)
+    }
+
+    private func waitForPTYProcessIDs(in session: PTYSession) throws -> [pid_t] {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            let output = session.snapshot()
+            if output.cursor.row > 0 {
+                return output.cells[0].map { String($0.scalar) }.joined()
+                    .split(separator: " ").compactMap { pid_t($0) }
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return try XCTUnwrap(nil as [pid_t]?, "The PTY did not report its process IDs")
+    }
+
     func testPTYSessionRunsCommandAndCapturesOutput() throws {
         let session = PTYSession(
             columns: 80,
