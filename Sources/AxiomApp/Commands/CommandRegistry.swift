@@ -27,11 +27,15 @@ public struct IDECommandDescriptor: Sendable, Equatable, Identifiable {
 @MainActor
 public final class CommandRegistry {
     private struct CommandDefinition {
-        let id: String
         let title: String
         let category: String
         let defaultBinding: KeystrokeBinding?
     }
+
+    private static let previousMoveCommandIDs = [
+        "editor.moveLineUp": "edit.moveLineUp",
+        "editor.moveLineDown": "edit.moveLineDown",
+    ]
 
     public private(set) var keymap: KeymapConfig
 
@@ -53,7 +57,6 @@ public final class CommandRegistry {
             orderedIDs.append(id)
         }
         definitionsByID[id] = CommandDefinition(
-            id: id,
             title: title,
             category: category,
             defaultBinding: defaultBinding
@@ -65,21 +68,31 @@ public final class CommandRegistry {
     }
 
     public func activeBinding(for commandID: String) -> KeystrokeBinding? {
-        if let override = keymap.bindingsByCommandID[commandID] {
+        let canonicalID = canonicalCommandID(for: commandID)
+        if let override = keymap.bindingsByCommandID[canonicalID] {
             return override
         }
-        return definitionsByID[commandID]?.defaultBinding
+        if let previousID = Self.previousMoveCommandIDs[canonicalID],
+           let override = keymap.bindingsByCommandID[previousID]
+        {
+            return override
+        }
+        return definitionsByID[canonicalID]?.defaultBinding
     }
 
     public func command(withID commandID: String) -> IDECommandDescriptor? {
-        guard let definition = definitionsByID[commandID] else { return nil }
+        guard let definition = definitionsByID[canonicalCommandID(for: commandID)] else { return nil }
         return IDECommandDescriptor(
-            id: definition.id,
+            id: commandID,
             title: definition.title,
             category: definition.category,
             defaultBinding: definition.defaultBinding,
-            activeBinding: activeBinding(for: definition.id)
+            activeBinding: activeBinding(for: commandID)
         )
+    }
+
+    private func canonicalCommandID(for commandID: String) -> String {
+        Self.previousMoveCommandIDs.first { $0.value == commandID }?.key ?? commandID
     }
 
     public func allCommands() -> [IDECommandDescriptor] {
@@ -92,7 +105,7 @@ public final class CommandRegistry {
                 applyBindings(to: submenu)
             }
             guard let commandID = item.representedObject as? String,
-                  definitionsByID[commandID] != nil || keymap.bindingsByCommandID[commandID] != nil
+                  definitionsByID[canonicalCommandID(for: commandID)] != nil || keymap.bindingsByCommandID[commandID] != nil
             else {
                 continue
             }
@@ -177,9 +190,14 @@ public final class CommandRegistry {
         register(id: "edit.undo", title: "Undo", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Z"))
         register(id: "edit.redo", title: "Redo", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+Z"))
         register(id: "edit.toggleLineComment", title: "Toggle Line Comment", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+/"))
-        register(id: "edit.moveLineUp", title: "Move Line Up", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Up"))
-        register(id: "edit.moveLineDown", title: "Move Line Down", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Down"))
+        register(id: "editor.moveLineUp", title: "Move Line Up", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Up"))
+        register(id: "editor.moveLineDown", title: "Move Line Down", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Down"))
         register(id: "edit.duplicateLineDown", title: "Duplicate Line Down", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Shift+Down"))
+        register(id: "editor.duplicateLine", title: "Duplicate Line or Selection", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+D"))
+        register(id: "editor.deleteLine", title: "Delete Line", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+K"))
+        register(id: "editor.joinLines", title: "Join Lines", category: "Edit", defaultBinding: KeystrokeBinding.parse("Ctrl+J"))
+        register(id: "editor.indentLines", title: "Indent Lines", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+]"))
+        register(id: "editor.outdentLines", title: "Outdent Lines", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+["))
         register(id: "editor.formatDocument", title: "Format Document", category: "Edit", defaultBinding: KeystrokeBinding.parse("Option+Shift+F"))
         register(id: "edit.find", title: "Find…", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+F"))
         register(id: "edit.replace", title: "Replace…", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Option+F"))
@@ -219,6 +237,8 @@ public final class CommandRegistry {
         register(id: "navigation.goToLine", title: "Go to Line…", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Cmd+L"))
         register(id: "navigation.nextDiagnostic", title: "Next Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("F8"))
         register(id: "navigation.previousDiagnostic", title: "Previous Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Shift+F8"))
+        register(id: "navigation.nextGitHunk", title: "Next Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+F8"))
+        register(id: "navigation.previousGitHunk", title: "Previous Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+Shift+F8"))
 
         register(id: "lsp.triggerCompletion", title: "Complete", category: "LSP", defaultBinding: KeystrokeBinding.parse("Ctrl+Space"))
         register(id: "lsp.codeActions", title: "Quick Fix / Code Actions…", category: "LSP", defaultBinding: KeystrokeBinding.parse("Cmd+."))
