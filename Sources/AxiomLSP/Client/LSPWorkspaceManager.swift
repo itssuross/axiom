@@ -21,6 +21,7 @@ public actor LSPWorkspaceManager {
     private var diagnosticsByURI: [String: [LSPDiagnostic]] = [:]
     private var diagnosticsUpdateHandler: (@Sendable (String, [LSPDiagnostic]) -> Void)?
     private var isShuttingDown = false
+    private var lifecycleGeneration: UInt64 = 0
 
     public init(rootURL: URL, config: AxiomConfig = .default) {
         self.rootURL = rootURL
@@ -84,6 +85,14 @@ public actor LSPWorkspaceManager {
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
         let uri = LSPURI.fromFileURL(url)
         return diagnosticsByURI[uri] ?? []
+    }
+
+    public func documentVersion(for url: URL) -> Int? {
+        openDocuments[LSPURI.fromFileURL(url)]?.version
+    }
+
+    func registeredClient(for language: SyntaxLanguage) -> LSPClient? {
+        clients[language]
     }
 
     public func completion(for url: URL, position: LSPPosition) async throws -> [LSPCompletionItem] {
@@ -269,6 +278,7 @@ public actor LSPWorkspaceManager {
 
     public func shutdownAll() async {
         isShuttingDown = true
+        lifecycleGeneration &+= 1
         defer { isShuttingDown = false }
 
         let activeClients = Array(clients.values)
@@ -286,6 +296,10 @@ public actor LSPWorkspaceManager {
 
         for client in activeClients {
             await client.stop()
+        }
+
+        for task in inFlight {
+            _ = await task.value
         }
     }
 
@@ -311,6 +325,7 @@ public actor LSPWorkspaceManager {
             return nil
         }
 
+        let generation = lifecycleGeneration
         let startTask = Task<LSPClient?, Never> { [weak self] in
             guard let self else { return nil }
             let client = LSPClient(spec: spec)
@@ -320,19 +335,38 @@ public actor LSPWorkspaceManager {
                     await self.handleDiagnostics(params)
                 }
             }
-            await client.setTerminationHandler { [weak self] _ in
-                guard let self else { return }
+            await client.setTerminationHandler { [weak self, weak client] _ in
+                guard let self, let client else { return }
                 Task {
-                    await self.handleClientTermination(for: language, terminatedClient: client)
+                    await self.handleClientTermination(
+                        for: language,
+                        terminatedClient: client,
+                        generation: generation
+                    )
                 }
             }
 
             do {
+                try Task.checkCancellation()
                 try await client.start(rootURL: self.rootURL)
-                await self.registerStartedClient(client, for: language)
+                if Task.isCancelled {
+                    await client.stop()
+                    await self.clearStartingClient(for: language, generation: generation)
+                    return nil
+                }
+                let registered = await self.registerStartedClient(
+                    client,
+                    for: language,
+                    generation: generation
+                )
+                if !registered {
+                    await client.stop()
+                    return nil
+                }
                 return client
             } catch {
-                await self.clearStartingClient(for: language)
+                await client.stop()
+                await self.clearStartingClient(for: language, generation: generation)
                 return nil
             }
         }
@@ -341,28 +375,42 @@ public actor LSPWorkspaceManager {
         return await startTask.value
     }
 
-    private func registerStartedClient(_ client: LSPClient, for language: SyntaxLanguage) {
-        startingClients.removeValue(forKey: language)
-        if isShuttingDown {
-            Task {
-                await client.stop()
-            }
-            return
+    private func registerStartedClient(
+        _ client: LSPClient,
+        for language: SyntaxLanguage,
+        generation: UInt64
+    ) -> Bool {
+        guard !isShuttingDown, generation == lifecycleGeneration else {
+            return false
         }
+        startingClients.removeValue(forKey: language)
         clients[language] = client
+        return true
     }
 
-    private func clearStartingClient(for language: SyntaxLanguage) {
+    private func clearStartingClient(for language: SyntaxLanguage, generation: UInt64) {
+        guard generation == lifecycleGeneration else { return }
         startingClients.removeValue(forKey: language)
     }
 
     private func handleDiagnostics(_ params: PublishDiagnosticsParams) {
-        diagnosticsByURI[params.uri] = params.diagnostics
-        diagnosticsUpdateHandler?(params.uri, params.diagnostics)
+        let uri = LSPURI.normalize(params.uri)
+        if let publishedVersion = params.version,
+           let openDoc = openDocuments[uri],
+           publishedVersion < openDoc.version
+        {
+            return
+        }
+        diagnosticsByURI[uri] = params.diagnostics
+        diagnosticsUpdateHandler?(uri, params.diagnostics)
     }
 
-    private func handleClientTermination(for language: SyntaxLanguage, terminatedClient: LSPClient) async {
-        guard !isShuttingDown else { return }
+    private func handleClientTermination(
+        for language: SyntaxLanguage,
+        terminatedClient: LSPClient,
+        generation: UInt64
+    ) async {
+        guard !isShuttingDown, generation == lifecycleGeneration else { return }
         guard let currentClient = clients[language], currentClient === terminatedClient else {
             return
         }
