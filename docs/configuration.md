@@ -19,10 +19,17 @@ auto_close_brackets = true
 show_line_numbers = true
 highlight_current_line = true
 format_on_save = false
+trim_trailing_whitespace = false
+insert_final_newline = false
 
 [terminal]
 shell = "/bin/zsh"
+shell_args = ["-l"]
+font_family = "Menlo"
 font_size = 13.0
+
+[terminal.env]
+EDITOR = "vim"
 
 [lsp]
 swift = "/usr/bin/sourcekit-lsp"
@@ -42,7 +49,7 @@ test_command = "swift test"
 
 | Key | Type | Default | Valid Range / Values | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `font_family` | String | `"SF Mono"` | Any installed monospaced font name | Primary editor and terminal font family. |
+| `font_family` | String | `"SF Mono"` | Any installed monospaced font name | Editor font family and fallback for the terminal. |
 | `font_size` | Number | `13.0` | `8.0` to `72.0` | Editor font size in points. |
 | `line_height_multiplier` | Number | `1.35` | `1.0` to `3.0` | Line height multiplier applied to font metrics. |
 | `theme` | String | `"axiom-dark"` | `"axiom-dark"`, `"axiom-light"`, or custom theme name | Active color theme. See [Themes](themes.md). |
@@ -58,13 +65,25 @@ test_command = "swift test"
 | `show_line_numbers` | Boolean | `true` | `true` or `false` | Show the line number gutter on the left side of the editor. |
 | `highlight_current_line` | Boolean | `true` | `true` or `false` | Highlight the background of the active cursor line. |
 | `format_on_save` | Boolean | `false` | `true` or `false` | Run LSP document formatting before writing the file to disk when saving. |
+| `trim_trailing_whitespace` | Boolean | `false` | `true` or `false` | Remove spaces and tabs at the ends of lines on save. |
+| `insert_final_newline` | Boolean | `false` | `true` or `false` | Add a final newline on save when the file has content and is missing one. |
+
+The Editor pane in `Axiom > Settings…` (`Cmd+,`) has checkboxes for both save options. Changes in either place update the other.
 
 ## `[terminal]`
 
 | Key | Type | Default | Valid Range / Values | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `shell` | String | User login shell (`$SHELL` or `/bin/zsh`) | Non-empty executable path | Shell binary launched for integrated terminal sessions. |
+| `shell_args` | Array of strings | `["-l"]` | One string per argument | Arguments for new terminal sessions. Omit the key or use an empty array to start a login shell. |
+| `font_family` | String | Matches `appearance.font_family` | Any installed monospaced font name | Font family override for the integrated terminal. |
 | `font_size` | Number | Matches `appearance.font_size` | `8.0` to `48.0` | Optional font size override for the integrated terminal panel. |
+
+The Terminal pane in `Axiom > Settings…` (`Cmd+,`) reads and writes the shell, shell arguments, font family, and font size in `config.toml`. Settings splits shell arguments at whitespace. Use the TOML array when an argument needs to contain spaces. Clear the font family field to inherit the editor font.
+
+### `[terminal.env]`
+
+Add environment variables as string values under `[terminal.env]` in `config.toml`. They override matching inherited variables when a terminal session starts. Edit this table in the file. Settings preserves it when saving other changes.
 
 ## `[lsp]`
 
@@ -127,7 +146,8 @@ Keystrokes are written as `+`-separated modifiers followed by a key name:
 | `lsp.renameSymbol` | Rename Symbol | `F2` |
 | `lsp.documentSymbols` | Go to Symbol in Editor | `Cmd+Shift+O` |
 | `lsp.workspaceSymbols` | Go to Symbol in Workspace | `Cmd+T` |
-| `view.explorer` | Focus Explorer | `Cmd+1` |
+| `view.explorer` | Explorer | None |
+| `view.toggleTheme` | Toggle Theme | None |
 | `view.sourceControl` | Focus Source Control | `Ctrl+Shift+G` |
 | `view.problems` | Toggle Problems | `Cmd+Shift+M` |
 | `view.toggleSidebar` | Toggle Sidebar | `Cmd+B` |
