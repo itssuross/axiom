@@ -5,6 +5,30 @@ import simd
 
 public typealias FrameInstanceData = FrameInstances
 
+public struct TerminalSelectionRange: Sendable, Equatable {
+    public let startRow: Int
+    public let startCol: Int
+    public let endRow: Int
+    public let endCol: Int
+
+    public init(startRow: Int, startCol: Int, endRow: Int, endCol: Int) {
+        if (startRow, startCol) <= (endRow, endCol) {
+            (self.startRow, self.startCol) = (startRow, startCol)
+            (self.endRow, self.endCol) = (endRow, endCol)
+        } else {
+            (self.startRow, self.startCol) = (endRow, endCol)
+            (self.endRow, self.endCol) = (startRow, startCol)
+        }
+    }
+
+    public func columns(in row: Int, columnCount: Int) -> Range<Int> {
+        guard (startRow...endRow).contains(row), columnCount > 0 else { return 0..<0 }
+        let start = row == startRow ? min(max(startCol, 0), columnCount) : 0
+        let end = row == endRow ? min(max(endCol, -1), columnCount - 1) + 1 : columnCount
+        return start..<max(start, end)
+    }
+}
+
 public struct TerminalFrameBuilder: Sendable {
     private static let cursorWidthPoints: CGFloat = 2.0
     private static let underlineHeightPoints: CGFloat = 1.0
@@ -19,7 +43,8 @@ public struct TerminalFrameBuilder: Sendable {
         theme: EditorTheme,
         viewportSize: CGSize,
         padding: CGFloat = 8.0,
-        showCursor: Bool = true
+        showCursor: Bool = true,
+        selection: TerminalSelectionRange? = nil
     ) -> FrameInstanceData {
         let cellWidth = metrics.cellWidthPoints
         let lineHeight = metrics.lineHeightPoints
@@ -53,7 +78,9 @@ public struct TerminalFrameBuilder: Sendable {
             let cellY = padding + CGFloat(row) * lineHeight
             let baselineY = cellY + verticalPadding + metrics.ascentPoints
 
-            // Coalesce horizontally contiguous cells sharing a non-default background into one rect.
+            let selectedColumns = selection?.columns(in: row, columnCount: visibleCols)
+            let selectionStart = selectedColumns?.lowerBound ?? 0
+            let selectionEnd = selectedColumns?.upperBound ?? 0
             var runStartCol: Int?
             var runColor: RGBAColor?
 
@@ -86,6 +113,13 @@ public struct TerminalFrameBuilder: Sendable {
                 }
                 if cell.attributes.contains(.dim) {
                     fg = RGBAColor(r: fg.r, g: fg.g, b: fg.b, a: fg.a * Self.dimAlphaMultiplier)
+                }
+
+                let selected = col >= selectionStart && col < selectionEnd
+                let selectedWideContinuation = cell.width == 0 && col == selectionEnd
+                    && selectionEnd > selectionStart
+                if selected || selectedWideContinuation {
+                    bg = theme.selection
                 }
 
                 if bg != defaultBackground {
