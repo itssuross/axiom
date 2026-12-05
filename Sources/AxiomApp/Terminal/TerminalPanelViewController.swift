@@ -341,7 +341,8 @@ public final class TerminalPanelViewController: NSViewController {
             rows: dims.rows,
             workingDirectory: effectiveDir,
             executable: currentConfig.terminalShell,
-            arguments: currentConfig.terminalShell != nil ? ["-l"] : nil
+            shellArgs: currentConfig.terminalShellArgs.isEmpty ? ["-l"] : currentConfig.terminalShellArgs,
+            extraEnvironment: currentConfig.terminalEnv
         )
         session.onExit = { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -394,7 +395,7 @@ public final class TerminalPanelViewController: NSViewController {
         self.currentConfig = config
         terminalView.theme = theme
         terminalView.updateFont(
-            name: config.fontFamily,
+            name: config.terminalFontFamily ?? config.fontFamily,
             size: CGFloat(config.terminalFontSize ?? config.fontSize)
         )
         problemsPanelController.updateTheme(theme)
