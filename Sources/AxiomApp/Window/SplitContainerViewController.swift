@@ -233,8 +233,9 @@ public final class SplitContainerViewController: NSViewController {
         if let splitVC = controller as? NSSplitViewController {
             let items = splitVC.splitViewItems
             for item in items {
-                detachSplitHierarchy(item.viewController)
+                let child = item.viewController
                 splitVC.removeSplitViewItem(item)
+                detachSplitHierarchy(child)
             }
         }
         controller.view.removeFromSuperview()
