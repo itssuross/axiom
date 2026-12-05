@@ -182,6 +182,7 @@ public final class CommandRegistry {
         register(id: "file.newTab", title: "New Tab", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+N"))
         register(id: "file.newWindow", title: "New Window", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+N"))
         register(id: "file.open", title: "Open…", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+O"))
+        register(id: "file.clearRecentWorkspaces", title: "Clear Recent Workspaces", category: "File")
         register(id: "file.save", title: "Save", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+S"))
         register(id: "file.saveAs", title: "Save As…", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+S"))
         register(id: "file.closeTab", title: "Close Tab", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+W"))
@@ -258,6 +259,7 @@ public final class CommandRegistry {
         register(id: "terminal.clear", title: "Clear Terminal", category: "Terminal", defaultBinding: nil)
         register(id: "terminal.clearScrollback", title: "Clear Scrollback", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+K"))
 
+        register(id: "app.about", title: "About Axiom", category: "Axiom")
         register(id: "app.settings", title: "Settings…", category: "App", defaultBinding: KeystrokeBinding.parse("Cmd+,"))
     }
 }
