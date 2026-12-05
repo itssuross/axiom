@@ -217,6 +217,14 @@ final class CommandPaletteAndRefactoringTests: XCTestCase {
         XCTAssertTrue(popover.control(popover.nameField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertNewline(_:))))
         XCTAssertEqual(confirmedNames, ["renamedSymbol"])
 
+        let anchorWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+        anchorWindow.isReleasedWhenClosed = false
+        defer { anchorWindow.close() }
+        anchorWindow.makeKeyAndOrderFront(nil)
+        let anchor = anchorWindow.contentView!
+        popover.show(initialName: "oldSymbol", relativeTo: anchor.bounds, of: anchor)
+        XCTAssertTrue(popover.isShown)
         let priorDismiss = dismissCount
         XCTAssertTrue(popover.control(popover.nameField, textView: dummyTextView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
         XCTAssertEqual(dismissCount, priorDismiss + 1)
