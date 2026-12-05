@@ -82,7 +82,10 @@ public struct SyntaxHighlighter: Sendable {
 
             if lineIndex < cachedLines.count {
                 let cached = cachedLines[lineIndex]
-                if cached.lineText == lineText && cached.incomingState == state {
+                if cached.lineText.utf8.count == lineText.utf8.count
+                    && cached.lineText.utf8.elementsEqual(lineText.utf8)
+                    && cached.incomingState == state
+                {
                     state = cached.outgoingState
                     continue
                 }
