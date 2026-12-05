@@ -17,6 +17,7 @@ public final class TerminalPanelViewController: NSViewController {
     }
 
     public var onRequestHide: (() -> Void)?
+    public var onOpenFileLocation: ((FileLineLocation) -> Void)?
     public var defaultWorkingDirectory: URL?
 
     public let terminalView: TerminalView
@@ -127,6 +128,9 @@ public final class TerminalPanelViewController: NSViewController {
         self.currentConfig = config
         self.terminalView = TerminalView(theme: theme, config: config)
         super.init(nibName: nil, bundle: nil)
+        self.terminalView.onOpenFileLocation = { [weak self] location in
+            self?.onOpenFileLocation?(location)
+        }
     }
 
     @available(*, unavailable)
@@ -329,6 +333,15 @@ public final class TerminalPanelViewController: NSViewController {
     public func focusTerminal() {
         _ = view
         view.window?.makeFirstResponder(terminalView)
+    }
+
+    public func runCommand(_ command: String) {
+        _ = view
+        if !hasActiveSessions {
+            createNewSession(workingDirectory: defaultWorkingDirectory)
+        }
+        guard sessions.indices.contains(activeSessionIndex) else { return }
+        sessions[activeSessionIndex].session.write("\(command)\n")
     }
 
     public func shutdownAllSessions() {
