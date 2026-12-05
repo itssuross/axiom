@@ -326,10 +326,9 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             }
         }
 
-        // Negative rows address history relative to the top row of the live grid.
-        let relativeRow = row - snapshot.viewportScrollOffset
+        let historyRow = snapshot.liveRow + row - snapshot.viewportScrollOffset
         return Selection(
-            range: TerminalSelectionRange(startRow: relativeRow, startCol: first, endRow: relativeRow, endCol: last),
+            range: TerminalSelectionRange(startRow: historyRow, startCol: first, endRow: historyRow, endCol: last),
             isAlternateScreen: snapshot.isAlternateScreen
         )
     }
@@ -490,12 +489,12 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         let offset = snapshot.viewportScrollOffset
         let visibleSelection: TerminalSelectionRange?
         if let selection, selection.isAlternateScreen == snapshot.isAlternateScreen,
-           selection.range.startRow >= -snapshot.scrollbackCount {
+           selection.range.startRow >= snapshot.liveRow - snapshot.scrollbackCount {
             let range = selection.range
             visibleSelection = TerminalSelectionRange(
-                startRow: range.startRow + offset,
+                startRow: range.startRow - snapshot.liveRow + offset,
                 startCol: range.startCol,
-                endRow: range.endRow + offset,
+                endRow: range.endRow - snapshot.liveRow + offset,
                 endCol: range.endCol
             )
         } else {
