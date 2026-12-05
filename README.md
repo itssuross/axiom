@@ -23,14 +23,21 @@ swift test
 ## Documentation
 
 - [Getting Started](docs/getting-started.md): Prerequisites, building from source, app bundling, CLI flags, and Cold Launch session restoration.
-- [Configuration](docs/configuration.md): Full reference for `~/.config/axiom/config.toml`.
+- [Configuration](docs/configuration.md): Full reference for `~/.config/axiom/config.toml` and `~/.config/axiom/keymap.toml`.
 - [Themes](docs/themes.md): Built-in themes and custom TOML theme schema.
 - [Keyboard Shortcuts](docs/shortcuts.md): Complete macOS shortcut reference.
 - [Languages and LSP](docs/languages-and-lsp.md): Built-in syntax lexers and language server setup.
 - [Architecture](docs/architecture.md): 7-module DAG overview and roadmap.
 
-## v0.8.0 Capabilities
+## v0.9.0 Capabilities
 
+- Command Palette (`Cmd+Shift+P`) with fuzzy search across all registered IDE commands and live active keybinding badges.
+- Custom keyboard shortcut overrides in `~/.config/axiom/keymap.toml` applied to menus and command dispatch.
+- LSP Rename Symbol (`F2`) with `prepareRename` validation and multi-file workspace edit application.
+- LSP Find All References (`Shift+F12`) with jump-to-source navigation across the workspace.
+- LSP Document Formatting (`Option+Shift+F`) plus optional `editor.format_on_save` in `config.toml`.
+- Explorer file operations context menu: New File, New Folder, Rename, Reveal in Finder, and Move to Trash.
+- Workspace Problems panel (`Cmd+Shift+M`) grouping live LSP diagnostics by file and severity.
 - Native `Axiom > Settings…` window (`Cmd+,`) backed two-way by `~/.config/axiom/config.toml` for appearance, editor, terminal, workspace, and task settings.
 - Source Control sidebar (`Ctrl+Shift+G`) with staged and unstaged file lists, unified diff preview, stage/unstage/discard actions, and commit support.
 - Integrated workspace build and test tasks (`Cmd+Shift+B`, `Cmd+Shift+U`) with automatic project detection and `[tasks]` overrides, plus `Cmd+Click` navigation on `file:line` references inside the integrated terminal.
