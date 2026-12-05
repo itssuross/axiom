@@ -29,16 +29,26 @@ swift test
 - [Languages and LSP](docs/languages-and-lsp.md): Built-in syntax lexers and language server setup.
 - [Architecture](docs/architecture.md): 7-module DAG overview and roadmap.
 
-## v0.9.0 Capabilities
+## What’s new in v0.10.0
 
-- Command Palette (`Cmd+Shift+P`) with fuzzy search across all registered IDE commands and live active keybinding badges.
+- Scroll through terminal output with the mouse wheel or trackpad. Drag to select text, copy with `Cmd+C`, and paste with `Cmd+V`. Press `Cmd+K` to clear the active terminal session’s scrollback.
+- Set the terminal’s font with `font_family` and startup arguments with `shell_args` under `[terminal]`. Set environment variables for new sessions under `[terminal.env]` in `~/.config/axiom/config.toml`.
+- Press `Cmd+L` and enter a line number or `line:column` to jump within the active file.
+- A dot marks tabs with unsaved changes. Axiom prompts before closing a tab with unsaved changes.
+- Press `Cmd+Shift+T` to reopen a closed file. Use `Cmd+1` through `Cmd+8` to select a numbered tab or `Cmd+9` to select the last tab in the active pane.
+- Right-click a tab to close it, close other tabs, close tabs to its right, copy the file path, or reveal the file in Finder.
+- Enable `trim_trailing_whitespace` or `insert_final_newline` under `[editor]` or in `Axiom > Settings…` (`Cmd+,`) to clean up files on save.
+
+## Editor features
+
+- Command Palette (`Cmd+Shift+P`) with fuzzy search and current keyboard shortcuts.
 - Custom keyboard shortcut overrides in `~/.config/axiom/keymap.toml` applied to menus and command dispatch.
 - LSP Rename Symbol (`F2`) with `prepareRename` validation and multi-file workspace edit application.
 - LSP Find All References (`Shift+F12`) with jump-to-source navigation across the workspace.
 - LSP Document Formatting (`Option+Shift+F`) plus optional `editor.format_on_save` in `config.toml`.
 - Explorer file operations context menu: New File, New Folder, Rename, Reveal in Finder, and Move to Trash.
 - Workspace Problems panel (`Cmd+Shift+M`) grouping live LSP diagnostics by file and severity.
-- Native `Axiom > Settings…` window (`Cmd+,`) backed two-way by `~/.config/axiom/config.toml` for appearance, editor, terminal, workspace, and task settings.
+- `Axiom > Settings…` (`Cmd+,`) edits appearance, editor, terminal, workspace, and task settings in `~/.config/axiom/config.toml`.
 - Source Control sidebar (`Ctrl+Shift+G`) with staged and unstaged file lists, unified diff preview, stage/unstage/discard actions, and commit support.
 - Integrated workspace build and test tasks (`Cmd+Shift+B`, `Cmd+Shift+U`) with automatic project detection and `[tasks]` overrides, plus `Cmd+Click` navigation on `file:line` references inside the integrated terminal.
 - Document Symbol Outline (`Cmd+Shift+O`) with fuzzy filtering across functions, types, and members in the active file.
@@ -49,11 +59,11 @@ swift test
 - Live Metal rendering for search match highlights, active match emphasis, and matching bracket pair highlights.
 - Multi-cursor occurrence selection (`Cmd+D` for next occurrence, `Cmd+Shift+L` for all occurrences) with selection count in the status bar.
 - Language-aware line comment toggling (`Cmd+/`), line moving (`Option+Up`, `Option+Down`), and line duplication (`Option+Shift+Down`).
-- Smart auto-closing brackets and quotes with selection wrapping, overtype skip, and paired backspace.
+- Auto-closing brackets and quotes with selection wrapping, overtype skip, and paired backspace.
 - Integrated Metal-rendered PTY terminal (`AxiomTerminal`) backed by `forkpty`, a VT100/xterm ANSI parser, 16/256/24-bit truecolor SGR, alternate screen buffer, and scrollback history (`Cmd+J`, `` Ctrl+` ``, `` Ctrl+Shift+` ``).
 - UTF-8 rope text buffer with line and UTF-16 indexing, undo/redo coalescing, and dirty state tracking.
 - GPU-accelerated Metal text renderer with a CoreText glyph atlas, pixel-snapped font metrics, tab stop expansion, and 2-cell wide glyph support (CJK and emoji).
-- Workspace file tree sidebar powered by `AxiomFS` with FSEvents directory watching (`Cmd+B` / `Cmd+1`) and live Git status badges.
+- Workspace file tree sidebar powered by `AxiomFS` with FSEvents directory watching and Git status indicators. Use `Cmd+B` to toggle the sidebar.
 - Parallel zero-copy `mmap` project-wide search and replace across indexed workspace files (`Cmd+Shift+F`).
 - Inline Git diff gutter bars showing added, modified, and deleted lines, plus the active Git branch in the status bar.
 - Recursive horizontal and vertical split panes with independent tab strips and active-pane focus highlights (`Cmd+\`, `Cmd+Shift+\`, `Cmd+Shift+W`, `Cmd+Option+Left`, `Cmd+Option+Right`).
