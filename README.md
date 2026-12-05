@@ -38,7 +38,7 @@ swift test
 ./build/axiom --version
 ```
 
-The bundle script builds and locally signs `build/Axiom.app` and creates the `./build/axiom` launcher. The version command prints `Axiom 1.0.2`. Open the app in Finder or run `./build/axiom` from the terminal.
+The bundle script builds and locally signs `build/Axiom.app` and creates the `./build/axiom` launcher. The version command prints `Axiom 1.0.3`. Open the app in Finder or run `./build/axiom` from the terminal.
 
 ## Documentation
 
