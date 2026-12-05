@@ -26,6 +26,7 @@ public struct EditorViewport: Sendable, Equatable {
     public var scrollOffset: CGPoint
     public let metrics: FontMetrics
     public let showLineNumbers: Bool
+    public var highlightCurrentLine: Bool
     public let topPadding: CGFloat
 
     private static let gutterHorizontalPaddingCells = 2
@@ -35,12 +36,14 @@ public struct EditorViewport: Sendable, Equatable {
         scrollOffset: CGPoint = .zero,
         metrics: FontMetrics,
         showLineNumbers: Bool = true,
+        highlightCurrentLine: Bool = true,
         topPadding: CGFloat = 6.0
     ) {
         self.viewportSize = viewportSize
         self.scrollOffset = CGPoint(x: max(0, scrollOffset.x), y: max(0, scrollOffset.y))
         self.metrics = metrics
         self.showLineNumbers = showLineNumbers
+        self.highlightCurrentLine = highlightCurrentLine
         let scale = metrics.backingScaleFactor
         self.topPadding = round(max(0, topPadding) * scale) / scale
     }
