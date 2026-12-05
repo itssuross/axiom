@@ -72,6 +72,7 @@ public final class WorkspaceController {
     private var watcher: FileSystemWatcher?
     private var externalDirectoryWatchers: [URL: FileSystemWatcher] = [:]
     private var knownDiskContent: [URL: DiskContent] = [:]
+    private var documentVersionsByURL: [URL: Int] = [:]
     private var configWatcher: FileSystemWatcher?
     private var watchGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
@@ -627,6 +628,10 @@ public final class WorkspaceController {
         diagnosticsByURL[url.standardizedFileURL] ?? []
     }
 
+    public func documentVersion(for url: URL) -> Int? {
+        documentVersionsByURL[url.standardizedFileURL]
+    }
+
     public func currentLSPSelectionRange(in editor: EditorView) -> LSPRange {
         let rope = editor.controller.document.rope
         let primary = editor.controller.document.selections.primary.clamped(to: rope.byteCount)
@@ -694,7 +699,17 @@ public final class WorkspaceController {
         editor.reveal(point: TextPoint(line: target, utf8Column: 0), in: rope)
     }
 
-    public func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
+    @discardableResult
+    public func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) -> Bool {
+        for docChange in edit.documentChanges {
+            guard let expectedVersion = docChange.version else { continue }
+            guard let fileURL = LSPURI.toFileURL(docChange.uri)?.standardizedFileURL,
+                  documentVersionsByURL[fileURL] == expectedVersion
+            else {
+                return false
+            }
+        }
+
         var didModifyAny = false
         for (uri, textEdits) in edit.changesByURI.sorted(by: { $0.key < $1.key }) {
             guard !textEdits.isEmpty,
@@ -744,6 +759,7 @@ public final class WorkspaceController {
         if didModifyAny {
             onWorkspaceChanged?()
         }
+        return didModifyAny
     }
 
     public func formatActiveDocument() async {
@@ -1061,6 +1077,7 @@ public final class WorkspaceController {
     public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
         let manager = lspManager
         let standardized = url.standardizedFileURL
+        documentVersionsByURL[standardized] = 1
         Task {
             await manager.documentOpened(url: standardized, language: language, text: text)
         }
@@ -1069,6 +1086,9 @@ public final class WorkspaceController {
     public func notifyDocumentChanged(url: URL, text: String) {
         let manager = lspManager
         let standardized = url.standardizedFileURL
+        if let current = documentVersionsByURL[standardized] {
+            documentVersionsByURL[standardized] = current + 1
+        }
         Task {
             await manager.documentChanged(url: standardized, text: text)
         }
@@ -1085,6 +1105,7 @@ public final class WorkspaceController {
 
     public func notifyDocumentClosed(url: URL) {
         let standardized = url.standardizedFileURL
+        documentVersionsByURL.removeValue(forKey: standardized)
         diagnosticsByURL.removeValue(forKey: standardized)
         let manager = lspManager
         Task {
@@ -1093,6 +1114,7 @@ public final class WorkspaceController {
     }
 
     public func shutdownLSP() {
+        documentVersionsByURL.removeAll()
         let manager = lspManager
         Task {
             await manager.shutdownAll()
@@ -1174,6 +1196,7 @@ public final class WorkspaceController {
         lspGeneration &+= 1
         let generation = lspGeneration
         diagnosticsByURL.removeAll()
+        documentVersionsByURL.removeAll()
 
         let nextManager = LSPWorkspaceManager(rootURL: rootURL, config: config)
         lspManager = nextManager
