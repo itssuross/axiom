@@ -211,4 +211,16 @@ final class EditorErgonomicsIntegrationTests: XCTestCase {
         view.doCommand(by: #selector(NSResponder.deleteWordBackward(_:)))
         XCTAssertEqual(view.controller.document.rope.toString(), " count = value + ")
     }
+
+    func testStatusBarDisplaysSelectionCountForMultiCursorOccurrences() throws {
+        let view = try makeEditorView(text: "foo bar foo baz foo", fileName: "multi.swift")
+        let statusBar = StatusBarView()
+        view.controller.document.selections = .caret(at: 1)
+
+        view.selectAllOccurrences()
+        statusBar.update(controller: view.controller)
+
+        XCTAssertEqual(view.controller.document.selections.selections.count, 3)
+        XCTAssertTrue(statusBar.cursorLabel.stringValue.contains("3 selections"))
+    }
 }
