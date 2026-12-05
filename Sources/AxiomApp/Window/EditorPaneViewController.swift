@@ -150,6 +150,9 @@ public final class EditorPaneViewController: NSViewController {
         if isFindBarVisible {
             refreshSearchMatches(revealActive: false)
         }
+        for cachedView in editorViewsByTabID.values {
+            cachedView.applyVisualConfiguration(defaultFontSize: workspace.config.fontSize)
+        }
         editorView.requestRender()
     }
 
