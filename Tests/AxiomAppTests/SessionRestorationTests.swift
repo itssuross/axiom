@@ -109,7 +109,10 @@ final class SessionRestorationTests: XCTestCase {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appending(path: "sample.txt")
-        try ("🚀hello\n" + String(repeating: "line\n", count: 200)).write(to: file, atomically: true, encoding: .utf8)
+        let second = root.appending(path: "second.txt")
+        let text = "🚀hello\n" + String(repeating: "line\n", count: 200)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try text.write(to: second, atomically: true, encoding: .utf8)
         let snapshot = WorkspaceSessionSnapshot(
             sessionID: "utf8-and-scroll",
             workspaceRootPath: nil,
@@ -117,8 +120,10 @@ final class SessionRestorationTests: XCTestCase {
             sidebarWidth: 240,
             terminalVisible: false,
             terminalHeight: 240,
-            rootSplit: .pane(tabs: [SessionTabState(filePath: file.path, cursorByteOffset: 2, scrollTopLine: 50)],
-                             activeTabIndex: 0)
+            rootSplit: .pane(tabs: [
+                SessionTabState(filePath: file.path, cursorByteOffset: 2, scrollTopLine: 50),
+                SessionTabState(filePath: second.path, cursorByteOffset: 3, scrollTopLine: 75),
+            ], activeTabIndex: 0)
         )
         let controller = EditorWindowController(
             workspace: WorkspaceController(config: .default),
@@ -135,6 +140,12 @@ final class SessionRestorationTests: XCTestCase {
         XCTAssertGreaterThan(viewport.viewportSize.height, 0)
         XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + 50 * viewport.metrics.lineHeightPoints, accuracy: 0.001)
         XCTAssertTrue(viewport.visibleLineRange(lineCount: 201).contains(50))
+
+        controller.selectNextTab(nil)
+        XCTAssertEqual(controller.editorView.controller.document.selections.primary.head, 0)
+        let secondViewport = controller.editorView.viewport
+        XCTAssertEqual(secondViewport.scrollOffset.y,
+                       secondViewport.topPadding + 75 * secondViewport.metrics.lineHeightPoints, accuracy: 0.001)
     }
 
     func testRestoreSkipsDeletedFilesAndFallsBackToEmptyPane() throws {
