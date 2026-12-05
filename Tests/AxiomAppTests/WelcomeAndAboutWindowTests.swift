@@ -28,6 +28,11 @@ final class WelcomeAndAboutWindowTests: XCTestCase {
             XCTAssertTrue(placeholder.isHidden)
             XCTAssertFalse(welcome.recentTableView.isHidden)
             XCTAssertEqual(welcome.recentTableView.numberOfRows, 1)
+
+            try store.clear()
+            welcome.reloadRecentWorkspaces()
+            XCTAssertFalse(placeholder.isHidden)
+            XCTAssertTrue(welcome.recentTableView.isHidden)
         }
     }
 
