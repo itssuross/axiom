@@ -1,5 +1,5 @@
 import AxiomCore
-import AxiomLSP
+@testable import AxiomLSP
 import AxiomSyntax
 import Foundation
 import Synchronization
@@ -214,6 +214,347 @@ final class LSPClientTests: XCTestCase {
         await manager.shutdownAll()
     }
 
+    func testCancelledRequestsAndDelayedShutdownReleaseContinuations() async throws {
+        let spec = LSPServerSpec(
+            language: .swift,
+            executableURL: serverURL,
+            arguments: ["--delay-shutdown-ms", "1500", "--delay-hover-ms", "1500"]
+        )
+        let client = LSPClient(spec: spec)
+        try await client.start(rootURL: workspaceURL)
+
+        let fileURL = workspaceURL.appendingPathComponent("cancel.swift")
+        let uri = LSPURI.fromFileURL(fileURL)
+        try await client.didOpen(uri: uri, languageID: "swift", version: 1, text: "let a = 1")
+
+        let hoverClock = ContinuousClock()
+        let hoverStart = hoverClock.now
+        let hoverTask = Task {
+            try await client.hover(uri: uri, position: LSPPosition(line: 77, character: 0))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        hoverTask.cancel()
+
+        do {
+            _ = try await hoverTask.value
+            XCTFail("Expected cancelled hover task to throw CancellationError")
+        } catch is CancellationError {
+            // Expected
+        }
+        let hoverElapsed = hoverStart.duration(to: hoverClock.now)
+        XCTAssertLessThan(hoverElapsed, .milliseconds(800))
+
+        let shortCancelTask = Task {
+            try await client.hover(uri: uri, position: LSPPosition(line: 78, character: 0))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        shortCancelTask.cancel()
+        _ = try? await shortCancelTask.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        let normalHover = try await client.hover(uri: uri, position: LSPPosition(line: 0, character: 0))
+        XCTAssertNotNil(normalHover)
+
+        let stopStart = hoverClock.now
+        await client.stop()
+        let stopElapsed = stopStart.duration(to: hoverClock.now)
+        XCTAssertLessThan(stopElapsed, .seconds(1))
+    }
+
+    func testDocumentSyncModesIncrementalUTF16AndNone() async throws {
+        let incrementalLog = workspaceURL.appendingPathComponent("incremental-changes.jsonl")
+        let incrementalClient = LSPClient(
+            spec: LSPServerSpec(
+                language: .swift,
+                executableURL: serverURL,
+                arguments: ["--sync-mode", "2", "--record-changes", incrementalLog.path]
+            )
+        )
+        try await incrementalClient.start(rootURL: workspaceURL)
+        defer {
+            Task { await incrementalClient.stop() }
+        }
+
+        let capabilities = await incrementalClient.capabilities
+        XCTAssertEqual(capabilities?.textDocumentSync, .incremental)
+
+        let fileURL = workspaceURL.appendingPathComponent("sync.swift")
+        let uri = LSPURI.fromFileURL(fileURL)
+
+        let states = [
+            "abc",
+            "abcd",
+            "😀ab",
+            "😀a!b",
+            "😀a!\nline2",
+        ]
+        try await incrementalClient.didOpen(uri: uri, languageID: "swift", version: 1, text: states[0])
+        for index in 1..<states.count {
+            try await incrementalClient.didChange(uri: uri, version: index + 1, text: states[index])
+        }
+        _ = try await incrementalClient.hover(uri: uri, position: LSPPosition(line: 0, character: 0))
+        await incrementalClient.stop()
+
+        let rawLog = try String(contentsOf: incrementalLog, encoding: .utf8)
+        let lines = rawLog.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, states.count - 1)
+
+        var reconstructed = states[0]
+        for (idx, line) in lines.enumerated() {
+            let obj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            )
+            let changes = try XCTUnwrap(obj["contentChanges"] as? [[String: Any]])
+            XCTAssertEqual(changes.count, 1)
+            let rangeDict = try XCTUnwrap(changes[0]["range"] as? [String: Any])
+            let startDict = try XCTUnwrap(rangeDict["start"] as? [String: Any])
+            let endDict = try XCTUnwrap(rangeDict["end"] as? [String: Any])
+            let replacement = try XCTUnwrap(changes[0]["text"] as? String)
+
+            let range = LSPRange(
+                start: LSPPosition(
+                    line: try XCTUnwrap(startDict["line"] as? Int),
+                    character: try XCTUnwrap(startDict["character"] as? Int)
+                ),
+                end: LSPPosition(
+                    line: try XCTUnwrap(endDict["line"] as? Int),
+                    character: try XCTUnwrap(endDict["character"] as? Int)
+                )
+            )
+
+            if idx == 0 {
+                XCTAssertEqual(range.start, LSPPosition(line: 0, character: 3))
+                XCTAssertEqual(range.end, LSPPosition(line: 0, character: 3))
+                XCTAssertEqual(replacement, "d")
+            } else if idx == 2 {
+                XCTAssertEqual(range.start, LSPPosition(line: 0, character: 3))
+                XCTAssertEqual(range.end, LSPPosition(line: 0, character: 3))
+                XCTAssertEqual(replacement, "!")
+            }
+
+            reconstructed = applyUTF16RangeEdit(range, replacement: replacement, to: reconstructed)
+            XCTAssertEqual(reconstructed, states[idx + 1])
+        }
+
+        let noneLog = workspaceURL.appendingPathComponent("none-changes.jsonl")
+        let noneClient = LSPClient(
+            spec: LSPServerSpec(
+                language: .swift,
+                executableURL: serverURL,
+                arguments: ["--sync-mode", "0", "--record-changes", noneLog.path]
+            )
+        )
+        try await noneClient.start(rootURL: workspaceURL)
+        let noneCapabilities = await noneClient.capabilities
+        XCTAssertEqual(noneCapabilities?.textDocumentSync, LSPTextDocumentSyncKind.none)
+        try await noneClient.didOpen(uri: uri, languageID: "swift", version: 1, text: "abc")
+        try await noneClient.didChange(uri: uri, version: 2, text: "abcd")
+        _ = try await noneClient.hover(uri: uri, position: LSPPosition(line: 0, character: 0))
+        await noneClient.stop()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: noneLog.path))
+    }
+
+    func testShutdownDuringInitializeStopsOldProcessAndStartsFreshOnNextOpen() async throws {
+        let signalFile = workspaceURL.appendingPathComponent("init-seen.txt")
+        let startLogFile = workspaceURL.appendingPathComponent("starts.log")
+        let toml = """
+        [lsp]
+        swift = [
+          "\(serverURL.path)",
+          "--init-signal-file", "\(signalFile.path)",
+          "--delay-init-ms", "800",
+          "--start-log-file", "\(startLogFile.path)"
+        ]
+        """
+        let config = try AxiomConfig.load(fromTOML: toml)
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+
+        let firstFile = workspaceURL.appendingPathComponent("first.swift")
+        let openTask = Task {
+            await manager.documentOpened(url: firstFile, language: .swift, text: "let a = 1")
+        }
+
+        var sawInit = false
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: signalFile.path) {
+                sawInit = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(sawInit)
+
+        await manager.shutdownAll()
+        await openTask.value
+
+        let registeredAfterShutdown = await manager.registeredClient(for: .swift)
+        XCTAssertNil(registeredAfterShutdown)
+
+        let secondFile = workspaceURL.appendingPathComponent("second.swift")
+        await manager.documentOpened(url: secondFile, language: .swift, text: "let b = 2")
+        let hover = try await manager.hover(for: secondFile, position: LSPPosition(line: 0, character: 0))
+        XCTAssertNotNil(hover)
+
+        let startEntries = try String(contentsOf: startLogFile, encoding: .utf8)
+            .split(separator: "\n")
+        XCTAssertEqual(startEntries.count, 2)
+
+        await manager.shutdownAll()
+    }
+
+    func testDiagnosticsNormalizeFileURISpellingOnLookupAndClose() async throws {
+        let toml = """
+        [lsp]
+        swift = ["\(serverURL.path)", "--lowercase-diag-uri"]
+        """
+        let config = try AxiomConfig.load(fromTOML: toml)
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+
+        let (stream, continuation) = AsyncStream<(String, [LSPDiagnostic])>.makeStream()
+        await manager.setDiagnosticsUpdateHandler { uri, diagnostics in
+            continuation.yield((uri, diagnostics))
+        }
+        defer {
+            continuation.finish()
+        }
+
+        let fileURL = workspaceURL.appendingPathComponent("café file.swift")
+        let canonicalURI = LSPURI.fromFileURL(fileURL)
+        await manager.documentOpened(url: fileURL, language: .swift, text: "let x = ERROR")
+
+        let update = try await waitForDiagnostic(
+            in: stream,
+            matching: { $0.0 == canonicalURI && $0.1.count == 1 },
+            timeoutSeconds: 5
+        )
+        XCTAssertEqual(update.1.count, 1)
+
+        let stored = await manager.diagnostics(for: fileURL)
+        XCTAssertEqual(stored.count, 1)
+
+        await manager.documentClosed(url: fileURL)
+        let cleared = await manager.diagnostics(for: fileURL)
+        XCTAssertTrue(cleared.isEmpty)
+
+        await manager.shutdownAll()
+    }
+
+    func testDiagnosticsDiscardOlderDocumentVersionsAndAcceptCurrentVersion() async throws {
+        let toml = """
+        [lsp]
+        swift = "\(serverURL.path)"
+        """
+        let config = try AxiomConfig.load(fromTOML: toml)
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+
+        let (stream, continuation) = AsyncStream<(String, [LSPDiagnostic])>.makeStream()
+        await manager.setDiagnosticsUpdateHandler { uri, diagnostics in
+            continuation.yield((uri, diagnostics))
+        }
+        defer {
+            continuation.finish()
+        }
+
+        let fileURL = workspaceURL.appendingPathComponent("versioned.swift")
+        let uri = LSPURI.fromFileURL(fileURL)
+
+        await manager.documentOpened(url: fileURL, language: .swift, text: "let x = 1")
+        _ = try await waitForDiagnostic(in: stream, matching: { $0.0 == uri }, timeoutSeconds: 5)
+
+        await manager.documentChanged(url: fileURL, text: "PUBLISH_STALE_V1")
+        _ = try await manager.hover(for: fileURL, position: LSPPosition(line: 0, character: 0))
+        try await Task.sleep(for: .milliseconds(50))
+
+        let afterStale = await manager.diagnostics(for: fileURL)
+        XCTAssertTrue(afterStale.isEmpty)
+
+        await manager.documentChanged(url: fileURL, text: "PUBLISH_CURRENT_VERSION")
+        let fresh = try await waitForDiagnostic(
+            in: stream,
+            matching: { $0.0 == uri && $0.1.first?.message == "versioned:v3" },
+            timeoutSeconds: 5
+        )
+        XCTAssertEqual(fresh.1.count, 1)
+        let stored = await manager.diagnostics(for: fileURL)
+        XCTAssertEqual(stored.first?.message, "versioned:v3")
+
+        await manager.shutdownAll()
+    }
+
+    func testRegisteredClientDeallocatesAfterShutdownAndAfterServerExit() async throws {
+        let toml = """
+        [lsp]
+        swift = "\(serverURL.path)"
+        """
+        let config = try AxiomConfig.load(fromTOML: toml)
+
+        let managerForShutdown = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        let fileURL = workspaceURL.appendingPathComponent("lifecycle.swift")
+        await managerForShutdown.documentOpened(url: fileURL, language: .swift, text: "let ok = 1")
+        _ = try await managerForShutdown.hover(for: fileURL, position: LSPPosition(line: 0, character: 0))
+
+        weak let weakShutdownClient = await captureWeakClient(from: managerForShutdown)
+        XCTAssertNotNil(weakShutdownClient)
+
+        await managerForShutdown.shutdownAll()
+        for _ in 0..<50 where weakShutdownClient != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(weakShutdownClient)
+
+        let managerForExit = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        await managerForExit.documentOpened(url: fileURL, language: .swift, text: "REPLAY start")
+        _ = try await managerForExit.hover(for: fileURL, position: LSPPosition(line: 0, character: 0))
+
+        weak let weakExitedClient = await captureWeakClient(from: managerForExit)
+        XCTAssertNotNil(weakExitedClient)
+
+        await managerForExit.documentChanged(url: fileURL, text: "REPLAY TRIGGER_CRASH")
+        for _ in 0..<100 where weakExitedClient != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(weakExitedClient)
+
+        await managerForExit.shutdownAll()
+    }
+
+    private func captureWeakClient(from manager: LSPWorkspaceManager) async -> LSPClient? {
+        await manager.registeredClient(for: .swift)
+    }
+
+    private func applyUTF16RangeEdit(
+        _ range: LSPRange,
+        replacement: String,
+        to text: String
+    ) -> String {
+        func utf16Offset(for position: LSPPosition, in value: String) -> String.UTF16View.Index {
+            var line = 0
+            var col = 0
+            var index = value.utf16.startIndex
+            while index < value.utf16.endIndex {
+                if line == position.line && col == position.character {
+                    return index
+                }
+                let unit = value.utf16[index]
+                index = value.utf16.index(after: index)
+                if unit == 0x0A {
+                    line += 1
+                    col = 0
+                } else {
+                    col += 1
+                }
+            }
+            return index
+        }
+
+        let start = utf16Offset(for: range.start, in: text)
+        let end = utf16Offset(for: range.end, in: text)
+        let prefix = String(text.utf16[..<start]) ?? ""
+        let suffix = String(text.utf16[end...]) ?? ""
+        return prefix + replacement + suffix
+    }
+
     private func nextElement<T: Sendable>(
         from stream: AsyncStream<T>,
         timeoutSeconds: UInt64
@@ -365,7 +706,7 @@ final class LSPClientTests: XCTestCase {
         return (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
     }
 
-    func publishDiagnostics(uri: String, message: String?, severity: Int = 1) {
+    func publishDiagnostics(uri: String, message: String?, severity: Int = 1, version: Int? = nil) {
         var diagnostics: [[String: Any]] = []
         if let message {
             diagnostics.append([
@@ -378,14 +719,67 @@ final class LSPClientTests: XCTestCase {
                 "message": message,
             ])
         }
+        var params: [String: Any] = [
+            "uri": uri,
+            "diagnostics": diagnostics,
+        ]
+        if let version {
+            params["version"] = version
+        }
         sendMessage([
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
-            "params": [
-                "uri": uri,
-                "diagnostics": diagnostics,
-            ],
+            "params": params,
         ])
+    }
+
+    func lowercasePercentEscapes(_ value: String) -> String {
+        let chars = Array(value)
+        var out = ""
+        var idx = 0
+        while idx < chars.count {
+            if chars[idx] == "%", idx + 2 < chars.count {
+                out.append("%")
+                out.append(String(chars[idx + 1]).lowercased())
+                out.append(String(chars[idx + 2]).lowercased())
+                idx += 3
+            } else {
+                out.append(chars[idx])
+                idx += 1
+            }
+        }
+        return out
+    }
+
+    func appendLine(_ line: String, to path: String) {
+        let data = Data((line + "\n").utf8)
+        if FileManager.default.fileExists(atPath: path),
+           let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: path))
+        }
+    }
+
+    let args = Array(CommandLine.arguments.dropFirst())
+    func argValue(_ flag: String) -> String? {
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
+    let syncModeOverride = argValue("--sync-mode").flatMap(Int.init)
+    let recordChangesPath = argValue("--record-changes")
+    let delayShutdownMs = argValue("--delay-shutdown-ms").flatMap(Int.init) ?? 0
+    let delayHoverMs = argValue("--delay-hover-ms").flatMap(Int.init) ?? 0
+    let initSignalFile = argValue("--init-signal-file")
+    let delayInitMs = argValue("--delay-init-ms").flatMap(Int.init) ?? 0
+    let startLogFile = argValue("--start-log-file")
+    let lowercaseDiagURI = args.contains("--lowercase-diag-uri")
+
+    if let startLogFile {
+        appendLine("start", to: startLogFile)
     }
 
     writeAll(STDERR_FILENO, Data("mock-lsp-server started\n".utf8))
@@ -412,12 +806,22 @@ final class LSPClientTests: XCTestCase {
 
         switch method {
         case "initialize":
+            if let initSignalFile {
+                let firstStart = !FileManager.default.fileExists(atPath: initSignalFile)
+                if firstStart {
+                    try? Data("ready".utf8).write(to: URL(fileURLWithPath: initSignalFile))
+                    if delayInitMs > 0 {
+                        usleep(useconds_t(delayInitMs * 1000))
+                    }
+                }
+            }
+            let syncCapability: Any = syncModeOverride ?? ["openClose": true, "change": 1]
             sendMessage([
                 "jsonrpc": "2.0",
                 "id": id ?? 0,
                 "result": [
                     "capabilities": [
-                        "textDocumentSync": ["openClose": true, "change": 1],
+                        "textDocumentSync": syncCapability,
                         "completionProvider": ["triggerCharacters": ["."], "resolveProvider": false],
                         "hoverProvider": true,
                         "definitionProvider": ["workDoneProgress": true],
@@ -450,27 +854,40 @@ final class LSPClientTests: XCTestCase {
                let version = doc["version"] as? Int,
                let text = doc["text"] as? String
             {
+                let diagURI = lowercaseDiagURI ? lowercasePercentEscapes(uri) : uri
                 if text.contains("ERROR") || text.contains("REPLAY") {
-                    publishDiagnostics(uri: uri, message: "open:v\(version):\(text)", severity: 1)
+                    publishDiagnostics(uri: diagURI, message: "open:v\(version):\(text)", severity: 1)
                 } else {
-                    publishDiagnostics(uri: uri, message: nil)
+                    publishDiagnostics(uri: diagURI, message: nil)
                 }
             }
 
         case "textDocument/didChange":
+            if let recordChangesPath,
+               let params,
+               let payload = try? JSONSerialization.data(withJSONObject: params),
+               let line = String(data: payload, encoding: .utf8)
+            {
+                appendLine(line, to: recordChangesPath)
+            }
             if let doc = params?["textDocument"] as? [String: Any],
                let uri = doc["uri"] as? String,
                let version = doc["version"] as? Int,
                let changes = params?["contentChanges"] as? [[String: Any]],
                let text = changes.first?["text"] as? String
             {
+                let diagURI = lowercaseDiagURI ? lowercasePercentEscapes(uri) : uri
                 if text.contains("TRIGGER_CRASH") {
                     Darwin._exit(42)
                 }
-                if text.contains("ERROR") {
-                    publishDiagnostics(uri: uri, message: "change:v\(version):\(text)", severity: 1)
+                if text.contains("PUBLISH_STALE_V1") {
+                    publishDiagnostics(uri: diagURI, message: "stale:v1", severity: 1, version: 1)
+                } else if text.contains("PUBLISH_CURRENT_VERSION") {
+                    publishDiagnostics(uri: diagURI, message: "versioned:v\(version)", severity: 1, version: version)
+                } else if text.contains("ERROR") {
+                    publishDiagnostics(uri: diagURI, message: "change:v\(version):\(text)", severity: 1)
                 } else {
-                    publishDiagnostics(uri: uri, message: nil)
+                    publishDiagnostics(uri: diagURI, message: nil)
                 }
             }
 
@@ -490,7 +907,35 @@ final class LSPClientTests: XCTestCase {
         case "textDocument/hover":
             let position = params?["position"] as? [String: Any]
             let line = position?["line"] as? Int ?? 0
-            if line == 99 {
+            if line == 77, delayHoverMs > 0 {
+                let reqID = id ?? 0
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(delayHoverMs)) {
+                    sendMessage([
+                        "jsonrpc": "2.0",
+                        "id": reqID,
+                        "result": [
+                            "contents": [
+                                "kind": "plaintext",
+                                "value": "delayed-hover",
+                            ],
+                        ],
+                    ])
+                }
+            } else if line == 78 {
+                let reqID = id ?? 0
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) {
+                    sendMessage([
+                        "jsonrpc": "2.0",
+                        "id": reqID,
+                        "result": [
+                            "contents": [
+                                "kind": "plaintext",
+                                "value": "late-hover",
+                            ],
+                        ],
+                    ])
+                }
+            } else if line == 99 {
                 sendMessage([
                     "jsonrpc": "2.0",
                     "id": id ?? 0,
@@ -562,6 +1007,9 @@ final class LSPClientTests: XCTestCase {
             }
 
         case "shutdown":
+            if delayShutdownMs > 0 {
+                usleep(useconds_t(delayShutdownMs * 1000))
+            }
             sendMessage([
                 "jsonrpc": "2.0",
                 "id": id ?? 0,
