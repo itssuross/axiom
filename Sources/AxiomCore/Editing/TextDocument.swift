@@ -232,6 +232,374 @@ public struct TextDocument: Sendable, Equatable {
         undoHistory.breakCoalescing()
     }
 
+    public mutating func selectNextOccurrence() {
+        let active = normalizedSelections()
+        let primary = active.primary
+
+        if primary.isCaret {
+            guard let range = wordRange(atByteOffset: primary.start) else {
+                return
+            }
+            var updated = active.selections
+            updated[active.primaryIndex] = Selection(anchor: range.lowerBound, head: range.upperBound)
+            selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
+            undoHistory.breakCoalescing()
+            return
+        }
+
+        let needle = rope.slice(byteRange: primary.range)
+        guard !needle.isEmpty else {
+            return
+        }
+
+        let matches = (try? BufferSearcher.findAll(
+            pattern: needle,
+            in: rope,
+            options: BufferSearchOptions(isCaseSensitive: true)
+        )) ?? []
+
+        let isAlreadySelected: (Range<Int>) -> Bool = { range in
+            active.selections.contains { existing in
+                !existing.isCaret && existing.start < range.upperBound && range.lowerBound < existing.end
+            }
+        }
+
+        let nextMatch =
+            matches.first(where: { $0.byteRange.lowerBound >= primary.end && !isAlreadySelected($0.byteRange) })
+            ?? matches.first(where: { $0.byteRange.lowerBound < primary.start && !isAlreadySelected($0.byteRange) })
+
+        guard let match = nextMatch else {
+            return
+        }
+
+        selections = active.adding(Selection(anchor: match.byteRange.lowerBound, head: match.byteRange.upperBound))
+        undoHistory.breakCoalescing()
+    }
+
+    public mutating func selectAllOccurrences() {
+        let active = normalizedSelections()
+        let targetRange: Range<Int>
+        if active.primary.isCaret {
+            guard let range = wordRange(atByteOffset: active.primary.start) else {
+                return
+            }
+            targetRange = range
+        } else {
+            targetRange = active.primary.range
+        }
+
+        let needle = rope.slice(byteRange: targetRange)
+        guard !needle.isEmpty else {
+            return
+        }
+
+        let matches = (try? BufferSearcher.findAll(
+            pattern: needle,
+            in: rope,
+            options: BufferSearchOptions(isCaseSensitive: true)
+        )) ?? []
+
+        guard !matches.isEmpty else {
+            return
+        }
+
+        let newSelections = matches.map { Selection(anchor: $0.byteRange.lowerBound, head: $0.byteRange.upperBound) }
+        let primaryIdx = matches.firstIndex(where: { $0.byteRange == targetRange }) ?? 0
+        selections = SelectionSet(newSelections, primaryIndex: primaryIdx)
+        undoHistory.breakCoalescing()
+    }
+
+    public mutating func toggleLineComment(prefix: String) {
+        guard !prefix.isEmpty else {
+            return
+        }
+
+        let active = normalizedSelections()
+        let lines = uniqueTouchedLines(for: active.selections)
+        guard !lines.isEmpty else {
+            return
+        }
+
+        let prefixBytes = prefix.utf8.count
+        var nonBlankLines: [(line: Int, indentBytes: Int, hasPrefix: Bool, hasTrailingSpace: Bool)] = []
+
+        for line in lines {
+            let content = rope.line(at: line)
+            let indentBytes = leadingWhitespaceByteCount(in: content)
+            if indentBytes == content.utf8.count {
+                continue
+            }
+            let trimmedStart = content.utf8.index(content.utf8.startIndex, offsetBy: indentBytes)
+            let remainder = content[trimmedStart...]
+            let hasPrefix = remainder.hasPrefix(prefix)
+            var hasTrailingSpace = false
+            if hasPrefix {
+                let afterPrefix = remainder.utf8.index(remainder.utf8.startIndex, offsetBy: prefixBytes)
+                if afterPrefix < remainder.utf8.endIndex, remainder.utf8[afterPrefix] == 0x20 {
+                    hasTrailingSpace = true
+                }
+            }
+            nonBlankLines.append((line, indentBytes, hasPrefix, hasTrailingSpace))
+        }
+
+        var edits: [EditOperation] = []
+        if !nonBlankLines.isEmpty && nonBlankLines.allSatisfy(\.hasPrefix) {
+            for info in nonBlankLines {
+                let lineStart = rope.lineByteRange(at: info.line).lowerBound
+                let removeStart = lineStart + info.indentBytes
+                let removeEnd = removeStart + prefixBytes + (info.hasTrailingSpace ? 1 : 0)
+                edits.append(EditOperation(range: removeStart..<removeEnd, replacement: ""))
+            }
+        } else if !nonBlankLines.isEmpty {
+            let minIndent = nonBlankLines.map(\.indentBytes).min() ?? 0
+            let insertion = prefix + " "
+            for info in nonBlankLines {
+                let lineStart = rope.lineByteRange(at: info.line).lowerBound
+                let insertOffset = lineStart + minIndent
+                edits.append(EditOperation(range: insertOffset..<insertOffset, replacement: insertion))
+            }
+        } else {
+            let insertion = prefix + " "
+            for line in lines {
+                let lineStart = rope.lineByteRange(at: line).lowerBound
+                edits.append(EditOperation(range: lineStart..<lineStart, replacement: insertion))
+            }
+        }
+
+        guard !edits.isEmpty else {
+            return
+        }
+
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+
+        for edit in edits.reversed() {
+            rope.replace(byteRange: edit.range, with: edit.replacement)
+        }
+
+        // Shift original selection endpoints across all line edits to preserve selected text.
+        let updatedSelections = active.selections.map { selection in
+            Selection(
+                anchor: adjustOffset(selection.anchor, after: edits),
+                head: adjustOffset(selection.head, after: edits)
+            )
+        }
+        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex)
+        isDirty = rope != savedRope
+    }
+
+    public mutating func moveSelectedLinesUp() {
+        let active = normalizedSelections()
+        let blocks = mergedTouchedLineBlocks(for: active.selections).filter { $0.lowerBound > 0 }
+        guard !blocks.isEmpty else {
+            return
+        }
+
+        var edits: [EditOperation] = []
+        var blockShifts: [(byteRange: Range<Int>, delta: Int)] = []
+
+        for block in blocks {
+            let aboveLine = block.lowerBound - 1
+            let aboveRange = rope.lineByteRange(at: aboveLine)
+            let aboveContent = rope.line(at: aboveLine)
+
+            let blockStart = rope.lineByteRange(at: block.lowerBound).lowerBound
+            let endLineRange = rope.lineByteRange(at: block.upperBound)
+            let blockContentEnd = block.upperBound < rope.newlineCount ? endLineRange.upperBound - 1 : endLineRange.upperBound
+            let blockContent = rope.slice(byteRange: blockStart..<blockContentEnd)
+
+            edits.append(EditOperation(
+                range: aboveRange.lowerBound..<blockContentEnd,
+                replacement: blockContent + "\n" + aboveContent
+            ))
+            blockShifts.append((byteRange: blockStart..<endLineRange.upperBound, delta: -aboveRange.count))
+        }
+
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+
+        for edit in edits.reversed() {
+            rope.replace(byteRange: edit.range, with: edit.replacement)
+        }
+
+        let updatedSelections = active.selections.map { selection -> Selection in
+            Selection(
+                anchor: shiftOffset(selection.anchor, using: blockShifts),
+                head: shiftOffset(selection.head, using: blockShifts)
+            )
+        }
+        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex).clamped(to: rope.byteCount)
+        isDirty = rope != savedRope
+    }
+
+    public mutating func moveSelectedLinesDown() {
+        let active = normalizedSelections()
+        let lastLine = rope.lineCount - 1
+        let blocks = mergedTouchedLineBlocks(for: active.selections).filter { $0.upperBound < lastLine }
+        guard !blocks.isEmpty else {
+            return
+        }
+
+        var edits: [EditOperation] = []
+        var blockShifts: [(byteRange: Range<Int>, delta: Int)] = []
+
+        for block in blocks {
+            let blockStart = rope.lineByteRange(at: block.lowerBound).lowerBound
+            let endLineRange = rope.lineByteRange(at: block.upperBound)
+            let blockContentEnd = endLineRange.upperBound - 1
+            let blockContent = rope.slice(byteRange: blockStart..<blockContentEnd)
+
+            let belowLine = block.upperBound + 1
+            let belowRange = rope.lineByteRange(at: belowLine)
+            let belowContentEnd = belowLine < rope.newlineCount ? belowRange.upperBound - 1 : belowRange.upperBound
+            let belowContent = rope.slice(byteRange: belowRange.lowerBound..<belowContentEnd)
+
+            edits.append(EditOperation(
+                range: blockStart..<belowContentEnd,
+                replacement: belowContent + "\n" + blockContent
+            ))
+            blockShifts.append((byteRange: blockStart..<endLineRange.upperBound, delta: belowContent.utf8.count + 1))
+        }
+
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+
+        for edit in edits.reversed() {
+            rope.replace(byteRange: edit.range, with: edit.replacement)
+        }
+
+        let updatedSelections = active.selections.map { selection -> Selection in
+            Selection(
+                anchor: shiftOffset(selection.anchor, using: blockShifts),
+                head: shiftOffset(selection.head, using: blockShifts)
+            )
+        }
+        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex).clamped(to: rope.byteCount)
+        isDirty = rope != savedRope
+    }
+
+    public mutating func duplicateSelectedLinesDown() {
+        let active = normalizedSelections()
+        let primary = active.primary
+        let lineRange = touchedLineRange(for: primary)
+
+        let blockStart = rope.lineByteRange(at: lineRange.lowerBound).lowerBound
+        let endLineRange = rope.lineByteRange(at: lineRange.upperBound)
+        let blockContentEnd = lineRange.upperBound < rope.newlineCount ? endLineRange.upperBound - 1 : endLineRange.upperBound
+        let blockContent = rope.slice(byteRange: blockStart..<blockContentEnd)
+        let insertion = "\n" + blockContent
+        let shift = insertion.utf8.count
+
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+        rope.replace(byteRange: blockContentEnd..<blockContentEnd, with: insertion)
+
+        let shiftedPrimary = Selection(
+            anchor: primary.anchor + shift,
+            head: primary.head + shift
+        )
+        selections = SelectionSet([shiftedPrimary], primaryIndex: 0).clamped(to: rope.byteCount)
+        isDirty = rope != savedRope
+    }
+
+    public mutating func replaceMatch(
+        _ match: BufferMatch,
+        with replacement: String,
+        isRegex: Bool = false
+    ) throws {
+        guard match.byteRange.lowerBound >= 0 && match.byteRange.upperBound <= rope.byteCount else {
+            return
+        }
+
+        let resolvedReplacement: String
+        if isRegex {
+            let matchedText = rope.slice(byteRange: match.byteRange)
+            resolvedReplacement = expandRegexReplacement(replacement, captures: [matchedText])
+        } else {
+            resolvedReplacement = replacement
+        }
+
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+        rope.replace(byteRange: match.byteRange, with: resolvedReplacement)
+
+        let caretOffset = match.byteRange.lowerBound + resolvedReplacement.utf8.count
+        selections = .caret(at: caretOffset)
+        isDirty = rope != savedRope
+    }
+
+    @discardableResult
+    public mutating func replaceAllMatches(
+        pattern: String,
+        with replacement: String,
+        options: BufferSearchOptions = BufferSearchOptions()
+    ) throws -> Int {
+        guard !pattern.isEmpty else {
+            return 0
+        }
+
+        let edits: [EditOperation]
+        if options.isRegex {
+            let text = rope.toString()
+            let regex: Regex<AnyRegexOutput>
+            do {
+                var compiled = try Regex(pattern)
+                if !options.isCaseSensitive {
+                    compiled = compiled.ignoresCase()
+                }
+                regex = compiled
+            } catch {
+                throw BufferSearchError.invalidRegex(String(describing: error))
+            }
+
+            var regexEdits: [EditOperation] = []
+            for match in text.matches(of: regex) {
+                let range = match.range
+                if options.isWholeWord {
+                    let scalars = text.unicodeScalars
+                    if range.lowerBound > scalars.startIndex,
+                        BufferSearcher.isWordScalar(scalars[scalars.index(before: range.lowerBound)])
+                    {
+                        continue
+                    }
+                    if range.upperBound < scalars.endIndex,
+                        BufferSearcher.isWordScalar(scalars[range.upperBound])
+                    {
+                        continue
+                    }
+                }
+                let lowerByte = text.utf8.distance(from: text.startIndex, to: range.lowerBound)
+                let upperByte = text.utf8.distance(from: text.startIndex, to: range.upperBound)
+                let captures = match.output.map { element -> String in
+                    element.substring.map(String.init) ?? ""
+                }
+                let expanded = expandRegexReplacement(replacement, captures: captures)
+                regexEdits.append(EditOperation(range: lowerByte..<upperByte, replacement: expanded))
+            }
+            edits = regexEdits
+        } else {
+            let matches = try BufferSearcher.findAll(pattern: pattern, in: rope, options: options)
+            edits = matches.map { EditOperation(range: $0.byteRange, replacement: replacement) }
+        }
+
+        guard !edits.isEmpty else {
+            return 0
+        }
+
+        let active = normalizedSelections()
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+
+        // Apply edits in reverse byte order so earlier match byte ranges stay valid.
+        for edit in edits.reversed() {
+            rope.replace(byteRange: edit.range, with: edit.replacement)
+        }
+
+        let updatedSelections = active.selections.map { selection in
+            Selection(
+                anchor: adjustOffset(selection.anchor, after: edits),
+                head: adjustOffset(selection.head, after: edits)
+            )
+        }
+        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex).clamped(to: rope.byteCount)
+        isDirty = rope != savedRope
+        return edits.count
+    }
+
     @discardableResult
     public mutating func undo() -> Bool {
         guard let snapshot = undoHistory.undo(currentRope: rope, currentSelections: selections) else {
@@ -369,5 +737,189 @@ public struct TextDocument: Sendable, Equatable {
             }
         }
         return indent
+    }
+
+    private func wordRange(atByteOffset offset: Int) -> Range<Int>? {
+        guard !rope.isEmpty else {
+            return nil
+        }
+
+        let point = rope.point(forByteOffset: offset)
+        let lineRange = rope.lineByteRange(at: point.line)
+        let lineEnd = point.line < rope.newlineCount ? lineRange.upperBound - 1 : lineRange.upperBound
+        let lineText = rope.slice(byteRange: lineRange.lowerBound..<lineEnd)
+        let scalars = lineText.unicodeScalars
+        guard !scalars.isEmpty else {
+            return nil
+        }
+
+        let relativeByte = min(max(offset - lineRange.lowerBound, 0), lineText.utf8.count)
+        let utf8Index = lineText.utf8.index(lineText.utf8.startIndex, offsetBy: relativeByte)
+        guard let scalarPos = utf8Index.samePosition(in: scalars) else {
+            return nil
+        }
+
+        var startIdx: String.UnicodeScalarView.Index
+        var endIdx: String.UnicodeScalarView.Index
+
+        if scalarPos < scalars.endIndex && BufferSearcher.isWordScalar(scalars[scalarPos]) {
+            startIdx = scalarPos
+            endIdx = scalars.index(after: scalarPos)
+        } else if scalarPos > scalars.startIndex {
+            let prev = scalars.index(before: scalarPos)
+            guard BufferSearcher.isWordScalar(scalars[prev]) else {
+                return nil
+            }
+            startIdx = prev
+            endIdx = scalarPos
+        } else {
+            return nil
+        }
+
+        while startIdx > scalars.startIndex {
+            let prev = scalars.index(before: startIdx)
+            if BufferSearcher.isWordScalar(scalars[prev]) {
+                startIdx = prev
+            } else {
+                break
+            }
+        }
+
+        while endIdx < scalars.endIndex && BufferSearcher.isWordScalar(scalars[endIdx]) {
+            endIdx = scalars.index(after: endIdx)
+        }
+
+        let startByte = lineRange.lowerBound + lineText.utf8.distance(from: lineText.startIndex, to: startIdx)
+        let endByte = lineRange.lowerBound + lineText.utf8.distance(from: lineText.startIndex, to: endIdx)
+        return startByte..<endByte
+    }
+
+    private func touchedLineRange(for selection: Selection) -> ClosedRange<Int> {
+        let startLine = rope.point(forByteOffset: selection.start).line
+        var endLine = rope.point(forByteOffset: selection.end).line
+        if !selection.isCaret && endLine > startLine && selection.end == rope.lineByteRange(at: endLine).lowerBound {
+            endLine -= 1
+        }
+        return startLine...endLine
+    }
+
+    private func uniqueTouchedLines(for selections: [Selection]) -> [Int] {
+        var seen: Set<Int> = []
+        for selection in selections {
+            for line in touchedLineRange(for: selection) {
+                seen.insert(line)
+            }
+        }
+        return seen.sorted()
+    }
+
+    private func mergedTouchedLineBlocks(for selections: [Selection]) -> [ClosedRange<Int>] {
+        let ranges = selections.map { touchedLineRange(for: $0) }.sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<Int>] = []
+        for range in ranges {
+            if let last = merged.last, range.lowerBound <= last.upperBound + 1 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
+    private func leadingWhitespaceByteCount(in line: String) -> Int {
+        var count = 0
+        for byte in line.utf8 {
+            if byte == 0x20 || byte == 0x09 {
+                count += 1
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    private func adjustOffset(_ offset: Int, after edits: [EditOperation]) -> Int {
+        var delta = 0
+        for edit in edits {
+            let editDelta = edit.replacement.utf8.count - edit.range.count
+            if edit.range.isEmpty {
+                if edit.range.lowerBound <= offset {
+                    delta += editDelta
+                } else {
+                    break
+                }
+            } else if edit.range.upperBound <= offset {
+                delta += editDelta
+            } else if edit.range.lowerBound < offset {
+                return edit.range.lowerBound + edit.replacement.utf8.count + delta
+            } else {
+                break
+            }
+        }
+        return offset + delta
+    }
+
+    private func shiftOffset(_ offset: Int, using shifts: [(byteRange: Range<Int>, delta: Int)]) -> Int {
+        for shift in shifts {
+            if offset >= shift.byteRange.lowerBound && offset <= shift.byteRange.upperBound {
+                return offset + shift.delta
+            }
+        }
+        return offset
+    }
+
+    private func expandRegexReplacement(_ template: String, captures: [String]) -> String {
+        var result = ""
+        let scalars = Array(template.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            let scalar = scalars[i]
+            if scalar == "\\", i + 1 < scalars.count {
+                let next = scalars[i + 1]
+                switch next {
+                case "n":
+                    result.append("\n")
+                    i += 2
+                    continue
+                case "t":
+                    result.append("\t")
+                    i += 2
+                    continue
+                case "\\":
+                    result.append("\\")
+                    i += 2
+                    continue
+                case "$":
+                    result.append("$")
+                    i += 2
+                    continue
+                default:
+                    break
+                }
+            } else if scalar == "$", i + 1 < scalars.count {
+                let next = scalars[i + 1]
+                if next.value >= 0x30 && next.value <= 0x39 {
+                    var groupIndex = Int(next.value - 0x30)
+                    var j = i + 2
+                    while j < scalars.count, scalars[j].value >= 0x30 && scalars[j].value <= 0x39 {
+                        let candidate = groupIndex * 10 + Int(scalars[j].value - 0x30)
+                        if candidate < captures.count {
+                            groupIndex = candidate
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if groupIndex < captures.count {
+                        result.append(captures[groupIndex])
+                        i = j
+                        continue
+                    }
+                }
+            }
+            result.unicodeScalars.append(scalar)
+            i += 1
+        }
+        return result
     }
 }
