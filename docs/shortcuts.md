@@ -12,6 +12,7 @@ Complete macOS keyboard shortcut reference for Axiom.
 | Save | `Cmd+S` |
 | Save As | `Cmd+Shift+S` |
 | Close Tab | `Cmd+W` |
+| Settings… | `Cmd+,` |
 | Quit Axiom | `Cmd+Q` |
 
 ## Edit
@@ -63,6 +64,7 @@ Complete macOS keyboard shortcut reference for Axiom.
 | :--- | :--- |
 | Toggle Sidebar | `Cmd+B` |
 | Focus Explorer Sidebar | `Cmd+1` |
+| Focus Source Control Sidebar | `Ctrl+Shift+G` |
 | Split Pane Right | `Cmd+\` |
 | Split Pane Down | `Cmd+Shift+\` |
 | Close Active Split Pane | `Cmd+Shift+W` |
@@ -82,3 +84,6 @@ Complete macOS keyboard shortcut reference for Axiom.
 | Toggle Terminal Panel | `Cmd+J` or `` Ctrl+` `` |
 | New Terminal Session | `` Ctrl+Shift+` `` |
 | Clear Terminal Scrollback | `Cmd+K` |
+| Run Build Task | `Cmd+Shift+B` |
+| Run Test Task | `Cmd+Shift+U` |
+| Open `file:line` Reference in Terminal | `Cmd+Click` |
