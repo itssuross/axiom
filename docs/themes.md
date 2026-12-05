@@ -7,7 +7,9 @@ Axiom ships with two built-in themes and supports custom TOML theme files loaded
 - `axiom-dark` (default): Dark palette designed for low glare.
 - `axiom-light`: Light palette for bright environments.
 
-You can switch between dark and light themes at any time with `Cmd+Shift+T`, or set `appearance.theme` in `~/.config/axiom/config.toml`:
+Choose **Toggle Theme** in the **View** menu or in the Command Palette (`Cmd+Shift+P`) to switch between dark and light. To assign a shortcut, bind `"view.toggleTheme"` in `~/.config/axiom/keymap.toml`.
+
+To choose a theme in your configuration, set `appearance.theme` in `~/.config/axiom/config.toml`.
 
 ```toml
 [appearance]
