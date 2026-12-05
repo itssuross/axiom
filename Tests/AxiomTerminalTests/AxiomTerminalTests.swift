@@ -1,0 +1,291 @@
+import AxiomTerminal
+import Darwin
+import Foundation
+import XCTest
+
+final class AxiomTerminalTests: XCTestCase {
+    private func rowText(_ cells: [TerminalCell]) -> String {
+        var scalars: [Unicode.Scalar] = []
+        for cell in cells where cell.width > 0 {
+            scalars.append(cell.scalar)
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: CharacterSet(charactersIn: " "))
+    }
+
+    func testGridASCIIAndWideScalars() {
+        var grid = TerminalGrid(columns: 6, rows: 3)
+        for scalar in "A界🚀".unicodeScalars {
+            grid.putScalar(scalar)
+        }
+
+        let row0 = grid.visibleRow(0)
+        XCTAssertEqual(row0[0].scalar, "A")
+        XCTAssertEqual(row0[0].width, 1)
+        XCTAssertEqual(row0[1].scalar, "界")
+        XCTAssertEqual(row0[1].width, 2)
+        XCTAssertEqual(row0[2].width, 0)
+        XCTAssertEqual(row0[3].scalar, "🚀")
+        XCTAssertEqual(row0[3].width, 2)
+        XCTAssertEqual(row0[4].width, 0)
+        XCTAssertEqual(grid.cursor.row, 0)
+        XCTAssertEqual(grid.cursor.column, 5)
+
+        // Writing a wide glyph at the last column wraps to the next line.
+        grid.putScalar("漢")
+        let row1 = grid.visibleRow(1)
+        XCTAssertEqual(row1[0].scalar, "漢")
+        XCTAssertEqual(row1[0].width, 2)
+        XCTAssertEqual(row1[1].width, 0)
+        XCTAssertEqual(grid.cursor.row, 1)
+        XCTAssertEqual(grid.cursor.column, 2)
+    }
+
+    func testGridPendingWrapAtRightMargin() {
+        var grid = TerminalGrid(columns: 4, rows: 2)
+        for scalar in "ABCD".unicodeScalars {
+            grid.putScalar(scalar)
+        }
+
+        XCTAssertEqual(grid.cursor.row, 0)
+        XCTAssertEqual(grid.cursor.column, 3)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "ABCD")
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "")
+
+        grid.putScalar("E")
+        XCTAssertEqual(grid.cursor.row, 1)
+        XCTAssertEqual(grid.cursor.column, 1)
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "E")
+    }
+
+    func testGridScrollbackAndVisibleRowOffsets() {
+        var grid = TerminalGrid(columns: 8, rows: 2, maxScrollbackLines: 3)
+        for line in 1...6 {
+            for scalar in "L\(line)".unicodeScalars {
+                grid.putScalar(scalar)
+            }
+            if line < 6 {
+                grid.carriageReturn()
+                grid.newline()
+            }
+        }
+
+        XCTAssertEqual(grid.scrollbackCount, 3)
+        XCTAssertEqual(rowText(grid.visibleRow(0, scrollbackOffset: 0)), "L5")
+        XCTAssertEqual(rowText(grid.visibleRow(1, scrollbackOffset: 0)), "L6")
+
+        XCTAssertEqual(rowText(grid.visibleRow(0, scrollbackOffset: 2)), "L3")
+        XCTAssertEqual(rowText(grid.visibleRow(1, scrollbackOffset: 2)), "L4")
+
+        XCTAssertEqual(rowText(grid.visibleRow(0, scrollbackOffset: 3)), "L2")
+        XCTAssertEqual(rowText(grid.visibleRow(1, scrollbackOffset: 3)), "L3")
+    }
+
+    func testGridEraseInLineAndDisplay() {
+        var grid = TerminalGrid(columns: 6, rows: 3)
+        for (r, text) in ["ABCDEF", "GHIJKL", "MNOPQR"].enumerated() {
+            grid.moveCursor(row: r, column: 0)
+            for scalar in text.unicodeScalars {
+                grid.putScalar(scalar)
+            }
+        }
+
+        grid.moveCursor(row: 1, column: 3)
+        grid.eraseInLine(mode: 0)
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "GHI")
+
+        grid.moveCursor(row: 0, column: 2)
+        grid.eraseInLine(mode: 1)
+        XCTAssertEqual(grid.visibleRow(0)[0].scalar, " ")
+        XCTAssertEqual(grid.visibleRow(0)[2].scalar, " ")
+        XCTAssertEqual(grid.visibleRow(0)[3].scalar, "D")
+
+        grid.moveCursor(row: 1, column: 1)
+        grid.eraseInDisplay(mode: 0)
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "G")
+        XCTAssertEqual(rowText(grid.visibleRow(2)), "")
+
+        grid.eraseInDisplay(mode: 2)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "")
+    }
+
+    func testGridScrollRegionDECSTBM() {
+        var grid = TerminalGrid(columns: 6, rows: 4)
+        var parser = ANSIVTParser()
+        parser.feed(Data("TOP\r\nMID1\r\nMID2\r\nBOT".utf8), into: &grid)
+
+        // Set scroll region to rows 2..3 (1-based) => 1..<3 (0-based).
+        parser.feed(Data("\u{1B}[2;3r".utf8), into: &grid)
+        parser.feed(Data("\u{1B}[3;1H\r\nMID3".utf8), into: &grid)
+
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "TOP")
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "MID2")
+        XCTAssertEqual(rowText(grid.visibleRow(2)), "MID3")
+        XCTAssertEqual(rowText(grid.visibleRow(3)), "BOT")
+    }
+
+    func testAlternateScreenSwitching() {
+        var grid = TerminalGrid(columns: 10, rows: 3)
+        var parser = ANSIVTParser()
+
+        parser.feed(Data("PRIMARY".utf8), into: &grid)
+        let savedCursor = grid.cursor
+
+        parser.feed(Data("\u{1B}[?1049hALT".utf8), into: &grid)
+        XCTAssertTrue(grid.isAlternateScreen)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "ALT")
+
+        parser.feed(Data("\u{1B}[?1049l".utf8), into: &grid)
+        XCTAssertFalse(grid.isAlternateScreen)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "PRIMARY")
+        XCTAssertEqual(grid.cursor, savedCursor)
+    }
+
+    func testParserSGRColorsAndAttributes() {
+        var grid = TerminalGrid(columns: 20, rows: 2)
+        var parser = ANSIVTParser()
+
+        parser.feed(Data("\u{1B}[1;3;4;31;44mA".utf8), into: &grid)
+        parser.feed(Data("\u{1B}[0;38;5;208;48;5;17mB".utf8), into: &grid)
+        parser.feed(Data("\u{1B}[38;2;12;34;56;48:2::78:90:123;7mC".utf8), into: &grid)
+
+        let row0 = grid.visibleRow(0)
+        XCTAssertEqual(row0[0].scalar, "A")
+        XCTAssertEqual(row0[0].foreground, .ansi(1))
+        XCTAssertEqual(row0[0].background, .ansi(4))
+        XCTAssertEqual(row0[0].attributes, [.bold, .italic, .underline])
+
+        XCTAssertEqual(row0[1].scalar, "B")
+        XCTAssertEqual(row0[1].foreground, .indexed(208))
+        XCTAssertEqual(row0[1].background, .indexed(17))
+        XCTAssertEqual(row0[1].attributes, [])
+
+        XCTAssertEqual(row0[2].scalar, "C")
+        XCTAssertEqual(row0[2].foreground, .rgb(12, 34, 56))
+        XCTAssertEqual(row0[2].background, .rgb(78, 90, 123))
+        XCTAssertEqual(row0[2].attributes, [.inverse])
+    }
+
+    func testParserCursorMovement() {
+        var grid = TerminalGrid(columns: 10, rows: 5)
+        var parser = ANSIVTParser()
+
+        parser.feed(Data("\u{1B}[3;5HX".utf8), into: &grid)
+        XCTAssertEqual(grid.visibleRow(2)[4].scalar, "X")
+
+        parser.feed(Data("\u{1B}[1A\u{1B}[2DY".utf8), into: &grid)
+        XCTAssertEqual(grid.visibleRow(1)[3].scalar, "Y")
+
+        parser.feed(Data("\u{1B}[2B\u{1B}[3CZ".utf8), into: &grid)
+        XCTAssertEqual(grid.visibleRow(3)[7].scalar, "Z")
+    }
+
+    func testParserByteByByteUTF8AndCSIAndMalformedRecovery() {
+        var grid = TerminalGrid(columns: 20, rows: 3)
+        var parser = ANSIVTParser()
+
+        var stream = Data()
+        stream.append(contentsOf: "\u{1B}[38;2;10;20;30mHi 界🚀".utf8)
+        stream.append(contentsOf: [0xE2, 0x28, 0xA1])
+        stream.append(contentsOf: "\u{1B}[2;1HOK".utf8)
+
+        for byte in stream {
+            parser.feed(Data([byte]), into: &grid)
+        }
+
+        let row0 = grid.visibleRow(0)
+        XCTAssertEqual(row0[0].scalar, "H")
+        XCTAssertEqual(row0[0].foreground, .rgb(10, 20, 30))
+        XCTAssertEqual(row0[3].scalar, "界")
+        XCTAssertEqual(row0[3].width, 2)
+        XCTAssertEqual(row0[5].scalar, "🚀")
+        XCTAssertEqual(row0[5].width, 2)
+        XCTAssertEqual(row0[7].scalar, "\u{FFFD}")
+        XCTAssertEqual(row0[8].scalar, "(")
+        XCTAssertEqual(row0[9].scalar, "\u{FFFD}")
+
+        XCTAssertEqual(rowText(grid.visibleRow(1)), "OK")
+    }
+
+    func testParserOSCTitleAndBracketedPasteAndCursorVisibility() {
+        var grid = TerminalGrid(columns: 20, rows: 2)
+        var parser = ANSIVTParser()
+
+        parser.feed(Data("\u{1B}]0;Axiom Shell\u{07}".utf8), into: &grid)
+        XCTAssertEqual(parser.title, "Axiom Shell")
+
+        parser.feed(Data("\u{1B}]2;Updated Title\u{1B}\\".utf8), into: &grid)
+        XCTAssertEqual(parser.title, "Updated Title")
+
+        parser.feed(Data("\u{1B}[?2004h\u{1B}[?25l".utf8), into: &grid)
+        XCTAssertTrue(parser.bracketedPasteEnabled)
+        XCTAssertFalse(grid.cursor.isVisible)
+
+        parser.feed(Data("\u{1B}[?2004l\u{1B}[?25h".utf8), into: &grid)
+        XCTAssertFalse(parser.bracketedPasteEnabled)
+        XCTAssertTrue(grid.cursor.isVisible)
+    }
+
+    func testPTYSessionRunsCommandAndCapturesOutput() throws {
+        let session = PTYSession(
+            columns: 80,
+            rows: 24,
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'axiom_pty_ok\\n'"]
+        )
+
+        let exitExpectation = expectation(description: "PTY process exits cleanly")
+        final class Box: @unchecked Sendable {
+            var exitCode: Int32 = -1
+        }
+        let box = Box()
+
+        session.onExit = { code in
+            box.exitCode = code
+            exitExpectation.fulfill()
+        }
+
+        try session.start()
+        wait(for: [exitExpectation], timeout: 5.0)
+
+        let snapshot = session.snapshot()
+        let renderedLines = snapshot.cells.map { rowText($0) }
+        XCTAssertTrue(
+            renderedLines.contains(where: { $0.contains("axiom_pty_ok") }),
+            "Expected 'axiom_pty_ok' in PTY output, got: \(renderedLines)"
+        )
+        XCTAssertEqual(box.exitCode, 0)
+        session.terminate()
+    }
+
+    func testPTYSessionResizeAndCleanTermination() throws {
+        let session = PTYSession(
+            columns: 40,
+            rows: 12,
+            executable: "/bin/sh",
+            arguments: ["-c", "cat"]
+        )
+
+        let outputExpectation = expectation(description: "PTY echoes interactive input")
+        outputExpectation.assertForOverFulfill = false
+        session.onOutput = {
+            if session.snapshot().cells.contains(where: { row in
+                String(row.filter { $0.width > 0 }.map { Character($0.scalar) }).contains("ping_resize")
+            }) {
+                outputExpectation.fulfill()
+            }
+        }
+
+        try session.start()
+        session.resize(columns: 100, rows: 30)
+        let resized = session.snapshot()
+        XCTAssertEqual(resized.columns, 100)
+        XCTAssertEqual(resized.rows, 30)
+
+        session.write("ping_resize\n")
+        wait(for: [outputExpectation], timeout: 5.0)
+
+        session.terminate()
+        // Calling terminate() a second time must be idempotent.
+        session.terminate()
+    }
+}
