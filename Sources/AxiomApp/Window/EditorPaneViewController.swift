@@ -137,11 +137,13 @@ public final class EditorPaneViewController: NSViewController {
         wireEditorViewCallbacks(targetView)
 
         if editorView !== targetView {
+            let focusedWindow = editorView.window.flatMap { $0.firstResponder === editorView ? $0 : nil }
             editorView.searchMatchRanges = []
             editorView.activeSearchMatchRange = nil
             editorView.removeFromSuperview()
             editorView = targetView
             mountEditorView(targetView)
+            focusedWindow?.makeFirstResponder(targetView)
         }
 
         syncMetadata()
@@ -169,7 +171,8 @@ public final class EditorPaneViewController: NSViewController {
         statusBarView.update(
             controller: active,
             diagnostics: diagnostics,
-            branchName: workspace.gitStatus?.branchName
+            branchName: workspace.gitStatus?.branchName,
+            workspaceRoot: workspace.rootURL
         )
         if isFindBarVisible {
             findReplaceBarView.update(
