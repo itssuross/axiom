@@ -4,6 +4,7 @@ import AxiomLSP
 import AxiomSyntax
 import CoreGraphics
 import Foundation
+import Metal
 import simd
 
 // Layout must match Metal RectInstance (48-byte stride, 16-byte alignment).
@@ -34,7 +35,7 @@ public struct GlyphInstance: Sendable, Equatable {
     public let uvMax: SIMD2<Float>
     public let color: SIMD4<Float>
     public let isColorGlyph: UInt32
-    private let padding0: UInt32
+    let atlasPage: UInt32
     private let padding1: UInt32
     private let padding2: UInt32
 
@@ -44,7 +45,8 @@ public struct GlyphInstance: Sendable, Equatable {
         uvMin: SIMD2<Float>,
         uvMax: SIMD2<Float>,
         color: SIMD4<Float>,
-        isColorGlyph: UInt32 = 0
+        isColorGlyph: UInt32 = 0,
+        atlasPage: UInt32 = 0
     ) {
         self.origin = origin
         self.size = size
@@ -52,7 +54,7 @@ public struct GlyphInstance: Sendable, Equatable {
         self.uvMax = uvMax
         self.color = color
         self.isColorGlyph = isColorGlyph
-        self.padding0 = 0
+        self.atlasPage = atlasPage
         self.padding1 = 0
         self.padding2 = 0
     }
@@ -62,6 +64,7 @@ public struct FrameInstances: Sendable, Equatable {
     public let rects: [RectInstance]
     public let glyphs: [GlyphInstance]
 
+    let atlasTextures: [MTLTexture]
     internal let backgroundRectCount: Int
     internal let gutterRectCount: Int
     internal let textGlyphCount: Int
@@ -71,14 +74,50 @@ public struct FrameInstances: Sendable, Equatable {
         glyphs: [GlyphInstance],
         backgroundRectCount: Int? = nil,
         gutterRectCount: Int = 0,
-        textGlyphCount: Int? = nil
+        textGlyphCount: Int? = nil,
+        atlasTextures: [MTLTexture] = []
     ) {
         self.rects = rects
         self.glyphs = glyphs
+        self.atlasTextures = atlasTextures
         self.backgroundRectCount = backgroundRectCount ?? rects.count
         self.gutterRectCount = gutterRectCount
         self.textGlyphCount = textGlyphCount ?? glyphs.count
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rects == rhs.rects && lhs.glyphs == rhs.glyphs
+            && lhs.backgroundRectCount == rhs.backgroundRectCount
+            && lhs.gutterRectCount == rhs.gutterRectCount
+            && lhs.textGlyphCount == rhs.textGlyphCount
+    }
+
+    func glyphBatches(in range: Range<Int>) -> [(Range<Int>, MTLTexture)] {
+        var batches: [(Range<Int>, MTLTexture)] = []
+        var start = range.lowerBound
+        while start < range.upperBound {
+            let page = glyphs[start].atlasPage
+            var end = start + 1
+            while end < range.upperBound && glyphs[end].atlasPage == page {
+                end += 1
+            }
+            batches.append((start..<end, atlasTextures[Int(page)]))
+            start = end
+        }
+        return batches
+    }
+}
+
+extension GlyphInstance {
+    func normalized(in textures: [MTLTexture]) -> Self {
+        let texture = textures[Int(atlasPage)]
+        let sizeInPixels = SIMD2(Float(texture.width), Float(texture.height))
+        return Self(
+            origin: origin, size: size, uvMin: uvMin / sizeInPixels, uvMax: uvMax / sizeInPixels,
+            color: color, isColorGlyph: isColorGlyph, atlasPage: atlasPage
+        )
+    }
+
 }
 
 @MainActor
@@ -101,6 +140,7 @@ public struct FrameInstanceBuilder {
         activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil
     ) -> FrameInstances {
+        atlas.beginFrame()
         let rope = document.rope
         let lineCount = rope.lineCount
         let visibleRange = viewport.visibleLineRange(lineCount: lineCount)
@@ -132,7 +172,7 @@ public struct FrameInstanceBuilder {
             let lineText = rope.line(at: line)
             let lineTokens = syntaxTokens[line] ?? []
             var tokenIndex = 0
-            let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
             let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
 
             var column = 0
@@ -140,13 +180,14 @@ public struct FrameInstanceBuilder {
             var utf16Offset = 0
             var offsetsToColumns: [(utf8Offset: Int, column: Int)] = []
             var utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)] = []
-            offsetsToColumns.reserveCapacity(lineText.unicodeScalars.count + 1)
-            utf16OffsetsToColumns.reserveCapacity(lineText.unicodeScalars.count + 1)
+            offsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
+            utf16OffsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
 
-            for scalar in lineText.unicodeScalars {
+            for character in lineText {
+                let text = String(character)
                 offsetsToColumns.append((utf8Offset, column))
                 utf16OffsetsToColumns.append((utf16Offset, column))
-                if scalar == "\t" {
+                if character == "\t" {
                     column = ((column / tabWidth) + 1) * tabWidth
                 } else {
                     while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
@@ -159,7 +200,8 @@ public struct FrameInstanceBuilder {
                         glyphColor = theme.foreground.simd
                     }
 
-                    let entry = atlas.glyph(for: GlyphKey(text: String(scalar)))
+                    let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: text))
+                    let dimension = Float(atlas.textures[page].width)
                     if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
                         let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
                         let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
@@ -168,23 +210,24 @@ public struct FrameInstanceBuilder {
                         let glyphH = CGFloat(entry.pixelHeight) / scale
 
                         if glyphX + glyphW >= gutterWidth && glyphX <= viewport.viewportSize.width {
-                            let isColor: UInt32 = scalar.properties.isEmojiPresentation ? 1 : 0
+                            let isColor: UInt32 = entry.isColorGlyph ? 1 : 0
                             textGlyphs.append(
                                 GlyphInstance(
                                     origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                                     size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                                    uvMin: entry.uvMin,
-                                    uvMax: entry.uvMax,
+                                    uvMin: entry.uvMin * dimension,
+                                    uvMax: entry.uvMax * dimension,
                                     color: glyphColor,
-                                    isColorGlyph: isColor
+                                    isColorGlyph: isColor,
+                                    atlasPage: UInt32(page)
                                 )
                             )
                         }
                     }
-                    column += max(1, entry.advanceCells)
+                    column += entry.advanceCells
                 }
-                utf8Offset += scalar.utf8.count
-                utf16Offset += scalar.utf16.count
+                utf8Offset += text.utf8.count
+                utf16Offset += text.utf16.count
             }
             offsetsToColumns.append((utf8Offset, column))
             utf16OffsetsToColumns.append((utf16Offset, column))
@@ -201,7 +244,7 @@ public struct FrameInstanceBuilder {
             : []
         let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
         for line in sortedActiveLines where contentHighlightWidth > 0 {
-            let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
             backgroundRects.append(
                 RectInstance(
                     origin: SIMD2<Float>(Float(gutterWidth), Float(y)),
@@ -218,7 +261,7 @@ public struct FrameInstanceBuilder {
                 guard let layout = lineLayouts[point.line] else { continue }
                 let col = layout.visualColumn(forUTF8Offset: point.utf8Column)
                 let x = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
-                let y = CGFloat(point.line) * lineHeight - viewport.scrollOffset.y
+                let y = viewport.topPadding + CGFloat(point.line) * lineHeight - viewport.scrollOffset.y
                 backgroundRects.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(y)),
@@ -251,7 +294,7 @@ public struct FrameInstanceBuilder {
 
                     let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
                     let width = CGFloat(endCol - startCol) * cellWidth
-                    let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                    let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
                     backgroundRects.append(
                         RectInstance(
                             origin: SIMD2<Float>(Float(x), Float(y)),
@@ -282,7 +325,7 @@ public struct FrameInstanceBuilder {
 
                 let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
                 let width = CGFloat(endCol - startCol) * cellWidth
-                let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
                 backgroundRects.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(y)),
@@ -318,7 +361,7 @@ public struct FrameInstanceBuilder {
 
                     let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
                     let width = CGFloat(endCol - startCol) * cellWidth
-                    let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y + max(0, lineHeight - underlineHeight)
+                    let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y + max(0, lineHeight - underlineHeight)
                     backgroundRects.append(
                         RectInstance(
                             origin: SIMD2<Float>(Float(x), Float(y)),
@@ -360,7 +403,7 @@ public struct FrameInstanceBuilder {
                 let color = activeLines.contains(line)
                     ? theme.activeLineNumber.simd
                     : theme.lineNumber.simd
-                let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
                 let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
                 let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
 
@@ -403,7 +446,8 @@ public struct FrameInstanceBuilder {
                 }
 
                 for (index, character) in label.enumerated() {
-                    let entry = atlas.glyph(for: GlyphKey(text: String(character)))
+                    let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: String(character)))
+                    let dimension = Float(atlas.textures[page].width)
                     guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else { continue }
                     let cellX = startX + CGFloat(index) * cellWidth
                     let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
@@ -414,10 +458,10 @@ public struct FrameInstanceBuilder {
                         GlyphInstance(
                             origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                             size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                            uvMin: entry.uvMin,
-                            uvMax: entry.uvMax,
+                            uvMin: entry.uvMin * dimension,
+                            uvMax: entry.uvMax * dimension,
                             color: color,
-                            isColorGlyph: 0
+                            atlasPage: UInt32(page)
                         )
                     )
                 }
@@ -435,7 +479,7 @@ public struct FrameInstanceBuilder {
                 guard x + Self.caretWidthPoints > gutterWidth && x < viewport.viewportSize.width else {
                     continue
                 }
-                let y = CGFloat(head.line) * lineHeight - viewport.scrollOffset.y
+                let y = viewport.topPadding + CGFloat(head.line) * lineHeight - viewport.scrollOffset.y
                 caretRects.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(y)),
@@ -459,10 +503,11 @@ public struct FrameInstanceBuilder {
 
         return FrameInstances(
             rects: rects,
-            glyphs: glyphs,
+            glyphs: glyphs.map { $0.normalized(in: atlas.textures) },
             backgroundRectCount: backgroundRects.count,
             gutterRectCount: gutterRects.count,
-            textGlyphCount: textGlyphs.count
+            textGlyphCount: textGlyphs.count,
+            atlasTextures: atlas.textures
         )
     }
 
