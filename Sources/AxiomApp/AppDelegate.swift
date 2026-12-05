@@ -345,6 +345,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(makeCommandMenuItem(title: "Explorer", action: #selector(EditorWindowController.showExplorerSidebar(_:)), commandID: "view.explorer"))
         viewMenu.addItem(makeCommandMenuItem(title: "Search", action: #selector(EditorWindowController.showProjectSearch(_:)), commandID: "view.search"))
         viewMenu.addItem(makeCommandMenuItem(title: "Source Control", action: #selector(EditorWindowController.showSourceControl(_:)), commandID: "view.sourceControl"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Problems", action: #selector(EditorWindowController.toggleProblemsPanel(_:)), commandID: "view.problems"))
         viewMenu.addItem(makeCommandMenuItem(title: "Toggle Sidebar", action: #selector(EditorWindowController.toggleSidebar(_:)), commandID: "view.toggleSidebar"))
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeCommandMenuItem(title: "Split Right", action: #selector(EditorWindowController.splitRight(_:)), commandID: "view.splitRight"))
