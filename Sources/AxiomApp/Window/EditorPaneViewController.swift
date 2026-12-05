@@ -125,8 +125,9 @@ public final class EditorPaneViewController: NSViewController {
 
         let active = pane.activeEditor
         let activeID = ObjectIdentifier(active)
+        let cached = editorViewsByTabID[activeID]
         let targetView: EditorView
-        if let cached = editorViewsByTabID[activeID] {
+        if let cached {
             targetView = cached
         } else {
             let created = EditorView(controller: active, frame: editorHostView.bounds)
@@ -143,6 +144,13 @@ public final class EditorPaneViewController: NSViewController {
             editorView.removeFromSuperview()
             editorView = targetView
             mountEditorView(targetView)
+            if cached == nil {
+                let topLine = workspace.scrollTopLine(for: active)
+                if topLine > 0 {
+                    view.layoutSubtreeIfNeeded()
+                    targetView.scrollToTopLine(topLine)
+                }
+            }
             focusedWindow?.makeFirstResponder(targetView)
         }
 
