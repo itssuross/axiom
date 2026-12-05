@@ -29,8 +29,11 @@ swift test
 - [Languages and LSP](docs/languages-and-lsp.md): Built-in syntax lexers and language server setup.
 - [Architecture](docs/architecture.md): 7-module DAG overview and roadmap.
 
-## v0.7.0 Capabilities
+## v0.8.0 Capabilities
 
+- Native `Axiom > Settings…` window (`Cmd+,`) backed two-way by `~/.config/axiom/config.toml` for appearance, editor, terminal, workspace, and task settings.
+- Source Control sidebar (`Ctrl+Shift+G`) with staged and unstaged file lists, unified diff preview, stage/unstage/discard actions, and commit support.
+- Integrated workspace build and test tasks (`Cmd+Shift+B`, `Cmd+Shift+U`) with automatic project detection and `[tasks]` overrides, plus `Cmd+Click` navigation on `file:line` references inside the integrated terminal.
 - Document Symbol Outline (`Cmd+Shift+O`) with fuzzy filtering across functions, types, and members in the active file.
 - Workspace Symbol Search (`Cmd+T`) querying active language servers across the project.
 - Quick Fix and Code Actions (`Cmd+.`) with workspace edit application directly to open buffers and files on disk.
