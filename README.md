@@ -20,7 +20,11 @@ swift test
 
 `./scripts/bundle.sh` builds a release binary and packages `build/Axiom.app` along with the `./build/axiom` CLI launcher.
 
-## v0.4.0 Capabilities
+## v0.5.0 Capabilities
+
+- Integrated Metal-rendered PTY terminal (`AxiomTerminal`) backed by `forkpty`, a VT100/xterm ANSI parser, 16/256/24-bit truecolor SGR, alternate screen buffer, and scrollback history.
+- Bottom terminal drawer (`Cmd+J` or `Ctrl+\``) with multi-session terminal tabs (`Ctrl+Shift+\``), bracketed paste, and trackpad scrollback.
+- Optional `[terminal]` overrides in `~/.config/axiom/config.toml` (`shell`, `font_size`) and custom terminal colors in theme files.
 
 - UTF-8 rope text buffer with line and UTF-16 indexing, undo/redo coalescing, and dirty state tracking.
 - Multi-cursor editing, word/line selection, clipboard copy/cut/paste, and IME composition via `NSTextInputClient`.
@@ -51,6 +55,8 @@ swift test
 | Quick Open | `Cmd+P` |
 | Project Search & Replace | `Cmd+Shift+F` |
 | Toggle / Focus Sidebar | `Cmd+B` / `Cmd+1` |
+| Toggle Terminal Panel | `Cmd+J` or `Ctrl+\`` |
+| New Terminal Session | `Ctrl+Shift+\`` |
 | Split Pane Right / Down | `Cmd+D` / `Cmd+Shift+D` |
 | Close Active Split Pane | `Cmd+Shift+W` |
 | Focus Previous / Next Split Pane | `Cmd+Option+Left` / `Cmd+Option+Right` |
@@ -92,9 +98,14 @@ swift = "/usr/bin/sourcekit-lsp"
 rust = "rust-analyzer"
 c = "clangd"
 cpp = "clangd"
+
+[terminal]
+# Optional shell path and font size overrides for integrated terminal sessions
+shell = "/bin/zsh"
+font_size = 13.0
 ```
 
-Custom themes can be placed in `~/.config/axiom/themes/<name>.toml` with `[theme]`, `[colors]`, and `[syntax]` tables. Omitted colors inherit from `axiom-dark` or `axiom-light` based on `is_dark`.
+Custom themes can be placed in `~/.config/axiom/themes/<name>.toml` with `[theme]`, `[colors]`, `[syntax]`, and optional `[terminal]` tables. Omitted colors inherit from `axiom-dark` or `axiom-light` based on `is_dark`.
 
 ## License
 
