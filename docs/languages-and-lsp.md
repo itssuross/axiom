@@ -21,10 +21,13 @@ Each language also provides comment prefix rules for `Cmd+/` line comment toggli
 
 `AxiomLSP` manages one server process per workspace and language. Supported LSP features include:
 
-- Live diagnostics (`textDocument/publishDiagnostics`) with wavy underlines, status bar error/warning counts, and `F8` / `Shift+F8` navigation.
+- Live diagnostics (`textDocument/publishDiagnostics`) with wavy underlines, status bar error/warning counts, `F8` / `Shift+F8` navigation, and the Workspace Problems panel (`Cmd+Shift+M`) grouping diagnostics by file and severity.
 - Code completion (`textDocument/completion`) via `Ctrl+Space` or trigger characters (`.`, `::`).
 - Hover documentation (`textDocument/hover`) via `F1`.
 - Go to definition (`textDocument/definition`) via `F12` or `Cmd+Click`.
+- Find all references (`textDocument/references`) via `Shift+F12`, displaying workspace-wide reference locations with jump-to-source navigation.
+- Rename symbol (`textDocument/prepareRename` and `textDocument/rename`) via `F2`, applying workspace edits across open buffers and files on disk.
+- Document formatting (`textDocument/formatting`) via `Option+Shift+F`, or automatically on save when `editor.format_on_save = true` in `~/.config/axiom/config.toml`.
 - Document symbol outline (`textDocument/documentSymbol`) via `Cmd+Shift+O`.
 - Workspace symbol search (`workspace/symbol`) via `Cmd+T`.
 - Quick Fix and code actions (`textDocument/codeAction`) via `Cmd+.`, applying workspace edits directly to open buffers and files on disk.
