@@ -16,7 +16,7 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
         panel = SymbolPalettePanel(contentRect: NSRect(origin: .zero, size: Self.panelSize))
         super.init(nibName: nil, bundle: nil)
         panel.delegate = self
-        panel.contentViewController = self
+        panel.contentView = view
     }
 
     @available(*, unavailable)
