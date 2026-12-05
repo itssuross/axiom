@@ -4,7 +4,9 @@ public struct ANSIVTParser: Sendable {
     private enum State: Sendable {
         case ground
         case escape
-        case escapeCharset
+        case escapeIntermediate
+        case ignoredString
+        case ignoredStringEscape
         case csi
         case osc
         case oscEscape
@@ -55,8 +57,25 @@ public struct ANSIVTParser: Sendable {
             processGroundByte(byte, into: &grid)
         case .escape:
             processEscapeByte(byte, into: &grid)
-        case .escapeCharset:
-            state = .ground
+        case .escapeIntermediate:
+            switch byte {
+            case 0x20...0x2F, 0x7F:
+                break
+            case 0x1B:
+                state = .escape
+            case 0x18, 0x1A:
+                state = .ground
+            case 0..<0x20:
+                handleC0Control(byte, into: &grid)
+            default:
+                state = .ground
+            }
+        case .ignoredString, .ignoredStringEscape:
+            if byte == 0x18 || byte == 0x1A || (state == .ignoredStringEscape && byte == 0x5C) {
+                state = .ground
+            } else {
+                state = byte == 0x1B ? .ignoredStringEscape : .ignoredString
+            }
         case .csi:
             processCSIByte(byte, into: &grid)
         case .osc:
@@ -193,8 +212,10 @@ public struct ANSIVTParser: Sendable {
         case 0x5D: // ']'
             oscPayload.removeAll(keepingCapacity: true)
             state = .osc
-        case 0x28, 0x29, 0x2A, 0x2B: // '(', ')', '*', '+'
-            state = .escapeCharset
+        case 0x50, 0x58, 0x5E, 0x5F:
+            state = .ignoredString
+        case 0x20...0x2F:
+            state = .escapeIntermediate
         case 0x37: // '7' DECSC
             grid.saveCursor()
             state = .ground
@@ -237,7 +258,7 @@ public struct ANSIVTParser: Sendable {
             return
         }
         if byte >= 0x30 && byte <= 0x3F {
-            if csiParams.isEmpty && csiPrivateMarker == nil && (byte == 0x3F || byte == 0x3E || byte == 0x3D) {
+            if csiParams.isEmpty && csiPrivateMarker == nil && (0x3C...0x3F).contains(byte) {
                 csiPrivateMarker = byte
             } else if csiParams.count < Self.maxCSILength {
                 csiParams.append(byte)
