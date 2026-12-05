@@ -88,6 +88,40 @@ public struct TextDocument: Sendable, Equatable {
         )
     }
 
+    public mutating func deleteWordBackward(timestampNanoseconds: UInt64 = 0) {
+        let activeSelections = normalizedSelections()
+        let edits = activeSelections.selections.map { selection -> EditOperation in
+            if !selection.isCaret {
+                return EditOperation(range: selection.range, replacement: "")
+            }
+            let prev = previousWordBoundary(before: selection.start)
+            return EditOperation(range: prev..<selection.start, replacement: "")
+        }
+        applyEdits(
+            edits,
+            primaryIndex: activeSelections.primaryIndex,
+            coalescingKind: .none,
+            timestampNanoseconds: timestampNanoseconds
+        )
+    }
+
+    public mutating func deleteWordForward(timestampNanoseconds: UInt64 = 0) {
+        let activeSelections = normalizedSelections()
+        let edits = activeSelections.selections.map { selection -> EditOperation in
+            if !selection.isCaret {
+                return EditOperation(range: selection.range, replacement: "")
+            }
+            let next = nextWordBoundary(after: selection.end)
+            return EditOperation(range: selection.end..<next, replacement: "")
+        }
+        applyEdits(
+            edits,
+            primaryIndex: activeSelections.primaryIndex,
+            coalescingKind: .none,
+            timestampNanoseconds: timestampNanoseconds
+        )
+    }
+
     public mutating func insertNewline(timestampNanoseconds: UInt64 = 0) {
         let activeSelections = normalizedSelections()
         let edits = activeSelections.selections.map { selection -> EditOperation in
@@ -141,6 +175,32 @@ public struct TextDocument: Sendable, Equatable {
                 return .caret(at: selection.end)
             }
             return .caret(at: nextScalarBoundary(after: selection.head))
+        }
+        selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
+        undoHistory.breakCoalescing()
+    }
+
+    public mutating func moveWordLeft(extendSelection: Bool = false) {
+        let active = normalizedSelections()
+        let updated = active.selections.map { selection -> Selection in
+            if extendSelection {
+                return Selection(anchor: selection.anchor, head: previousWordBoundary(before: selection.head))
+            }
+            let origin = selection.isCaret ? selection.head : selection.start
+            return .caret(at: previousWordBoundary(before: origin))
+        }
+        selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
+        undoHistory.breakCoalescing()
+    }
+
+    public mutating func moveWordRight(extendSelection: Bool = false) {
+        let active = normalizedSelections()
+        let updated = active.selections.map { selection -> Selection in
+            if extendSelection {
+                return Selection(anchor: selection.anchor, head: nextWordBoundary(after: selection.head))
+            }
+            let origin = selection.isCaret ? selection.head : selection.end
+            return .caret(at: nextWordBoundary(after: origin))
         }
         selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
         undoHistory.breakCoalescing()
@@ -712,6 +772,76 @@ public struct TextDocument: Sendable, Equatable {
             candidate += 1
         }
         return candidate
+    }
+
+    private enum WordScalarClass {
+        case word
+        case whitespace
+        case punctuation
+    }
+
+    private static func classifyWordScalar(_ scalar: Unicode.Scalar) -> WordScalarClass {
+        if BufferSearcher.isWordScalar(scalar) {
+            return .word
+        }
+        if scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" {
+            return .whitespace
+        }
+        return .punctuation
+    }
+
+    private func scalarBefore(_ offset: Int) -> (scalar: Unicode.Scalar, prevOffset: Int)? {
+        guard offset > 0 else {
+            return nil
+        }
+        let prev = previousScalarBoundary(before: offset)
+        guard let scalar = rope.slice(byteRange: prev..<offset).unicodeScalars.first else {
+            return nil
+        }
+        return (scalar, prev)
+    }
+
+    private func scalarAt(_ offset: Int) -> (scalar: Unicode.Scalar, nextOffset: Int)? {
+        guard offset < rope.byteCount else {
+            return nil
+        }
+        let next = nextScalarBoundary(after: offset)
+        guard let scalar = rope.slice(byteRange: offset..<next).unicodeScalars.first else {
+            return nil
+        }
+        return (scalar, next)
+    }
+
+    private func previousWordBoundary(before offset: Int) -> Int {
+        var cursor = min(max(offset, 0), rope.byteCount)
+        while let (scalar, prev) = scalarBefore(cursor), Self.classifyWordScalar(scalar) == .whitespace {
+            cursor = prev
+        }
+        guard let (firstScalar, prev) = scalarBefore(cursor) else {
+            return cursor
+        }
+        let targetClass = Self.classifyWordScalar(firstScalar)
+        cursor = prev
+        while let (scalar, nextPrev) = scalarBefore(cursor), Self.classifyWordScalar(scalar) == targetClass {
+            cursor = nextPrev
+        }
+        return cursor
+    }
+
+    private func nextWordBoundary(after offset: Int) -> Int {
+        var cursor = min(max(offset, 0), rope.byteCount)
+        while let (scalar, next) = scalarAt(cursor), Self.classifyWordScalar(scalar) == .whitespace {
+            cursor = next
+        }
+        guard let (firstScalar, next) = scalarAt(cursor) else {
+            return cursor
+        }
+        let targetClass = Self.classifyWordScalar(firstScalar)
+        cursor = next
+        while let (scalar, nextNext) = scalarAt(cursor), Self.classifyWordScalar(scalar) == targetClass {
+            cursor = nextNext
+        }
+        return cursor
     }
 
     private func offsetOnLine(_ line: Int, preferredUTF8Column: Int) -> Int {
