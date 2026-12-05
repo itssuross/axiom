@@ -64,11 +64,12 @@ public struct FrameInstances: Sendable, Equatable {
     public let rects: [RectInstance]
     public let glyphs: [GlyphInstance]
 
-    let atlasTextures: [MTLTexture]
+    @MainActor let atlasTextures: [MTLTexture]
     internal let backgroundRectCount: Int
     internal let gutterRectCount: Int
     internal let textGlyphCount: Int
 
+    @MainActor
     public init(
         rects: [RectInstance],
         glyphs: [GlyphInstance],
@@ -92,6 +93,7 @@ public struct FrameInstances: Sendable, Equatable {
             && lhs.textGlyphCount == rhs.textGlyphCount
     }
 
+    @MainActor
     func glyphBatches(in range: Range<Int>) -> [(Range<Int>, MTLTexture)] {
         var batches: [(Range<Int>, MTLTexture)] = []
         var start = range.lowerBound
@@ -288,7 +290,7 @@ public struct FrameInstanceBuilder {
                         ? layout.visualColumn(forUTF8Offset: matchRange.start.utf8Column)
                         : 0
                     let endCol = line == matchRange.end.line
-                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column)
+                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
                         : layout.totalColumns + 1
                     guard endCol > startCol else { continue }
 
@@ -319,7 +321,7 @@ public struct FrameInstanceBuilder {
                     ? layout.visualColumn(forUTF8Offset: startPoint.utf8Column)
                     : 0
                 let endCol = line == endPoint.line
-                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column)
+                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
                     : layout.totalColumns + 1
                 guard endCol > startCol else { continue }
 
@@ -355,7 +357,7 @@ public struct FrameInstanceBuilder {
                         ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
                         : 0
                     let rawEndCol = line == endLine
-                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character))
+                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character), roundUp: true)
                         : layout.totalColumns
                     let endCol = max(startCol + 1, rawEndCol)
 
@@ -520,7 +522,7 @@ public struct FrameInstanceBuilder {
         let utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)]
         let totalColumns: Int
 
-        func visualColumn(forUTF8Offset targetOffset: Int) -> Int {
+        func visualColumn(forUTF8Offset targetOffset: Int, roundUp: Bool = false) -> Int {
             var low = 0
             var high = offsetsToColumns.count - 1
             while low < high {
@@ -531,10 +533,13 @@ public struct FrameInstanceBuilder {
                     high = mid
                 }
             }
+            if !roundUp && low > 0 && offsetsToColumns[low].utf8Offset > targetOffset {
+                return offsetsToColumns[low - 1].column
+            }
             return offsetsToColumns[low].column
         }
 
-        func visualColumn(forUTF16Offset targetOffset: Int) -> Int {
+        func visualColumn(forUTF16Offset targetOffset: Int, roundUp: Bool = false) -> Int {
             var low = 0
             var high = utf16OffsetsToColumns.count - 1
             while low < high {
@@ -544,6 +549,9 @@ public struct FrameInstanceBuilder {
                 } else {
                     high = mid
                 }
+            }
+            if !roundUp && low > 0 && utf16OffsetsToColumns[low].utf16Offset > targetOffset {
+                return utf16OffsetsToColumns[low - 1].column
             }
             return utf16OffsetsToColumns[low].column
         }
