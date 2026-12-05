@@ -74,8 +74,8 @@ public final class MetalEditorRenderer {
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
         gitLineStatuses: [Int: GitLineStatus] = [:],
-        searchMatchRanges: [TextRange] = [],
-        activeSearchMatchRange: TextRange? = nil,
+        searchMatchRanges: [AxiomCore.TextRange] = [],
+        activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil,
         to drawable: CAMetalDrawable
     ) {
@@ -117,8 +117,8 @@ public final class MetalEditorRenderer {
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
         gitLineStatuses: [Int: GitLineStatus] = [:],
-        searchMatchRanges: [TextRange] = [],
-        activeSearchMatchRange: TextRange? = nil,
+        searchMatchRanges: [AxiomCore.TextRange] = [],
+        activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
