@@ -148,11 +148,32 @@ public struct LSPTextEdit: Sendable, Equatable, Codable {
     }
 }
 
+public struct LSPTextDocumentEdit: Sendable, Equatable {
+    public let uri: String
+    public let version: Int?
+    public let edits: [LSPTextEdit]
+
+    public init(uri: String, version: Int? = nil, edits: [LSPTextEdit]) {
+        self.uri = uri
+        self.version = version
+        self.edits = edits
+    }
+}
+
 public struct LSPWorkspaceEdit: Sendable, Equatable {
     public let changesByURI: [String: [LSPTextEdit]]
+    public let documentChanges: [LSPTextDocumentEdit]
 
-    public init(changesByURI: [String: [LSPTextEdit]]) {
-        self.changesByURI = changesByURI
+    public init(
+        changesByURI: [String: [LSPTextEdit]] = [:],
+        documentChanges: [LSPTextDocumentEdit] = []
+    ) {
+        var merged = changesByURI
+        for change in documentChanges {
+            merged[change.uri, default: []].append(contentsOf: change.edits)
+        }
+        self.changesByURI = merged
+        self.documentChanges = documentChanges
     }
 }
 
