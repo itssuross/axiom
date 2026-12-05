@@ -92,6 +92,9 @@ public struct TerminalGrid: Sendable, Equatable {
     private var scrollback: [[TerminalCell]]
     private var scrollbackStart = 0
     private var primaryViewportOffset = 0
+    private var primaryLiveRow = 0
+
+    public var liveRow: Int { isAlternateScreen ? 0 : primaryLiveRow }
     private var pendingWrap: Bool
     private var savedCursor: SavedCursorState?
     private var primaryBackup: ScreenBackup?
@@ -404,6 +407,9 @@ public struct TerminalGrid: Sendable, Equatable {
         let regionHeight = scrollBottom - scrollTop
         let effectiveCount = min(count, regionHeight)
 
+        if !isAlternateScreen && scrollTop == 0 {
+            primaryLiveRow += effectiveCount
+        }
         if !isAlternateScreen && scrollTop == 0 && maxScrollbackLines > 0 {
             for i in 0..<effectiveCount {
                 if scrollback.count < maxScrollbackLines {
