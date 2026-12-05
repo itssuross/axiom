@@ -49,14 +49,14 @@ final class GitGutterRenderTests: XCTestCase {
         let deletedAboveRect = diffRects[0]
         XCTAssertEqual(deletedAboveRect.color, theme.gitDeleted.simd)
         XCTAssertEqual(deletedAboveRect.origin.x, expectedX, accuracy: 0.01)
-        XCTAssertEqual(deletedAboveRect.origin.y, 0.0, accuracy: 0.01)
+        XCTAssertEqual(deletedAboveRect.origin.y, Float(viewport.topPadding), accuracy: 0.01)
         XCTAssertEqual(deletedAboveRect.size.x, 3.0, accuracy: 0.01)
         XCTAssertEqual(deletedAboveRect.size.y, 4.0, accuracy: 0.01)
 
         let addedRect = diffRects[1]
         XCTAssertEqual(addedRect.color, theme.gitAdded.simd)
         XCTAssertEqual(addedRect.origin.x, expectedX, accuracy: 0.01)
-        XCTAssertEqual(addedRect.origin.y, Float(lineHeight), accuracy: 0.01)
+        XCTAssertEqual(addedRect.origin.y, Float(viewport.topPadding + lineHeight), accuracy: 0.01)
         XCTAssertEqual(addedRect.size.x, 3.0, accuracy: 0.01)
         XCTAssertEqual(addedRect.size.y, Float(lineHeight), accuracy: 0.01)
 
@@ -70,7 +70,7 @@ final class GitGutterRenderTests: XCTestCase {
         let deletedBelowRect = diffRects[3]
         XCTAssertEqual(deletedBelowRect.color, theme.gitDeleted.simd)
         XCTAssertEqual(deletedBelowRect.origin.x, expectedX, accuracy: 0.01)
-        XCTAssertEqual(deletedBelowRect.origin.y, Float(4 * lineHeight - 4.0), accuracy: 0.01)
+        XCTAssertEqual(deletedBelowRect.origin.y, Float(viewport.topPadding + 4 * lineHeight - 4.0), accuracy: 0.01)
         XCTAssertEqual(deletedBelowRect.size.x, 3.0, accuracy: 0.01)
         XCTAssertEqual(deletedBelowRect.size.y, 4.0, accuracy: 0.01)
     }
