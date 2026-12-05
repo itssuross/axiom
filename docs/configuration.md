@@ -18,6 +18,7 @@ auto_indent = true
 auto_close_brackets = true
 show_line_numbers = true
 highlight_current_line = true
+format_on_save = false
 
 [terminal]
 shell = "/bin/zsh"
@@ -56,6 +57,7 @@ test_command = "swift test"
 | `auto_close_brackets` | Boolean | `true` | `true` or `false` | Auto-close brackets and quotes, wrap selections, skip over closing delimiters, and delete paired delimiters on backspace. |
 | `show_line_numbers` | Boolean | `true` | `true` or `false` | Show the line number gutter on the left side of the editor. |
 | `highlight_current_line` | Boolean | `true` | `true` or `false` | Highlight the background of the active cursor line. |
+| `format_on_save` | Boolean | `false` | `true` or `false` | Run LSP document formatting before writing the file to disk when saving. |
 
 ## `[terminal]`
 
@@ -82,3 +84,54 @@ If a language is omitted from `[lsp]`, Axiom auto-discovers standard language se
 | :--- | :--- | :--- | :--- | :--- |
 | `build_command` | String | Auto-detected from workspace | Non-empty shell command | Command run by `Terminal > Run Build Task` (`Cmd+Shift+B`). When omitted, Axiom detects the project type (`Package.swift`, `Cargo.toml`, `CMakeLists.txt`, `Makefile`, `package.json`). |
 | `test_command` | String | Auto-detected from workspace | Non-empty shell command | Command run by `Terminal > Run Test Task` (`Cmd+Shift+U`). When omitted, Axiom detects the project type automatically. |
+
+## Keymap Overrides (`keymap.toml`)
+
+Axiom loads sparse keyboard shortcut overrides from `~/.config/axiom/keymap.toml` at startup. Only the commands listed in `keymap.toml` are overridden; all other commands keep their default macOS bindings.
+
+```toml
+[bindings]
+"workbench.commandPalette" = "Cmd+Shift+P"
+"editor.formatDocument" = "Option+Shift+F"
+"lsp.renameSymbol" = "F2"
+"lsp.findReferences" = "Shift+F12"
+"view.problems" = "Cmd+Shift+M"
+```
+
+### Chord Syntax
+
+Keystrokes are written as `+`-separated modifiers followed by a key name:
+
+- **Modifiers:** `Cmd` (`Command`), `Shift`, `Option` (`Opt`, `Alt`), `Ctrl` (`Control`).
+- **Keys:** Single characters (`A` to `Z`, `0` to `9`, punctuation), function keys (`F1` to `F20`), and named keys (`Return`, `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Plus`, `Minus`).
+- **Literal `+`:** Use a trailing `++` (for example `Cmd++`) or `Plus`.
+
+### Common Command IDs
+
+| Command ID | Action | Default Binding |
+| :--- | :--- | :--- |
+| `workbench.commandPalette` | Command Palette | `Cmd+Shift+P` |
+| `file.newTab` | New Tab | `Cmd+N` |
+| `file.open` | Open File or Folder | `Cmd+O` |
+| `file.save` | Save | `Cmd+S` |
+| `edit.toggleLineComment` | Toggle Line Comment | `Cmd+/` |
+| `editor.formatDocument` | Format Document | `Option+Shift+F` |
+| `edit.find` | Find in File | `Cmd+F` |
+| `edit.findInProject` | Find in Project | `Cmd+Shift+F` |
+| `navigation.quickOpen` | Quick Open | `Cmd+P` |
+| `navigation.nextDiagnostic` | Next Diagnostic | `F8` |
+| `navigation.previousDiagnostic` | Previous Diagnostic | `Shift+F8` |
+| `lsp.codeActions` | Quick Fix / Code Actions | `Cmd+.` |
+| `lsp.goToDefinition` | Go to Definition | `F12` |
+| `lsp.findReferences` | Find All References | `Shift+F12` |
+| `lsp.renameSymbol` | Rename Symbol | `F2` |
+| `lsp.documentSymbols` | Go to Symbol in Editor | `Cmd+Shift+O` |
+| `lsp.workspaceSymbols` | Go to Symbol in Workspace | `Cmd+T` |
+| `view.explorer` | Focus Explorer | `Cmd+1` |
+| `view.sourceControl` | Focus Source Control | `Ctrl+Shift+G` |
+| `view.problems` | Toggle Problems | `Cmd+Shift+M` |
+| `view.toggleSidebar` | Toggle Sidebar | `Cmd+B` |
+| `tasks.runBuild` | Run Build Task | `Cmd+Shift+B` |
+| `tasks.runTest` | Run Test Task | `Cmd+Shift+U` |
+| `terminal.toggle` | Toggle Terminal | `Cmd+J` |
+| `app.settings` | Settings | `Cmd+,` |
