@@ -20,6 +20,7 @@ public final class MetalTerminalRenderer {
 
     private var rectBuffers: [MTLBuffer?] = [nil, nil, nil]
     private var glyphBuffers: [MTLBuffer?] = [nil, nil, nil]
+    private var slotCommands: [MTLCommandBuffer?] = [nil, nil, nil]
     private var bufferSlot: Int = 0
 
     public convenience init(device: MTLDevice, metrics: FontMetrics = FontMetrics()) throws {
@@ -143,6 +144,7 @@ public final class MetalTerminalRenderer {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        glyphAtlas.recordRead(commandBuffer)
     }
 
     public func renderOffscreen(
@@ -195,11 +197,13 @@ public final class MetalTerminalRenderer {
         )
 
         commandBuffer.commit()
+        glyphAtlas.recordRead(commandBuffer)
         commandBuffer.waitUntilCompleted()
         return targetTexture
     }
 
-    private func syncBackingScaleFactor(_ scale: CGFloat) {
+    public func syncBackingScaleFactor(_ backingScaleFactor: CGFloat) {
+        let scale = max(1, backingScaleFactor)
         guard glyphAtlas.metrics.backingScaleFactor != scale else {
             return
         }
@@ -230,6 +234,8 @@ public final class MetalTerminalRenderer {
         }
 
         let slot = bufferSlot
+        slotCommands[slot]?.waitUntilCompleted()
+        slotCommands[slot] = commandBuffer
         bufferSlot = (bufferSlot + 1) % rectBuffers.count
 
         let rectBuffer = uploadInstances(frames.rects, into: &rectBuffers[slot])
@@ -250,13 +256,16 @@ public final class MetalTerminalRenderer {
         }
 
         if let glyphBuffer, !frames.glyphs.isEmpty {
-            drawGlyphs(
-                encoder: encoder,
-                buffer: glyphBuffer,
-                uniforms: &uniforms,
-                baseInstance: 0,
-                count: frames.glyphs.count
-            )
+            for (range, texture) in frames.glyphBatches(in: 0..<frames.glyphs.count) {
+                drawGlyphs(
+                    encoder: encoder,
+                    buffer: glyphBuffer,
+                    uniforms: &uniforms,
+                    texture: texture,
+                    baseInstance: range.lowerBound,
+                    count: range.count
+                )
+            }
         }
 
         let overlayCount = frames.rects.count - frames.backgroundRectCount
@@ -296,13 +305,14 @@ public final class MetalTerminalRenderer {
         encoder: MTLRenderCommandEncoder,
         buffer: MTLBuffer,
         uniforms: inout ViewportUniforms,
+        texture: MTLTexture,
         baseInstance: Int,
         count: Int
     ) {
         encoder.setRenderPipelineState(glyphPipeline)
         encoder.setVertexBuffer(buffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-        encoder.setFragmentTexture(glyphAtlas.texture, index: 0)
+        encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(
             type: .triangleStrip,
             vertexStart: 0,
