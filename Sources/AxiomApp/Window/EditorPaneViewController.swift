@@ -11,7 +11,12 @@ public final class EditorPaneViewController: NSViewController {
     public let workspace: WorkspaceController
     public let tabBarView: TabBarView
     public private(set) var editorView: EditorView
+    public let findReplaceBarView: FindReplaceBarView
     public let statusBarView: StatusBarView
+
+    public var isFindBarVisible: Bool {
+        !findReplaceBarView.isHidden
+    }
 
     public var onRequestFocus: ((UUID) -> Void)?
     public var onCloseTab: ((UUID, Int) -> Void)?
@@ -25,11 +30,18 @@ public final class EditorPaneViewController: NSViewController {
 
     private let editorHostView = NSView()
     private var editorViewsByTabID: [ObjectIdentifier: EditorView] = [:]
+    private var searchPattern: String = ""
+    private var searchOptions: BufferSearchOptions = BufferSearchOptions()
+    private var matches: [BufferMatch] = []
+    private var currentMatchIndex: Int? = nil
+    private var isInvalidRegex: Bool = false
+    private var isUpdatingSearch: Bool = false
 
     public init(paneID: UUID, workspace: WorkspaceController) {
         self.paneID = paneID
         self.workspace = workspace
         self.tabBarView = TabBarView()
+        self.findReplaceBarView = FindReplaceBarView()
         self.statusBarView = StatusBarView()
 
         let initialEditor = workspace.pane(for: paneID)?.activeEditor ?? workspace.activeEditor
@@ -89,6 +101,7 @@ public final class EditorPaneViewController: NSViewController {
         }
 
         mountEditorView(editorView)
+        mountFindReplaceBar()
         syncFromWorkspace()
     }
 
@@ -103,6 +116,9 @@ public final class EditorPaneViewController: NSViewController {
             tab.onStateChanged = { [weak self] in
                 guard let self else { return }
                 self.syncMetadata()
+                if self.isFindBarVisible && !self.isUpdatingSearch {
+                    self.refreshSearchMatches(revealActive: false)
+                }
                 self.onEditorStateChanged?(self)
             }
         }
@@ -121,12 +137,17 @@ public final class EditorPaneViewController: NSViewController {
         wireEditorViewCallbacks(targetView)
 
         if editorView !== targetView {
+            editorView.searchMatchRanges = []
+            editorView.activeSearchMatchRange = nil
             editorView.removeFromSuperview()
             editorView = targetView
             mountEditorView(targetView)
         }
 
         syncMetadata()
+        if isFindBarVisible {
+            refreshSearchMatches(revealActive: false)
+        }
         editorView.requestRender()
     }
 
@@ -150,6 +171,163 @@ public final class EditorPaneViewController: NSViewController {
             diagnostics: diagnostics,
             branchName: workspace.gitStatus?.branchName
         )
+        if isFindBarVisible {
+            findReplaceBarView.update(
+                matchIndex: currentMatchIndex,
+                totalMatches: matches.count,
+                isInvalidRegex: isInvalidRegex,
+                theme: workspace.theme
+            )
+        }
+    }
+
+    public func showFindBar(expandReplace: Bool = false) {
+        _ = view
+        let prefill = singleLineSelectionText()
+        if let prefill {
+            searchPattern = prefill
+        }
+        findReplaceBarView.isHidden = false
+        findReplaceBarView.focusSearchField(prefill: prefill, expandReplace: expandReplace)
+        refreshSearchMatches(revealActive: true)
+    }
+
+    public func hideFindBar() {
+        guard isFindBarVisible else { return }
+        findReplaceBarView.isHidden = true
+        matches = []
+        currentMatchIndex = nil
+        isInvalidRegex = false
+        editorView.searchMatchRanges = []
+        editorView.activeSearchMatchRange = nil
+        focusEditor()
+    }
+
+    public func findNext() {
+        if isFindBarVisible {
+            guard !isInvalidRegex, !matches.isEmpty else { return }
+            let nextIndex = currentMatchIndex.map { ($0 + 1) % matches.count } ?? 0
+            selectMatch(at: nextIndex)
+            return
+        }
+
+        guard !searchPattern.isEmpty else {
+            showFindBar(expandReplace: false)
+            return
+        }
+
+        let document = editorView.controller.document
+        let fromOffset = min(max(document.selections.primary.end, 0), document.rope.byteCount)
+        if let result = try? BufferSearcher.nextMatch(
+            pattern: searchPattern,
+            in: document.rope,
+            from: fromOffset,
+            options: searchOptions
+        ) {
+            editorView.reveal(byteRange: result.match.byteRange, select: true)
+        }
+    }
+
+    public func findPrevious() {
+        if isFindBarVisible {
+            guard !isInvalidRegex, !matches.isEmpty else { return }
+            let previousIndex = ((currentMatchIndex ?? 0) - 1 + matches.count) % matches.count
+            selectMatch(at: previousIndex)
+            return
+        }
+
+        guard !searchPattern.isEmpty else {
+            showFindBar(expandReplace: false)
+            return
+        }
+
+        let document = editorView.controller.document
+        let beforeOffset = min(max(document.selections.primary.start, 0), document.rope.byteCount)
+        if let result = try? BufferSearcher.previousMatch(
+            pattern: searchPattern,
+            in: document.rope,
+            before: beforeOffset,
+            options: searchOptions
+        ) {
+            editorView.reveal(byteRange: result.match.byteRange, select: true)
+        }
+    }
+
+    public func replaceCurrent() {
+        guard !isInvalidRegex,
+            let index = currentMatchIndex,
+            matches.indices.contains(index)
+        else {
+            return
+        }
+
+        let match = matches[index]
+        let replacement = findReplaceBarView.replacementText
+        let controller = editorView.controller
+
+        isUpdatingSearch = true
+        do {
+            try controller.document.replaceMatch(
+                match,
+                with: replacement,
+                isRegex: searchOptions.isRegex
+            )
+        } catch {
+            isUpdatingSearch = false
+            return
+        }
+
+        controller.notifyStateChanged()
+        if let url = controller.fileURL {
+            workspace.notifyDocumentChanged(url: url, text: controller.document.rope.toString())
+        }
+        editorView.reloadFromController()
+        isUpdatingSearch = false
+        refreshSearchMatches(revealActive: true)
+    }
+
+    public func replaceAll() {
+        guard !isInvalidRegex, !searchPattern.isEmpty else { return }
+
+        let replacement = findReplaceBarView.replacementText
+        let controller = editorView.controller
+
+        isUpdatingSearch = true
+        let replacedCount: Int
+        do {
+            replacedCount = try controller.document.replaceAllMatches(
+                pattern: searchPattern,
+                with: replacement,
+                options: searchOptions
+            )
+        } catch {
+            isUpdatingSearch = false
+            isInvalidRegex = true
+            matches = []
+            currentMatchIndex = nil
+            editorView.searchMatchRanges = []
+            editorView.activeSearchMatchRange = nil
+            findReplaceBarView.update(
+                matchIndex: nil,
+                totalMatches: 0,
+                isInvalidRegex: true,
+                theme: workspace.theme
+            )
+            return
+        }
+
+        guard replacedCount > 0 else {
+            isUpdatingSearch = false
+            return
+        }
+
+        controller.notifyStateChanged()
+        if let url = controller.fileURL {
+            workspace.notifyDocumentChanged(url: url, text: controller.document.rope.toString())
+        }
+        editorView.reloadFromController()
+        isUpdatingSearch = false
+        refreshSearchMatches(revealActive: false)
     }
 
     public func reloadAllEditorViews() {
@@ -165,13 +343,120 @@ public final class EditorPaneViewController: NSViewController {
 
     private func mountEditorView(_ target: EditorView) {
         target.translatesAutoresizingMaskIntoConstraints = false
-        editorHostView.addSubview(target)
+        if findReplaceBarView.superview === editorHostView {
+            editorHostView.addSubview(target, positioned: .below, relativeTo: findReplaceBarView)
+        } else {
+            editorHostView.addSubview(target)
+        }
         NSLayoutConstraint.activate([
             target.topAnchor.constraint(equalTo: editorHostView.topAnchor),
             target.leadingAnchor.constraint(equalTo: editorHostView.leadingAnchor),
             target.trailingAnchor.constraint(equalTo: editorHostView.trailingAnchor),
             target.bottomAnchor.constraint(equalTo: editorHostView.bottomAnchor),
         ])
+    }
+
+    private func mountFindReplaceBar() {
+        findReplaceBarView.translatesAutoresizingMaskIntoConstraints = false
+        findReplaceBarView.isHidden = true
+        editorHostView.addSubview(findReplaceBarView)
+
+        NSLayoutConstraint.activate([
+            findReplaceBarView.topAnchor.constraint(equalTo: editorHostView.topAnchor, constant: 8),
+            findReplaceBarView.trailingAnchor.constraint(equalTo: editorHostView.trailingAnchor, constant: -12),
+            findReplaceBarView.leadingAnchor.constraint(greaterThanOrEqualTo: editorHostView.leadingAnchor, constant: 12),
+        ])
+
+        findReplaceBarView.onQueryChanged = { [weak self] pattern, options in
+            guard let self else { return }
+            self.searchPattern = pattern
+            self.searchOptions = options
+            self.refreshSearchMatches(revealActive: true)
+        }
+        findReplaceBarView.onNextMatch = { [weak self] in
+            self?.findNext()
+        }
+        findReplaceBarView.onPreviousMatch = { [weak self] in
+            self?.findPrevious()
+        }
+        findReplaceBarView.onReplaceCurrent = { [weak self] _ in
+            self?.replaceCurrent()
+        }
+        findReplaceBarView.onReplaceAll = { [weak self] _ in
+            self?.replaceAll()
+        }
+        findReplaceBarView.onDismiss = { [weak self] in
+            self?.hideFindBar()
+        }
+    }
+
+    private func refreshSearchMatches(revealActive: Bool) {
+        guard isFindBarVisible else { return }
+
+        let document = editorView.controller.document
+        let rope = document.rope
+        let caretOffset = min(max(document.selections.primary.start, 0), rope.byteCount)
+
+        do {
+            let found = try BufferSearcher.findAll(
+                pattern: searchPattern,
+                in: rope,
+                options: searchOptions
+            )
+            isInvalidRegex = false
+            matches = found
+            if found.isEmpty {
+                currentMatchIndex = nil
+            } else if let idx = found.firstIndex(where: { $0.byteRange.lowerBound >= caretOffset }) {
+                currentMatchIndex = idx
+            } else {
+                currentMatchIndex = 0
+            }
+        } catch {
+            isInvalidRegex = true
+            matches = []
+            currentMatchIndex = nil
+        }
+
+        editorView.searchMatchRanges = matches.map(\.textRange)
+        editorView.activeSearchMatchRange = currentMatchIndex.map { matches[$0].textRange }
+
+        findReplaceBarView.update(
+            matchIndex: currentMatchIndex,
+            totalMatches: matches.count,
+            isInvalidRegex: isInvalidRegex,
+            theme: workspace.theme
+        )
+
+        if revealActive, let index = currentMatchIndex, matches.indices.contains(index) {
+            editorView.reveal(byteRange: matches[index].byteRange, select: false)
+        }
+    }
+
+    private func selectMatch(at index: Int) {
+        guard matches.indices.contains(index) else { return }
+        currentMatchIndex = index
+        let match = matches[index]
+        editorView.activeSearchMatchRange = match.textRange
+        editorView.reveal(byteRange: match.byteRange, select: true)
+        findReplaceBarView.update(
+            matchIndex: currentMatchIndex,
+            totalMatches: matches.count,
+            isInvalidRegex: isInvalidRegex,
+            theme: workspace.theme
+        )
+    }
+
+    private func singleLineSelectionText() -> String? {
+        let document = editorView.controller.document
+        let rope = document.rope
+        let primary = document.selections.primary.clamped(to: rope.byteCount)
+        guard !primary.isCaret else { return nil }
+        let selected = rope.slice(byteRange: primary.range)
+        guard !selected.isEmpty, !selected.contains("\n"), !selected.contains("\r") else {
+            return nil
+        }
+        return selected
     }
 
     private func wireEditorViewCallbacks(_ target: EditorView) {
