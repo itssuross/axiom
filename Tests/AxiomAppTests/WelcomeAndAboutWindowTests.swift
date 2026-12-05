@@ -5,6 +5,32 @@ import XCTest
 
 @MainActor
 final class WelcomeAndAboutWindowTests: XCTestCase {
+    func testWelcomeCentersEmptyRecentWorkspacesPlaceholder() throws {
+        try withTemporaryDirectory { root in
+            let store = RecentWorkspacesStore(fileURL: root.appending(path: "recent.json"))
+            let welcome = WelcomeViewController(recentWorkspacesStore: store)
+            let view = welcome.view
+            view.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+            view.layoutSubtreeIfNeeded()
+            let placeholder = try XCTUnwrap(descendants(of: view).compactMap { $0 as? NSTextField }
+                .first { $0.stringValue == "No Recent Workspaces" })
+            let scrollView = try XCTUnwrap(welcome.recentTableView.enclosingScrollView)
+
+            XCTAssertFalse(placeholder.isHidden)
+            XCTAssertTrue(welcome.recentTableView.isHidden)
+            let placeholderCenter = placeholder.convert(NSPoint(x: placeholder.bounds.midX, y: placeholder.bounds.midY), to: scrollView)
+            XCTAssertEqual(placeholderCenter.x, scrollView.bounds.midX, accuracy: 1)
+            XCTAssertEqual(placeholderCenter.y, scrollView.bounds.midY, accuracy: 1)
+
+            try store.recordWorkspace(at: try makeFolder("Project", in: root))
+            welcome.reloadRecentWorkspaces()
+
+            XCTAssertTrue(placeholder.isHidden)
+            XCTAssertFalse(welcome.recentTableView.isHidden)
+            XCTAssertEqual(welcome.recentTableView.numberOfRows, 1)
+        }
+    }
+
     func testWelcomeListsRecentWorkspacesAndOpensSelectionWithReturn() throws {
         try withTemporaryDirectory { root in
             let store = RecentWorkspacesStore(fileURL: root.appending(path: "recent.json"))
