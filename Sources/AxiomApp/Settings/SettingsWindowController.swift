@@ -65,6 +65,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let highlightCurrentLineCheckbox: NSButton
     public let autoCloseBracketsCheckbox: NSButton
     public let formatOnSaveCheckbox: NSButton
+    public let insertFinalNewlineCheckbox: NSButton
+    public let trimTrailingWhitespaceCheckbox: NSButton
 
     public let terminalShellField: NSTextField
     public let terminalShellArgsField: NSTextField
@@ -106,6 +108,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.highlightCurrentLineCheckbox = NSButton(checkboxWithTitle: "Highlight current line", target: nil, action: nil)
         self.autoCloseBracketsCheckbox = NSButton(checkboxWithTitle: "Auto-close brackets and quotes", target: nil, action: nil)
         self.formatOnSaveCheckbox = NSButton(checkboxWithTitle: "Format on save", target: nil, action: nil)
+        self.insertFinalNewlineCheckbox = NSButton(checkboxWithTitle: "Insert final newline on save", target: nil, action: nil)
+        self.trimTrailingWhitespaceCheckbox = NSButton(checkboxWithTitle: "Trim trailing whitespace on save", target: nil, action: nil)
 
         self.terminalShellField = NSTextField(string: "")
         self.terminalShellArgsField = NSTextField(string: "")
@@ -315,6 +319,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         formatOnSaveCheckbox.target = self
         formatOnSaveCheckbox.action = #selector(checkboxChanged(_:))
 
+        insertFinalNewlineCheckbox.target = self
+        insertFinalNewlineCheckbox.action = #selector(checkboxChanged(_:))
+
+        trimTrailingWhitespaceCheckbox.target = self
+        trimTrailingWhitespaceCheckbox.action = #selector(checkboxChanged(_:))
+
         terminalShellField.placeholderString = "/bin/zsh"
         terminalShellArgsField.placeholderString = "-l (default login shell)"
         for field in [terminalShellField, terminalShellArgsField, terminalFontFamilyField] {
@@ -439,6 +449,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             [NSGridCell.emptyContentView, highlightCurrentLineCheckbox],
             [NSGridCell.emptyContentView, autoCloseBracketsCheckbox],
             [NSGridCell.emptyContentView, formatOnSaveCheckbox],
+            [NSGridCell.emptyContentView, insertFinalNewlineCheckbox],
+            [NSGridCell.emptyContentView, trimTrailingWhitespaceCheckbox],
         ])
     }
 
@@ -543,6 +555,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         highlightCurrentLineCheckbox.state = config.highlightCurrentLine ? .on : .off
         autoCloseBracketsCheckbox.state = config.autoCloseBrackets ? .on : .off
         formatOnSaveCheckbox.state = config.formatOnSave ? .on : .off
+        insertFinalNewlineCheckbox.state = config.insertFinalNewline ? .on : .off
+        trimTrailingWhitespaceCheckbox.state = config.trimTrailingWhitespace ? .on : .off
 
         terminalShellField.stringValue = config.terminalShell ?? ""
         terminalShellArgsField.stringValue = config.terminalShellArgs.joined(separator: " ")
@@ -682,6 +696,10 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             applyUserMutation { $0.autoCloseBrackets = enabled }
         } else if sender === formatOnSaveCheckbox {
             applyUserMutation { $0.formatOnSave = enabled }
+        } else if sender === insertFinalNewlineCheckbox {
+            applyUserMutation { $0.insertFinalNewline = enabled }
+        } else if sender === trimTrailingWhitespaceCheckbox {
+            applyUserMutation { $0.trimTrailingWhitespace = enabled }
         }
     }
 
