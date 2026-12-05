@@ -26,6 +26,14 @@ public struct EditorPaneState: Identifiable {
 
 @MainActor
 public final class WorkspaceController {
+    private static let closedTabHistoryLimit = 32
+
+    private struct ClosedTab: Sendable {
+        let url: URL
+        let cursorByteOffset: Int
+        let scrollTopLine: Int
+    }
+
     private static let gitQueue = DispatchQueue(label: "axiom.workspace.git", qos: .utility)
 
     public private(set) var rootURL: URL?
@@ -50,6 +58,8 @@ public final class WorkspaceController {
     private var gitRefreshInFlightCount: Int = 0
     private var lastGitRefreshCompletedAt: ContinuousClock.Instant?
     private var splitRatiosByID: [UUID: Double] = [:]
+    private var recentlyClosedTabs: [ClosedTab] = []
+    private var tabIDs: [ObjectIdentifier: UUID] = [:]
     private var scrollTopLineByEditorID: [ObjectIdentifier: Int] = [:]
 
     private var activePaneIndex: Int {
@@ -155,7 +165,8 @@ public final class WorkspaceController {
         }
 
         for tab in closedPane.tabs {
-            scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(tab))
+            recordClosedTab(tab)
+            forgetTabState(tab)
             if let closedURL = tab.fileURL {
                 notifyDocumentClosedIfUnused(url: closedURL)
             }
@@ -231,6 +242,10 @@ public final class WorkspaceController {
     }
 
     public func openFile(url: URL) throws {
+        try openFile(url: url, restoring: nil)
+    }
+
+    private func openFile(url: URL, restoring closedTab: ClosedTab?) throws {
         let standardized = url.standardizedFileURL
         let paneIndex = activePaneIndex
 
@@ -253,6 +268,7 @@ public final class WorkspaceController {
             let only = panes[paneIndex].tabs[0]
             if only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty {
                 try only.open(url: standardized)
+                restoreClosedTab(closedTab, in: only)
                 if rootURL == nil {
                     try? openDirectory(url: standardized.deletingLastPathComponent())
                 } else {
@@ -271,6 +287,7 @@ public final class WorkspaceController {
 
         let editor = makeEditorController()
         try editor.open(url: standardized)
+        restoreClosedTab(closedTab, in: editor)
         panes[paneIndex].tabs.append(editor)
         panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
 
@@ -318,6 +335,49 @@ public final class WorkspaceController {
         onActiveTabChanged?()
     }
 
+    public func selectTab(atOneBasedIndex index: Int) {
+        guard (1...9).contains(index) else { return }
+        selectTab(at: index == 9 ? tabs.count - 1 : index - 1)
+    }
+
+    public func tabID(for editor: EditorController) -> UUID? {
+        guard allEditors.contains(where: { $0 === editor }) else { return nil }
+        let key = ObjectIdentifier(editor)
+        if let id = tabIDs[key] { return id }
+        let id = UUID()
+        tabIDs[key] = id
+        return id
+    }
+
+    public func closeOtherTabs(keeping editorID: UUID) {
+        let pane = activePane
+        guard let kept = pane.tabs.firstIndex(where: { tabIDs[ObjectIdentifier($0)] == editorID }) else { return }
+        for index in pane.tabs.indices.reversed() where index != kept {
+            closeTab(at: index, inPane: pane.id)
+        }
+    }
+
+    public func closeTabsToRight(of editorID: UUID) {
+        let pane = activePane
+        guard let kept = pane.tabs.firstIndex(where: { tabIDs[ObjectIdentifier($0)] == editorID }) else { return }
+        for index in pane.tabs.indices.reversed() where index > kept {
+            closeTab(at: index, inPane: pane.id)
+        }
+    }
+
+    @discardableResult
+    public func reopenLastClosedTab() -> Bool {
+        while let closedTab = recentlyClosedTabs.popLast() {
+            do {
+                try openFile(url: closedTab.url, restoring: closedTab)
+                return true
+            } catch {
+                continue
+            }
+        }
+        return false
+    }
+
     public func selectNextTab() {
         let paneIndex = activePaneIndex
         let count = panes[paneIndex].tabs.count
@@ -344,7 +404,8 @@ public final class WorkspaceController {
         }
         let closedTab = panes[paneIndex].tabs[index]
         let closedURL = closedTab.fileURL
-        scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(closedTab))
+        recordClosedTab(closedTab)
+        forgetTabState(closedTab)
 
         if panes[paneIndex].tabs.count == 1 {
             panes[paneIndex].tabs = [makeEditorController()]
@@ -365,6 +426,40 @@ public final class WorkspaceController {
 
         onWorkspaceChanged?()
         onActiveTabChanged?()
+    }
+
+    private func recordClosedTab(_ editor: EditorController) {
+        guard let url = editor.fileURL?.standardizedFileURL else { return }
+        recentlyClosedTabs.append(
+            ClosedTab(
+                url: url,
+                cursorByteOffset: editor.document.selections.primary.head,
+                scrollTopLine: scrollTopLine(for: editor)
+            )
+        )
+        if recentlyClosedTabs.count > Self.closedTabHistoryLimit {
+            recentlyClosedTabs.removeFirst()
+        }
+    }
+
+    private func forgetTabState(_ editor: EditorController) {
+        let key = ObjectIdentifier(editor)
+        tabIDs.removeValue(forKey: key)
+        scrollTopLineByEditorID.removeValue(forKey: key)
+    }
+
+    private func restoreClosedTab(_ closedTab: ClosedTab?, in editor: EditorController) {
+        guard let closedTab else { return }
+        let rope = editor.document.rope
+        let bytes = rope.toString().utf8
+        var offset = min(max(0, closedTab.cursorByteOffset), bytes.count)
+        var boundary = bytes.index(bytes.startIndex, offsetBy: offset)
+        while boundary != bytes.endIndex && bytes[boundary] & 0xC0 == 0x80 {
+            bytes.formIndex(before: &boundary)
+            offset -= 1
+        }
+        editor.document.selections = .caret(at: offset)
+        setScrollTopLine(min(closedTab.scrollTopLine, rope.lineCount - 1), for: editor)
     }
 
     public func handleFileRenamed(from oldURL: URL, to newURL: URL) {
@@ -446,7 +541,7 @@ public final class WorkspaceController {
 
                 if matches {
                     didCloseAnyTab = true
-                    scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(tab))
+                    forgetTabState(tab)
                     if let tabURL = tab.fileURL?.standardizedFileURL {
                         closedURLs.insert(tabURL)
                     }
@@ -568,9 +663,12 @@ public final class WorkspaceController {
         let tabSize = config.tabWidth
         let insertSpaces = config.insertSpaces
         let manager = lspManager
+        let originalRope = editor.document.rope
         let edits = await manager.formatDocument(for: url, tabSize: tabSize, insertSpaces: insertSpaces)
         guard !edits.isEmpty,
-              editor.fileURL?.standardizedFileURL == url
+              editor.fileURL?.standardizedFileURL == url,
+              editor.document.rope == originalRope,
+              allEditors.contains(where: { $0 === editor })
         else {
             return
         }
@@ -585,15 +683,115 @@ public final class WorkspaceController {
 
     @discardableResult
     public func saveDocument(_ editor: EditorController) async throws -> Bool {
-        guard let url = editor.fileURL?.standardizedFileURL else {
-            return false
-        }
+        guard let url = editor.fileURL?.standardizedFileURL else { return false }
         if config.formatOnSave {
             await formatDocument(for: editor)
+            guard editor.fileURL?.standardizedFileURL == url else { return false }
         }
-        try editor.save()
-        notifyDocumentSaved(url: url, text: editor.document.rope.toString())
+        return try writeDocument(editor)
+    }
+
+    @discardableResult
+    func writeDocument(_ editor: EditorController, as destination: URL? = nil) throws -> Bool {
+        let previousURL = editor.fileURL?.standardizedFileURL
+        guard let url = destination?.standardizedFileURL ?? previousURL else { return false }
+
+        let beforeCleanup = editor.document
+        try applySaveHygiene(to: &editor.document)
+        do {
+            if destination != nil {
+                try editor.saveAs(url: url)
+            } else {
+                try editor.save()
+            }
+        } catch {
+            editor.document = beforeCleanup
+            throw error
+        }
+
+        let text = editor.document.rope.toString()
+        if destination != nil {
+            if let previousURL, previousURL != url {
+                notifyDocumentClosedIfUnused(url: previousURL)
+            }
+            notifyDocumentOpened(url: url, language: editor.language, text: text)
+        } else if editor.document.rope != beforeCleanup.rope {
+            let manager = lspManager
+            Task {
+                await manager.documentChanged(url: url, text: text)
+                await manager.documentSaved(url: url, text: text)
+            }
+            refreshGitState()
+            return true
+        }
+        notifyDocumentSaved(url: url, text: text)
         return true
+    }
+
+    private func applySaveHygiene(to document: inout TextDocument) throws {
+        let rope = document.rope
+        guard !rope.isEmpty, config.trimTrailingWhitespace || config.insertFinalNewline else { return }
+        let bytes = Array(rope.toString().utf8)
+        var removals: [Range<Int>] = []
+
+        if config.trimTrailingWhitespace {
+            var whitespaceStart: Int?
+            for (offset, byte) in bytes.enumerated() {
+                if byte == 0x20 || byte == 0x09 {
+                    whitespaceStart = whitespaceStart ?? offset
+                    continue
+                }
+                if let start = whitespaceStart {
+                    let isCRLF = byte == 0x0D && (
+                        (offset + 1 < bytes.count && bytes[offset + 1] == 0x0A)
+                        || (offset + 1 == bytes.count && config.insertFinalNewline)
+                    )
+                    if byte == 0x0A || isCRLF {
+                        removals.append(start..<offset)
+                    }
+                }
+                whitespaceStart = nil
+            }
+            if let whitespaceStart {
+                removals.append(whitespaceStart..<bytes.count)
+            }
+        }
+
+        let finalRemoval = removals.last
+        let retainedEnd = finalRemoval.flatMap { $0.upperBound == bytes.count ? $0.lowerBound : nil } ?? bytes.count
+        let appendNewline = config.insertFinalNewline && retainedEnd > 0 && bytes[retainedEnd - 1] != 0x0A
+        guard !removals.isEmpty || appendNewline else { return }
+
+        let start = removals.first?.lowerBound ?? bytes.count
+        let end = appendNewline ? bytes.count : (removals.last?.upperBound ?? bytes.count)
+        var replacement: [UInt8] = []
+        var cursor = start
+        for removal in removals {
+            replacement.append(contentsOf: bytes[cursor..<removal.lowerBound])
+            cursor = removal.upperBound
+        }
+        replacement.append(contentsOf: bytes[cursor..<end])
+        if appendNewline { replacement.append(0x0A) }
+
+        let selections = document.selections
+        let match = BufferMatch(
+            byteRange: start..<end,
+            textRange: TextRange(start: rope.point(forByteOffset: start), end: rope.point(forByteOffset: end))
+        )
+        try document.replaceMatch(match, with: String(decoding: replacement, as: UTF8.self))
+
+        func adjustedOffset(_ offset: Int) -> Int {
+            let clamped = min(max(0, offset), bytes.count)
+            var removed = 0
+            for range in removals where range.lowerBound < clamped {
+                removed += min(clamped, range.upperBound) - range.lowerBound
+            }
+            return clamped - removed
+        }
+        document.selections = SelectionSet(
+            selections.selections.map { Selection(anchor: adjustedOffset($0.anchor), head: adjustedOffset($0.head)) },
+            primaryIndex: selections.primaryIndex
+        )
     }
 
     public func gitLineStatuses(for url: URL) -> [Int: GitLineStatus] {
@@ -848,6 +1046,7 @@ public final class WorkspaceController {
     public func restore(from snapshot: WorkspaceSessionSnapshot) {
         let previousURLs = Set(allEditors.compactMap { $0.fileURL?.standardizedFileURL })
 
+        tabIDs.removeAll()
         let restored = reconstructSplitNode(snapshot.rootSplit)
         if let restored, !restored.panes.isEmpty {
             panes = restored.panes
