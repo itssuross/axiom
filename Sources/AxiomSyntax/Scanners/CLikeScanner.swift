@@ -2,6 +2,8 @@ internal enum CLikeScanner {
     // delimiterTag values for LineLexerState.inMultilineString
     private static let tagTripleQuote: UInt8 = 1
     private static let tagRustRawString: UInt8 = 2
+    private static let tagCppRawString: UInt8 = 3
+    private static let tagRustString: UInt8 = 4
 
     static func scanLine(
         _ line: String,
@@ -50,6 +52,10 @@ internal enum CLikeScanner {
                 i = scanTripleQuoteContinuation(bytes, from: i, state: &state)
             } else if state.delimiterTag == tagRustRawString {
                 i = scanRustRawContinuation(bytes, from: i, state: &state)
+            } else if state.delimiterTag == tagCppRawString {
+                i = scanCppRawContinuation(bytes, from: i, state: &state)
+            } else if state.delimiterTag == tagRustString {
+                i = scanRustStringContinuation(bytes, from: i, state: &state)
             } else {
                 i = count
             }
@@ -139,8 +145,28 @@ internal enum CLikeScanner {
                 continue
             }
 
-            // Swift #directive / #available
             if b == 0x23 && language == .swift {
+                var probe = i
+                while probe < count && bytes[probe] == 0x23 {
+                    probe += 1
+                }
+                if probe < count && bytes[probe] == 0x22 {
+                    let hashCount = probe - i
+                    let start = i
+                    if probe + 2 < count && bytes[probe + 1] == 0x22 && bytes[probe + 2] == 0x22 {
+                        i = probe + 3
+                        state.inMultilineString = true
+                        state.delimiterTag = tagTripleQuote
+                        state.rawHashCount = UInt8(min(hashCount, 255))
+                        state.rawDelimiter = ""
+                        i = scanTripleQuoteContinuation(bytes, from: i, state: &state)
+                        tokens.append(SyntaxToken(byteRange: start..<i, kind: .string))
+                        continue
+                    }
+                    i = scanSwiftSingleLineRawString(bytes, from: probe + 1, hashCount: hashCount)
+                    tokens.append(SyntaxToken(byteRange: start..<i, kind: .string))
+                    continue
+                }
                 if i + 1 < count && isIdentStart(bytes[i + 1]) {
                     let start = i
                     i += 1
@@ -209,19 +235,56 @@ internal enum CLikeScanner {
                 }
             }
 
-            // Standard double-quoted string "..."
+            if language == .cpp, let quoteIndex = matchCppRawStringQuote(bytes, from: i) {
+                let delimStart = quoteIndex + 1
+                var probe = delimStart
+                while probe < count && probe - delimStart <= 16 {
+                    let ch = bytes[probe]
+                    if ch == 0x28 {
+                        break
+                    }
+                    if ch == 0x29 || ch == 0x5C || ch == 0x20 || ch == 0x09
+                        || ch == 0x0D || ch == 0x0A || ch == 0x0B || ch == 0x0C
+                    {
+                        probe = count
+                        break
+                    }
+                    probe += 1
+                }
+                if probe < count && probe - delimStart <= 16 && bytes[probe] == 0x28 {
+                    let delimiter = asciiWord(bytes, range: delimStart..<probe)
+                    let start = i
+                    i = probe + 1
+                    state.inMultilineString = true
+                    state.delimiterTag = tagCppRawString
+                    state.rawHashCount = 0
+                    state.rawDelimiter = delimiter
+                    i = scanCppRawContinuation(bytes, from: i, state: &state)
+                    tokens.append(SyntaxToken(byteRange: start..<i, kind: .string))
+                    continue
+                }
+            }
+
             if b == 0x22 {
                 let start = i
                 i += 1
+                var closed = false
                 while i < count {
                     if bytes[i] == 0x5C {
                         i = min(count, i + 2)
                     } else if bytes[i] == 0x22 {
                         i += 1
+                        closed = true
                         break
                     } else {
                         i += 1
                     }
+                }
+                if !closed && language == .rust {
+                    state.inMultilineString = true
+                    state.delimiterTag = tagRustString
+                    state.rawHashCount = 0
+                    state.rawDelimiter = ""
                 }
                 afterInclude = false
                 tokens.append(SyntaxToken(byteRange: start..<i, kind: .string))
@@ -326,12 +389,137 @@ internal enum CLikeScanner {
         state: inout LineLexerState
     ) -> Int {
         let count = bytes.count
+        let neededHashes = Int(state.rawHashCount)
+        var i = start
+        while i < count {
+            if bytes[i] == 0x5C {
+                if neededHashes == 0 {
+                    i = min(count, i + 2)
+                } else if matchesHashes(bytes, from: i + 1, count: neededHashes) {
+                    i = min(count, i + 1 + neededHashes + 1)
+                } else {
+                    i += 1
+                }
+            } else if bytes[i] == 0x22 && i + 2 < count && bytes[i + 1] == 0x22 && bytes[i + 2] == 0x22
+                && matchesHashes(bytes, from: i + 3, count: neededHashes)
+            {
+                i += 3 + neededHashes
+                state.inMultilineString = false
+                state.delimiterTag = 0
+                state.rawHashCount = 0
+                return i
+            } else {
+                i += 1
+            }
+        }
+        return count
+    }
+
+    private static func scanSwiftSingleLineRawString(
+        _ bytes: Span<UInt8>,
+        from start: Int,
+        hashCount: Int
+    ) -> Int {
+        let count = bytes.count
+        var i = start
+        while i < count {
+            if bytes[i] == 0x5C && matchesHashes(bytes, from: i + 1, count: hashCount) {
+                i = min(count, i + 1 + hashCount + 1)
+            } else if bytes[i] == 0x22 && matchesHashes(bytes, from: i + 1, count: hashCount) {
+                return i + 1 + hashCount
+            } else {
+                i += 1
+            }
+        }
+        return count
+    }
+
+    private static func matchesHashes(
+        _ bytes: Span<UInt8>,
+        from start: Int,
+        count hashCount: Int
+    ) -> Bool {
+        guard start + hashCount <= bytes.count else { return false }
+        for offset in 0..<hashCount {
+            if bytes[start + offset] != 0x23 {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func matchCppRawStringQuote(_ bytes: Span<UInt8>, from start: Int) -> Int? {
+        let count = bytes.count
+        let b = bytes[start]
+        if b == 0x52 {
+            if start + 1 < count && bytes[start + 1] == 0x22 {
+                return start + 1
+            }
+            return nil
+        }
+        if b == 0x4C || b == 0x55 {
+            if start + 2 < count && bytes[start + 1] == 0x52 && bytes[start + 2] == 0x22 {
+                return start + 2
+            }
+            return nil
+        }
+        if b == 0x75 {
+            if start + 2 < count && bytes[start + 1] == 0x52 && bytes[start + 2] == 0x22 {
+                return start + 2
+            }
+            if start + 3 < count && bytes[start + 1] == 0x38
+                && bytes[start + 2] == 0x52 && bytes[start + 3] == 0x22
+            {
+                return start + 3
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func scanCppRawContinuation(
+        _ bytes: Span<UInt8>,
+        from start: Int,
+        state: inout LineLexerState
+    ) -> Int {
+        let count = bytes.count
+        let delimBytes = Array(state.rawDelimiter.utf8)
+        let delimLen = delimBytes.count
+        var i = start
+        while i < count {
+            if bytes[i] == 0x29 && i + 1 + delimLen < count && bytes[i + 1 + delimLen] == 0x22 {
+                var matched = true
+                for offset in 0..<delimLen {
+                    if bytes[i + 1 + offset] != delimBytes[offset] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    state.inMultilineString = false
+                    state.delimiterTag = 0
+                    state.rawHashCount = 0
+                    state.rawDelimiter = ""
+                    return i + 2 + delimLen
+                }
+            }
+            i += 1
+        }
+        return count
+    }
+
+    private static func scanRustStringContinuation(
+        _ bytes: Span<UInt8>,
+        from start: Int,
+        state: inout LineLexerState
+    ) -> Int {
+        let count = bytes.count
         var i = start
         while i < count {
             if bytes[i] == 0x5C {
                 i = min(count, i + 2)
-            } else if bytes[i] == 0x22 && i + 2 < count && bytes[i + 1] == 0x22 && bytes[i + 2] == 0x22 {
-                i += 3
+            } else if bytes[i] == 0x22 {
+                i += 1
                 state.inMultilineString = false
                 state.delimiterTag = 0
                 state.rawHashCount = 0
