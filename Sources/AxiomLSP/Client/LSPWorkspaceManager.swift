@@ -187,6 +187,86 @@ public actor LSPWorkspaceManager {
         try? await client.executeCommand(command: command, argumentsJSON: argumentsJSON)
     }
 
+    public func references(
+        for url: URL,
+        line: Int,
+        character: Int,
+        includeDeclaration: Bool = true
+    ) async -> [LSPLocation] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return (try? await client.references(
+            uri: uri,
+            line: line,
+            character: character,
+            includeDeclaration: includeDeclaration
+        )) ?? []
+    }
+
+    public func prepareRename(
+        for url: URL,
+        line: Int,
+        character: Int
+    ) async -> LSPPrepareRenameResult? {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return nil
+        }
+        do {
+            return try await client.prepareRename(uri: uri, line: line, character: character)
+        } catch {
+            return nil
+        }
+    }
+
+    public func rename(
+        for url: URL,
+        line: Int,
+        character: Int,
+        newName: String
+    ) async -> LSPWorkspaceEdit? {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return nil
+        }
+        do {
+            return try await client.rename(
+                uri: uri,
+                line: line,
+                character: character,
+                newName: newName
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    public func formatDocument(
+        for url: URL,
+        tabSize: Int,
+        insertSpaces: Bool
+    ) async -> [LSPTextEdit] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return (try? await client.formatDocument(
+            uri: uri,
+            tabSize: tabSize,
+            insertSpaces: insertSpaces
+        )) ?? []
+    }
+
     public func shutdownAll() async {
         isShuttingDown = true
         defer { isShuttingDown = false }
