@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomFS
 import AxiomLSP
 import AxiomRender
 import AxiomSyntax
@@ -22,6 +23,14 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             }
         }
     }
+    public var gitLineStatuses: [Int: GitLineStatus] = [:] {
+        didSet {
+            if oldValue != gitLineStatuses {
+                requestRender()
+            }
+        }
+    }
+    public var onDidBecomeFirstResponder: (() -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var onTextEdited: (() -> Void)?
     public var onRequestCompletion: (() -> Void)?
@@ -117,6 +126,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted {
+            onDidBecomeFirstResponder?()
             resetCursorBlink()
             requestRender()
         }
@@ -297,6 +307,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
             diagnostics: diagnostics,
+            gitLineStatuses: gitLineStatuses,
             to: drawable
         )
     }
