@@ -74,7 +74,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             viewportSize: frameRect.size,
             scrollOffset: .zero,
             metrics: initialMetrics,
-            showLineNumbers: controller.config.showLineNumbers
+            showLineNumbers: controller.config.showLineNumbers,
+            highlightCurrentLine: controller.config.highlightCurrentLine
         )
 
         if let device = MTLCreateSystemDefaultDevice() {
@@ -168,6 +169,30 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         )
         unmarkText()
         resetCursorBlink()
+        requestRender()
+    }
+
+    func applyVisualConfiguration(defaultFontSize: Double) {
+        self.defaultFontSize = defaultFontSize
+        let config = controller.config
+        if viewport.metrics.fontFamily != config.fontFamily
+            || viewport.metrics.pointSize != config.fontSize
+            || viewport.metrics.lineHeightMultiplier != config.lineHeightMultiplier
+            || viewport.showLineNumbers != config.showLineNumbers {
+            rebuildMetrics(scale: currentBackingScale)
+        }
+        viewport.highlightCurrentLine = config.highlightCurrentLine
+    }
+
+    func scrollToTopLine(_ line: Int) {
+        let lineCount = controller.document.rope.lineCount
+        let clampedLine = min(max(line, 0), lineCount - 1)
+        let y = clampedLine == 0 ? 0 : viewport.topPadding + CGFloat(clampedLine) * viewport.metrics.lineHeightPoints
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            CGPoint(x: viewport.scrollOffset.x, y: y),
+            lineCount: lineCount,
+            maxLineColumns: maxLineColumns()
+        )
         requestRender()
     }
 
@@ -383,7 +408,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             viewportSize: bounds.size,
             scrollOffset: viewport.scrollOffset,
             metrics: newMetrics,
-            showLineNumbers: controller.config.showLineNumbers
+            showLineNumbers: controller.config.showLineNumbers,
+            highlightCurrentLine: controller.config.highlightCurrentLine
         )
         updated.scrollOffset = updated.clampedScrollOffset(
             updated.scrollOffset,
