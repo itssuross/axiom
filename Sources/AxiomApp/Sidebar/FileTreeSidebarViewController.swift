@@ -3,7 +3,7 @@ import AxiomFS
 import AxiomRender
 
 @MainActor
-public final class FileTreeSidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
+public final class FileTreeSidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     public static let defaultWidth: CGFloat = 240.0
     public static let minimumWidth: CGFloat = 180.0
     public static let maximumWidth: CGFloat = 420.0
@@ -48,10 +48,15 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
     }
 
     public var onOpenFile: ((URL) -> Void)?
+    public var onItemRenamed: ((URL, URL) -> Void)?
+    public var onItemTrashed: ((URL) -> Void)?
+    public var onRequestRefresh: (() -> Void)?
 
+    private var workspaceRootURL: URL?
     private var rootItems: [OutlineNode] = []
     private var currentGitStatus: GitRepositoryStatus?
     private var currentTheme: EditorTheme = .axiomDark
+    private let contextMenu = NSMenu()
 
     private let headerView = NSView()
     private let headerLabel = NSTextField(labelWithString: "NO FOLDER")
@@ -111,6 +116,8 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         outlineView.onReturnPressed = { [weak self] in
             self?.activateSelectedRow()
         }
+        contextMenu.delegate = self
+        outlineView.menu = contextMenu
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.borderType = .noBorder
@@ -163,9 +170,11 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         collectExpandedPaths(from: rootItems, into: &expandedPaths)
 
         if let projectIndex {
+            workspaceRootURL = projectIndex.rootURL.standardizedFileURL
             headerLabel.stringValue = projectIndex.rootNode.name
             rootItems = projectIndex.rootNode.children.map(OutlineNode.init)
         } else {
+            workspaceRootURL = nil
             headerLabel.stringValue = "NO FOLDER"
             rootItems = []
         }
@@ -229,6 +238,253 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         }
 
         return cell
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard workspaceRootURL != nil else { return }
+
+        let targetNode = contextTargetNode()
+
+        let newFileItem = NSMenuItem(
+            title: "New File…",
+            action: #selector(contextMenuNewFile(_:)),
+            keyEquivalent: ""
+        )
+        newFileItem.target = self
+        menu.addItem(newFileItem)
+
+        let newFolderItem = NSMenuItem(
+            title: "New Folder…",
+            action: #selector(contextMenuNewFolder(_:)),
+            keyEquivalent: ""
+        )
+        newFolderItem.target = self
+        menu.addItem(newFolderItem)
+
+        menu.addItem(.separator())
+
+        let renameItem = NSMenuItem(
+            title: "Rename…",
+            action: #selector(contextMenuRename(_:)),
+            keyEquivalent: ""
+        )
+        renameItem.target = self
+        renameItem.isEnabled = targetNode != nil
+        menu.addItem(renameItem)
+
+        let revealItem = NSMenuItem(
+            title: "Reveal in Finder",
+            action: #selector(contextMenuRevealInFinder(_:)),
+            keyEquivalent: ""
+        )
+        revealItem.target = self
+        menu.addItem(revealItem)
+
+        menu.addItem(.separator())
+
+        let trashItem = NSMenuItem(
+            title: "Move to Trash",
+            action: #selector(contextMenuMoveToTrash(_:)),
+            keyEquivalent: ""
+        )
+        trashItem.target = self
+        trashItem.isEnabled = targetNode != nil
+        menu.addItem(trashItem)
+    }
+
+    @discardableResult
+    public func createNewFile(named name: String, in directoryURL: URL? = nil) throws -> URL {
+        guard let rootURL = workspaceRootURL else {
+            throw WorkspaceFileOperationError.notFound
+        }
+        let targetDir = directoryURL ?? contextTargetDirectoryURL() ?? rootURL
+        let createdURL = try WorkspaceFileOperations.createFile(
+            named: name,
+            in: targetDir,
+            workspaceRoot: rootURL
+        )
+        refreshTreeFromDisk()
+        onOpenFile?(createdURL)
+        return createdURL
+    }
+
+    @discardableResult
+    public func createNewFolder(named name: String, in directoryURL: URL? = nil) throws -> URL {
+        guard let rootURL = workspaceRootURL else {
+            throw WorkspaceFileOperationError.notFound
+        }
+        let targetDir = directoryURL ?? contextTargetDirectoryURL() ?? rootURL
+        let createdURL = try WorkspaceFileOperations.createDirectory(
+            named: name,
+            in: targetDir,
+            workspaceRoot: rootURL
+        )
+        refreshTreeFromDisk()
+        return createdURL
+    }
+
+    @discardableResult
+    public func renameItem(at itemURL: URL, to newName: String) throws -> URL {
+        guard let rootURL = workspaceRootURL else {
+            throw WorkspaceFileOperationError.notFound
+        }
+        let oldURL = itemURL.standardizedFileURL
+        let newURL = try WorkspaceFileOperations.renameItem(
+            at: oldURL,
+            to: newName,
+            workspaceRoot: rootURL
+        )
+        refreshTreeFromDisk()
+        onItemRenamed?(oldURL, newURL)
+        return newURL
+    }
+
+    public func trashItem(at itemURL: URL) throws {
+        guard let rootURL = workspaceRootURL else {
+            throw WorkspaceFileOperationError.notFound
+        }
+        let standardized = itemURL.standardizedFileURL
+        _ = try WorkspaceFileOperations.trashItem(at: standardized, workspaceRoot: rootURL)
+        refreshTreeFromDisk()
+        onItemTrashed?(standardized)
+    }
+
+    public func revealInFinder(url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func contextMenuNewFile(_ sender: Any?) {
+        guard let directoryURL = contextTargetDirectoryURL() else { return }
+        guard let name = promptForName(
+            title: "New File",
+            message: "Enter a name for the new file in “\(directoryURL.lastPathComponent)”.",
+            initialValue: "",
+            confirmTitle: "Create"
+        ) else {
+            return
+        }
+        do {
+            _ = try createNewFile(named: name, in: directoryURL)
+        } catch {
+            presentError(error, title: "Unable to Create File")
+        }
+    }
+
+    @objc private func contextMenuNewFolder(_ sender: Any?) {
+        guard let directoryURL = contextTargetDirectoryURL() else { return }
+        guard let name = promptForName(
+            title: "New Folder",
+            message: "Enter a name for the new folder in “\(directoryURL.lastPathComponent)”.",
+            initialValue: "",
+            confirmTitle: "Create"
+        ) else {
+            return
+        }
+        do {
+            _ = try createNewFolder(named: name, in: directoryURL)
+        } catch {
+            presentError(error, title: "Unable to Create Folder")
+        }
+    }
+
+    @objc private func contextMenuRename(_ sender: Any?) {
+        guard let node = contextTargetNode() else { return }
+        let currentName = node.fileNode.name
+        guard let newName = promptForName(
+            title: "Rename",
+            message: "Enter a new name for “\(currentName)”.",
+            initialValue: currentName,
+            confirmTitle: "Rename"
+        ), newName != currentName else {
+            return
+        }
+        do {
+            _ = try renameItem(at: node.fileNode.url, to: newName)
+        } catch {
+            presentError(error, title: "Unable to Rename Item")
+        }
+    }
+
+    @objc private func contextMenuRevealInFinder(_ sender: Any?) {
+        guard let targetURL = contextTargetNode()?.fileNode.url ?? workspaceRootURL else { return }
+        revealInFinder(url: targetURL)
+    }
+
+    @objc private func contextMenuMoveToTrash(_ sender: Any?) {
+        guard let node = contextTargetNode() else { return }
+        guard confirmMoveToTrash(name: node.fileNode.name) else { return }
+        do {
+            try trashItem(at: node.fileNode.url)
+        } catch {
+            presentError(error, title: "Unable to Move Item to Trash")
+        }
+    }
+
+    private func contextTargetNode() -> OutlineNode? {
+        let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
+        guard row >= 0 else { return nil }
+        return outlineView.item(atRow: row) as? OutlineNode
+    }
+
+    private func contextTargetDirectoryURL() -> URL? {
+        guard let rootURL = workspaceRootURL else { return nil }
+        guard let node = contextTargetNode() else { return rootURL }
+        if node.fileNode.kind == .directory {
+            return node.fileNode.url
+        }
+        return node.fileNode.url.deletingLastPathComponent()
+    }
+
+    private func refreshTreeFromDisk() {
+        if let rootURL = workspaceRootURL,
+           let updated = try? DirectoryScanner.scan(rootURL: rootURL)
+        {
+            reload(projectIndex: updated, gitStatus: currentGitStatus, theme: currentTheme)
+        }
+        onRequestRefresh?()
+    }
+
+    private func promptForName(
+        title: String,
+        message: String,
+        initialValue: String,
+        confirmTitle: String
+    ) -> String? {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: confirmTitle)
+        alert.addButton(withTitle: "Cancel")
+
+        let inputField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        inputField.stringValue = initialValue
+        alert.accessoryView = inputField
+        alert.window.initialFirstResponder = inputField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return nil
+        }
+        return inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func confirmMoveToTrash(name: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Move “\(name)” to the Trash?"
+        alert.informativeText = "You can recover this item from the Trash."
+        alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func presentError(_ error: Error, title: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
     }
 
     @objc private func handleRowClick(_ sender: Any?) {
