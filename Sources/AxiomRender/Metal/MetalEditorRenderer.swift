@@ -25,6 +25,7 @@ public final class MetalEditorRenderer {
 
     private var rectBuffers: [MTLBuffer?] = [nil, nil, nil]
     private var glyphBuffers: [MTLBuffer?] = [nil, nil, nil]
+    private var slotCommands: [MTLCommandBuffer?] = [nil, nil, nil]
     private var bufferSlot: Int = 0
 
     public convenience init(device: MTLDevice, metrics: FontMetrics = FontMetrics()) throws {
@@ -107,6 +108,7 @@ public final class MetalEditorRenderer {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        atlas.recordRead(commandBuffer)
     }
 
     public func renderOffscreen(
@@ -163,6 +165,7 @@ public final class MetalEditorRenderer {
         )
 
         commandBuffer.commit()
+        atlas.recordRead(commandBuffer)
         commandBuffer.waitUntilCompleted()
         return targetTexture
     }
@@ -185,6 +188,8 @@ public final class MetalEditorRenderer {
         }
 
         let slot = bufferSlot
+        slotCommands[slot]?.waitUntilCompleted()
+        slotCommands[slot] = commandBuffer
         bufferSlot = (bufferSlot + 1) % rectBuffers.count
 
         let rectBuffer = uploadInstances(frames.rects, into: &rectBuffers[slot])
@@ -205,13 +210,16 @@ public final class MetalEditorRenderer {
         }
 
         if let glyphBuffer, frames.textGlyphCount > 0 {
-            drawGlyphs(
-                encoder: encoder,
-                buffer: glyphBuffer,
-                uniforms: &uniforms,
-                baseInstance: 0,
-                count: frames.textGlyphCount
-            )
+            for (range, texture) in frames.glyphBatches(in: 0..<frames.textGlyphCount) {
+                drawGlyphs(
+                    encoder: encoder,
+                    buffer: glyphBuffer,
+                    uniforms: &uniforms,
+                    texture: texture,
+                    baseInstance: range.lowerBound,
+                    count: range.count
+                )
+            }
         }
 
         if let rectBuffer, frames.gutterRectCount > 0 {
@@ -226,13 +234,16 @@ public final class MetalEditorRenderer {
 
         let gutterGlyphCount = frames.glyphs.count - frames.textGlyphCount
         if let glyphBuffer, gutterGlyphCount > 0 {
-            drawGlyphs(
-                encoder: encoder,
-                buffer: glyphBuffer,
-                uniforms: &uniforms,
-                baseInstance: frames.textGlyphCount,
-                count: gutterGlyphCount
-            )
+            for (range, texture) in frames.glyphBatches(in: frames.textGlyphCount..<frames.glyphs.count) {
+                drawGlyphs(
+                    encoder: encoder,
+                    buffer: glyphBuffer,
+                    uniforms: &uniforms,
+                    texture: texture,
+                    baseInstance: range.lowerBound,
+                    count: range.count
+                )
+            }
         }
 
         let caretBase = frames.backgroundRectCount + frames.gutterRectCount
@@ -273,13 +284,14 @@ public final class MetalEditorRenderer {
         encoder: MTLRenderCommandEncoder,
         buffer: MTLBuffer,
         uniforms: inout ViewportUniforms,
+        texture: MTLTexture,
         baseInstance: Int,
         count: Int
     ) {
         encoder.setRenderPipelineState(glyphPipeline)
         encoder.setVertexBuffer(buffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-        encoder.setFragmentTexture(atlas.texture, index: 0)
+        encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(
             type: .triangleStrip,
             vertexStart: 0,
