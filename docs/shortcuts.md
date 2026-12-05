@@ -12,6 +12,7 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Save | `Cmd+S` |
 | Save As | `Cmd+Shift+S` |
 | Close Tab | `Cmd+W` |
+| Reopen Closed Tab | `Cmd+Shift+T` |
 | Settings… | `Cmd+,` |
 | Quit Axiom | `Cmd+Q` |
 
@@ -37,6 +38,7 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | :--- | :--- |
 | Command Palette | `Cmd+Shift+P` |
 | Quick Open File | `Cmd+P` |
+| Go to Line | `Cmd+L` |
 | Go to Symbol in Document | `Cmd+Shift+O` |
 | Go to Symbol in Workspace | `Cmd+T` |
 | Quick Fix / Code Actions | `Cmd+.` |
@@ -67,7 +69,6 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Action | Shortcut |
 | :--- | :--- |
 | Toggle Sidebar | `Cmd+B` |
-| Focus Explorer Sidebar | `Cmd+1` |
 | Focus Source Control Sidebar | `Ctrl+Shift+G` |
 | Toggle Problems | `Cmd+Shift+M` |
 | Split Pane Right | `Cmd+\` |
@@ -77,10 +78,12 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Focus Next Split Pane | `Cmd+Option+Right` |
 | Previous Tab | `Cmd+Shift+[` |
 | Next Tab | `Cmd+Shift+]` |
+| Select Tab 1–8 / Last Tab | `Cmd+1`–`Cmd+8` / `Cmd+9` |
 | Zoom In | `Cmd++` (`Cmd+=`) |
 | Zoom Out | `Cmd+-` |
 | Reset Zoom | `Cmd+0` |
-| Toggle Dark / Light Theme | `Cmd+Shift+T` |
+
+Tab selection applies to the active split pane. Explorer and Toggle Theme are available from the View menu and the Command Palette (`Cmd+Shift+P`). To assign shortcuts, bind `view.explorer` and `view.toggleTheme` in `~/.config/axiom/keymap.toml`.
 
 ## Terminal
 
@@ -92,3 +95,5 @@ Complete macOS keyboard shortcut reference for Axiom. Default bindings can be ov
 | Run Build Task | `Cmd+Shift+B` |
 | Run Test Task | `Cmd+Shift+U` |
 | Open `file:line` Reference in Terminal | `Cmd+Click` |
+
+Clear Terminal Scrollback clears the history of the active terminal session.
