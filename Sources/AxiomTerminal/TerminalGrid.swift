@@ -90,6 +90,8 @@ public struct TerminalGrid: Sendable, Equatable {
 
     private var grid: [[TerminalCell]]
     private var scrollback: [[TerminalCell]]
+    private var scrollbackStart = 0
+    private var primaryViewportOffset = 0
     private var pendingWrap: Bool
     private var savedCursor: SavedCursorState?
     private var primaryBackup: ScreenBackup?
@@ -98,7 +100,32 @@ public struct TerminalGrid: Sendable, Equatable {
         isAlternateScreen ? 0 : scrollback.count
     }
 
-    public init(columns: Int = 80, rows: Int = 24, maxScrollbackLines: Int = 2_000) {
+    public var viewportScrollOffset: Int {
+        isAlternateScreen ? 0 : primaryViewportOffset
+    }
+
+    public mutating func scrollViewport(byDeltaLines delta: Int) {
+        let step = max(-viewportScrollOffset, min(delta, scrollbackCount - viewportScrollOffset))
+        if !isAlternateScreen {
+            primaryViewportOffset += step
+        }
+    }
+
+    public mutating func scrollToBottom() {
+        primaryViewportOffset = 0
+    }
+
+    public mutating func clearScrollback() {
+        scrollback.removeAll()
+        scrollbackStart = 0
+        scrollToBottom()
+    }
+
+    public func visibleRow(at viewportRow: Int) -> [TerminalCell] {
+        visibleRow(viewportRow, scrollbackOffset: viewportScrollOffset)
+    }
+
+    public init(columns: Int = 80, rows: Int = 24, maxScrollbackLines: Int = 5_000) {
         let clampedColumns = max(2, columns)
         let clampedRows = max(1, rows)
         self.columns = clampedColumns
@@ -127,6 +154,7 @@ public struct TerminalGrid: Sendable, Equatable {
     public mutating func reset() {
         isAlternateScreen = false
         primaryBackup = nil
+        scrollToBottom()
         grid = Self.makeBlankGrid(columns: columns, rows: rows)
         cursor = TerminalCursorState()
         resetStyle()
@@ -346,7 +374,7 @@ public struct TerminalGrid: Sendable, Equatable {
                 grid[r] = Array(repeating: fill, count: columns)
             }
             if !isAlternateScreen {
-                scrollback.removeAll(keepingCapacity: false)
+                clearScrollback()
             }
         default:
             break
@@ -378,10 +406,15 @@ public struct TerminalGrid: Sendable, Equatable {
 
         if !isAlternateScreen && scrollTop == 0 && maxScrollbackLines > 0 {
             for i in 0..<effectiveCount {
-                scrollback.append(grid[i])
+                if scrollback.count < maxScrollbackLines {
+                    scrollback.append(grid[i])
+                } else {
+                    scrollback[scrollbackStart] = grid[i]
+                    scrollbackStart = (scrollbackStart + 1) % maxScrollbackLines
+                }
             }
-            if scrollback.count > maxScrollbackLines {
-                scrollback.removeFirst(scrollback.count - maxScrollbackLines)
+            if primaryViewportOffset > 0 {
+                primaryViewportOffset += min(effectiveCount, scrollback.count - primaryViewportOffset)
             }
         }
 
@@ -516,14 +549,13 @@ public struct TerminalGrid: Sendable, Equatable {
     }
 
     public func visibleRow(_ row: Int, scrollbackOffset: Int = 0) -> [TerminalCell] {
-        let clampedRow = clampRow(row)
-        let effectiveOffset = isAlternateScreen ? 0 : max(0, min(scrollbackOffset, scrollback.count))
-        let combinedIndex = (scrollback.count - effectiveOffset) + clampedRow
-        if !isAlternateScreen && combinedIndex < scrollback.count {
-            return Self.normalizeRow(scrollback[combinedIndex], columns: columns)
+        let offset = max(0, min(scrollbackOffset, scrollbackCount))
+        let relativeRow = clampRow(row) - offset
+        if relativeRow < 0 {
+            let index = (scrollbackStart + scrollbackCount + relativeRow) % scrollbackCount
+            return Self.normalizeRow(scrollback[index], columns: columns)
         }
-        let liveRow = combinedIndex - (isAlternateScreen ? 0 : scrollback.count)
-        return grid[clampRow(liveRow)]
+        return grid[relativeRow]
     }
 
     public func visibleRows(scrollbackOffset: Int = 0) -> [[TerminalCell]] {
