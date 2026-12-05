@@ -33,9 +33,24 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         }
     }
 
+    private final class FileTreeCellView: NSTableCellView {
+        let gitBadgeLabel: NSTextField
+
+        override init(frame frameRect: NSRect) {
+            self.gitBadgeLabel = NSTextField(labelWithString: "")
+            super.init(frame: frameRect)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+    }
+
     public var onOpenFile: ((URL) -> Void)?
 
     private var rootItems: [OutlineNode] = []
+    private var currentGitStatus: GitRepositoryStatus?
     private var currentTheme: EditorTheme = .axiomDark
 
     private let headerView = NSView()
@@ -135,7 +150,12 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         applyTheme(currentTheme)
     }
 
-    public func reload(projectIndex: ProjectIndex?, theme: EditorTheme) {
+    public func reload(
+        projectIndex: ProjectIndex?,
+        gitStatus: GitRepositoryStatus? = nil,
+        theme: EditorTheme
+    ) {
+        currentGitStatus = gitStatus
         currentTheme = theme
         _ = view
 
@@ -177,8 +197,8 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
     public func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? OutlineNode else { return nil }
 
-        let cell: NSTableCellView
-        if let reused = outlineView.makeView(withIdentifier: Self.cellIdentifier, owner: self) as? NSTableCellView {
+        let cell: FileTreeCellView
+        if let reused = outlineView.makeView(withIdentifier: Self.cellIdentifier, owner: self) as? FileTreeCellView {
             cell = reused
         } else {
             cell = makeCellView()
@@ -195,6 +215,19 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
 
         cell.textField?.stringValue = node.fileNode.name
         cell.textField?.textColor = Self.nsColor(currentTheme.foreground)
+
+        if let status = currentGitStatus?.status(
+            forRelativePath: node.fileNode.relativePath,
+            isDirectory: isDirectory
+        ) {
+            cell.gitBadgeLabel.stringValue = status.badgeText
+            cell.gitBadgeLabel.textColor = gitColor(for: status, theme: currentTheme)
+            cell.gitBadgeLabel.isHidden = false
+        } else {
+            cell.gitBadgeLabel.stringValue = ""
+            cell.gitBadgeLabel.isHidden = true
+        }
+
         return cell
     }
 
@@ -242,8 +275,8 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         }
     }
 
-    private func makeCellView() -> NSTableCellView {
-        let cell = NSTableCellView()
+    private func makeCellView() -> FileTreeCellView {
+        let cell = FileTreeCellView()
         cell.identifier = Self.cellIdentifier
 
         let icon = NSImageView()
@@ -256,8 +289,17 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let badge = cell.gitBadgeLabel
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
+        badge.alignment = .right
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badge.isHidden = true
+
         cell.addSubview(icon)
         cell.addSubview(label)
+        cell.addSubview(badge)
         cell.imageView = icon
         cell.textField = label
 
@@ -268,11 +310,26 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
             icon.heightAnchor.constraint(equalToConstant: 15),
 
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+            badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 12),
         ])
 
         return cell
+    }
+
+    private func gitColor(for status: GitFileStatus, theme: EditorTheme) -> NSColor {
+        switch status {
+        case .added, .untracked:
+            return Self.nsColor(theme.gitAdded)
+        case .modified, .renamed, .copied:
+            return Self.nsColor(theme.gitModified)
+        case .deleted, .conflicted:
+            return Self.nsColor(theme.gitDeleted)
+        }
     }
 
     private func applyTheme(_ theme: EditorTheme) {
