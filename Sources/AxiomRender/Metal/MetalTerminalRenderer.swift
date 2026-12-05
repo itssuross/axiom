@@ -88,6 +88,7 @@ public final class MetalTerminalRenderer {
         viewportSize: CGSize,
         backingScaleFactor: CGFloat,
         showCursor: Bool = true,
+        selection: TerminalSelectionRange? = nil,
         in layer: CAMetalLayer
     ) {
         let clampedScale = max(1.0, backingScaleFactor)
@@ -123,7 +124,8 @@ public final class MetalTerminalRenderer {
             metrics: metrics,
             theme: theme,
             viewportSize: viewportSize,
-            showCursor: showCursor
+            showCursor: showCursor,
+            selection: selection
         )
 
         encodeFrame(
@@ -144,7 +146,8 @@ public final class MetalTerminalRenderer {
         theme: EditorTheme,
         viewportSize: CGSize,
         backingScaleFactor: CGFloat = 2.0,
-        showCursor: Bool = true
+        showCursor: Bool = true,
+        selection: TerminalSelectionRange? = nil
     ) -> MTLTexture? {
         let clampedScale = max(1.0, backingScaleFactor)
         syncBackingScaleFactor(clampedScale)
@@ -174,7 +177,8 @@ public final class MetalTerminalRenderer {
             metrics: metrics,
             theme: theme,
             viewportSize: viewportSize,
-            showCursor: showCursor
+            showCursor: showCursor,
+            selection: selection
         )
 
         encodeFrame(
