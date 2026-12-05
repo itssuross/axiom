@@ -63,7 +63,7 @@ final class GitGutterRenderTests: XCTestCase {
         let modifiedRect = diffRects[2]
         XCTAssertEqual(modifiedRect.color, theme.gitModified.simd)
         XCTAssertEqual(modifiedRect.origin.x, expectedX, accuracy: 0.01)
-        XCTAssertEqual(modifiedRect.origin.y, Float(2 * lineHeight), accuracy: 0.01)
+        XCTAssertEqual(modifiedRect.origin.y, Float(viewport.topPadding + 2 * lineHeight), accuracy: 0.01)
         XCTAssertEqual(modifiedRect.size.x, 3.0, accuracy: 0.01)
         XCTAssertEqual(modifiedRect.size.y, Float(lineHeight), accuracy: 0.01)
 
