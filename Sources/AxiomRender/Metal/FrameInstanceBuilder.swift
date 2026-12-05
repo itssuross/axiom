@@ -64,7 +64,17 @@ public struct FrameInstances: Sendable, Equatable {
     public let rects: [RectInstance]
     public let glyphs: [GlyphInstance]
 
-    @MainActor let atlasTextures: [MTLTexture]
+    @MainActor
+    private final class AtlasTextures {
+        let pages: [MTLTexture]
+
+        init(_ pages: [MTLTexture]) {
+            self.pages = pages
+        }
+    }
+
+    private let textures: AtlasTextures?
+    @MainActor var atlasTextures: [MTLTexture] { textures?.pages ?? [] }
     internal let backgroundRectCount: Int
     internal let gutterRectCount: Int
     internal let textGlyphCount: Int
@@ -80,7 +90,7 @@ public struct FrameInstances: Sendable, Equatable {
     ) {
         self.rects = rects
         self.glyphs = glyphs
-        self.atlasTextures = atlasTextures
+        self.textures = atlasTextures.isEmpty ? nil : AtlasTextures(atlasTextures)
         self.backgroundRectCount = backgroundRectCount ?? rects.count
         self.gutterRectCount = gutterRectCount
         self.textGlyphCount = textGlyphCount ?? glyphs.count
