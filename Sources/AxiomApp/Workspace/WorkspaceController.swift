@@ -7,13 +7,34 @@ import Dispatch
 import Foundation
 
 @MainActor
+public struct EditorPaneState: Identifiable {
+    public let id: UUID
+    public var tabs: [EditorController]
+    public var activeTabIndex: Int
+
+    public var activeEditor: EditorController {
+        tabs[activeTabIndex]
+    }
+
+    public init(id: UUID = UUID(), tabs: [EditorController], activeTabIndex: Int = 0) {
+        self.id = id
+        self.tabs = tabs
+        self.activeTabIndex = activeTabIndex
+    }
+}
+
+@MainActor
 public final class WorkspaceController {
+    private static let gitQueue = DispatchQueue(label: "axiom.workspace.git", qos: .utility)
+
     public private(set) var rootURL: URL?
     public private(set) var projectIndex: ProjectIndex?
-    public private(set) var tabs: [EditorController]
-    public private(set) var activeTabIndex: Int
+    public private(set) var panes: [EditorPaneState]
+    public private(set) var activePaneID: UUID
     public private(set) var lspManager: LSPWorkspaceManager
     public private(set) var diagnosticsByURL: [URL: [LSPDiagnostic]] = [:]
+    public private(set) var gitStatus: GitRepositoryStatus?
+    public private(set) var gitLineStatusesByURL: [URL: [Int: GitLineStatus]] = [:]
     public var config: AxiomConfig
     public var theme: EditorTheme
     public var onWorkspaceChanged: (() -> Void)?
@@ -23,9 +44,30 @@ public final class WorkspaceController {
     private var configWatcher: FileSystemWatcher?
     private var watchGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
+    private var gitGeneration: UInt64 = 0
+
+    private var activePaneIndex: Int {
+        panes.firstIndex(where: { $0.id == activePaneID }) ?? 0
+    }
+
+    public var activePane: EditorPaneState {
+        panes[activePaneIndex]
+    }
+
+    public var tabs: [EditorController] {
+        activePane.tabs
+    }
+
+    public var activeTabIndex: Int {
+        activePane.activeTabIndex
+    }
 
     public var activeEditor: EditorController {
-        tabs[activeTabIndex]
+        activePane.activeEditor
+    }
+
+    public var allEditors: [EditorController] {
+        panes.flatMap(\.tabs)
     }
 
     public init(config: AxiomConfig = EditorController.loadDefaultConfig()) {
@@ -35,10 +77,72 @@ public final class WorkspaceController {
         self.lspManager = LSPWorkspaceManager(rootURL: initialRoot, config: config)
         let initialTab = EditorController(config: config)
         initialTab.theme = self.theme
-        self.tabs = [initialTab]
-        self.activeTabIndex = 0
+        let initialPane = EditorPaneState(tabs: [initialTab], activeTabIndex: 0)
+        self.panes = [initialPane]
+        self.activePaneID = initialPane.id
         attachLSPDiagnosticsHandler(to: lspManager, generation: lspGeneration)
         startConfigWatcher()
+    }
+
+    public func pane(for id: UUID) -> EditorPaneState? {
+        panes.first(where: { $0.id == id })
+    }
+
+    @discardableResult
+    public func splitActivePane() -> UUID {
+        let newPane = EditorPaneState(tabs: [makeEditorController()], activeTabIndex: 0)
+        panes.append(newPane)
+        activePaneID = newPane.id
+        onWorkspaceChanged?()
+        onActiveTabChanged?()
+        return newPane.id
+    }
+
+    public func focusPane(id: UUID) {
+        guard panes.contains(where: { $0.id == id }), activePaneID != id else { return }
+        activePaneID = id
+        onWorkspaceChanged?()
+        onActiveTabChanged?()
+    }
+
+    public func focusNextPane() {
+        guard panes.count > 1 else { return }
+        let nextIndex = (activePaneIndex + 1) % panes.count
+        activePaneID = panes[nextIndex].id
+        onWorkspaceChanged?()
+        onActiveTabChanged?()
+    }
+
+    public func focusPreviousPane() {
+        guard panes.count > 1 else { return }
+        let prevIndex = (activePaneIndex - 1 + panes.count) % panes.count
+        activePaneID = panes[prevIndex].id
+        onWorkspaceChanged?()
+        onActiveTabChanged?()
+    }
+
+    public func closePane(id: UUID) {
+        guard panes.count > 1,
+              let index = panes.firstIndex(where: { $0.id == id })
+        else {
+            return
+        }
+
+        let closedPane = panes.remove(at: index)
+        if activePaneID == id {
+            let nextIndex = min(index, panes.count - 1)
+            activePaneID = panes[nextIndex].id
+        }
+
+        for tab in closedPane.tabs {
+            if let closedURL = tab.fileURL {
+                notifyDocumentClosedIfUnused(url: closedURL)
+            }
+        }
+
+        refreshGitState()
+        onWorkspaceChanged?()
+        onActiveTabChanged?()
     }
 
     public func openDirectory(url: URL) throws {
@@ -63,6 +167,7 @@ public final class WorkspaceController {
                 Task { @MainActor in
                     guard controller.watchGeneration == generation else { return }
                     controller.projectIndex = updated
+                    controller.refreshGitState()
                     controller.onWorkspaceChanged?()
                 }
             }
@@ -70,17 +175,21 @@ public final class WorkspaceController {
         newWatcher.start()
         watcher = newWatcher
 
+        refreshGitState()
         onWorkspaceChanged?()
     }
 
     public func openFile(url: URL) throws {
         let standardized = url.standardizedFileURL
+        let paneIndex = activePaneIndex
 
-        if let existingIndex = tabs.firstIndex(where: { $0.fileURL?.standardizedFileURL == standardized }) {
-            let changed = existingIndex != activeTabIndex
-            activeTabIndex = existingIndex
+        if let existingIndex = panes[paneIndex].tabs.firstIndex(where: { $0.fileURL?.standardizedFileURL == standardized }) {
+            let changed = existingIndex != panes[paneIndex].activeTabIndex
+            panes[paneIndex].activeTabIndex = existingIndex
             if rootURL == nil {
                 try? openDirectory(url: standardized.deletingLastPathComponent())
+            } else {
+                refreshGitState()
             }
             if changed {
                 onWorkspaceChanged?()
@@ -89,8 +198,8 @@ public final class WorkspaceController {
             return
         }
 
-        if tabs.count == 1 {
-            let only = tabs[0]
+        if panes[paneIndex].tabs.count == 1 {
+            let only = panes[paneIndex].tabs[0]
             if only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty {
                 try only.open(url: standardized)
                 if rootURL == nil {
@@ -101,6 +210,7 @@ public final class WorkspaceController {
                         language: only.language,
                         text: only.document.rope.toString()
                     )
+                    refreshGitState()
                 }
                 onWorkspaceChanged?()
                 onActiveTabChanged?()
@@ -110,8 +220,8 @@ public final class WorkspaceController {
 
         let editor = makeEditorController()
         try editor.open(url: standardized)
-        tabs.append(editor)
-        activeTabIndex = tabs.count - 1
+        panes[paneIndex].tabs.append(editor)
+        panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
 
         if rootURL == nil {
             try? openDirectory(url: standardized.deletingLastPathComponent())
@@ -121,6 +231,7 @@ public final class WorkspaceController {
                 language: editor.language,
                 text: editor.document.rope.toString()
             )
+            refreshGitState()
         }
 
         onWorkspaceChanged?()
@@ -128,48 +239,75 @@ public final class WorkspaceController {
     }
 
     public func newUntitledTab() {
+        let paneIndex = activePaneIndex
         let editor = makeEditorController()
-        tabs.append(editor)
-        activeTabIndex = tabs.count - 1
+        panes[paneIndex].tabs.append(editor)
+        panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
         onWorkspaceChanged?()
         onActiveTabChanged?()
     }
 
     public func selectTab(at index: Int) {
-        guard tabs.indices.contains(index), index != activeTabIndex else { return }
-        activeTabIndex = index
+        selectTab(at: index, inPane: activePaneID)
+    }
+
+    public func selectTab(at index: Int, inPane paneID: UUID) {
+        guard let paneIndex = panes.firstIndex(where: { $0.id == paneID }),
+              panes[paneIndex].tabs.indices.contains(index)
+        else {
+            return
+        }
+        let paneChanged = activePaneID != paneID
+        let tabChanged = panes[paneIndex].activeTabIndex != index
+        guard paneChanged || tabChanged else { return }
+
+        activePaneID = paneID
+        panes[paneIndex].activeTabIndex = index
         onWorkspaceChanged?()
         onActiveTabChanged?()
     }
 
     public func selectNextTab() {
-        guard tabs.count > 1 else { return }
-        selectTab(at: (activeTabIndex + 1) % tabs.count)
+        let paneIndex = activePaneIndex
+        let count = panes[paneIndex].tabs.count
+        guard count > 1 else { return }
+        selectTab(at: (panes[paneIndex].activeTabIndex + 1) % count)
     }
 
     public func selectPreviousTab() {
-        guard tabs.count > 1 else { return }
-        selectTab(at: (activeTabIndex - 1 + tabs.count) % tabs.count)
+        let paneIndex = activePaneIndex
+        let count = panes[paneIndex].tabs.count
+        guard count > 1 else { return }
+        selectTab(at: (panes[paneIndex].activeTabIndex - 1 + count) % count)
     }
 
     public func closeTab(at index: Int) {
-        guard tabs.indices.contains(index) else { return }
-        let closedURL = tabs[index].fileURL
+        closeTab(at: index, inPane: activePaneID)
+    }
 
-        if tabs.count == 1 {
-            tabs = [makeEditorController()]
-            activeTabIndex = 0
+    public func closeTab(at index: Int, inPane paneID: UUID) {
+        guard let paneIndex = panes.firstIndex(where: { $0.id == paneID }),
+              panes[paneIndex].tabs.indices.contains(index)
+        else {
+            return
+        }
+        let closedURL = panes[paneIndex].tabs[index].fileURL
+
+        if panes[paneIndex].tabs.count == 1 {
+            panes[paneIndex].tabs = [makeEditorController()]
+            panes[paneIndex].activeTabIndex = 0
         } else {
-            tabs.remove(at: index)
-            if index < activeTabIndex {
-                activeTabIndex -= 1
-            } else if activeTabIndex >= tabs.count {
-                activeTabIndex = tabs.count - 1
+            panes[paneIndex].tabs.remove(at: index)
+            if index < panes[paneIndex].activeTabIndex {
+                panes[paneIndex].activeTabIndex -= 1
+            } else if panes[paneIndex].activeTabIndex >= panes[paneIndex].tabs.count {
+                panes[paneIndex].activeTabIndex = panes[paneIndex].tabs.count - 1
             }
         }
 
         if let closedURL {
-            notifyDocumentClosed(url: closedURL)
+            notifyDocumentClosedIfUnused(url: closedURL)
+            refreshGitState()
         }
 
         onWorkspaceChanged?()
@@ -178,6 +316,71 @@ public final class WorkspaceController {
 
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
         diagnosticsByURL[url.standardizedFileURL] ?? []
+    }
+
+    public func gitLineStatuses(for url: URL) -> [Int: GitLineStatus] {
+        gitLineStatusesByURL[url.standardizedFileURL] ?? [:]
+    }
+
+    public func refreshGitState() {
+        // Generation counter drops stale background git runs when newer edits or workspace switches supersede them.
+        gitGeneration &+= 1
+        let generation = gitGeneration
+
+        guard let workspaceURL = rootURL else {
+            let hadGitData = gitStatus != nil || !gitLineStatusesByURL.isEmpty
+            gitStatus = nil
+            gitLineStatusesByURL = [:]
+            if hadGitData {
+                onWorkspaceChanged?()
+            }
+            return
+        }
+
+        let openFileURLs = Array(Set(allEditors.compactMap { $0.fileURL?.standardizedFileURL }))
+        Self.gitQueue.async { [weak self] in
+            let status = GitService.status(in: workspaceURL)
+            var diffs: [URL: [Int: GitLineStatus]] = [:]
+            if status != nil {
+                diffs.reserveCapacity(openFileURLs.count)
+                for fileURL in openFileURLs {
+                    let lineStatuses = GitService.lineDiff(for: fileURL, workspaceURL: workspaceURL)
+                    if !lineStatuses.isEmpty {
+                        diffs[fileURL] = lineStatuses
+                    }
+                }
+            }
+
+            let finalStatus = status
+            let finalDiffs = diffs
+            Task { @MainActor [weak self] in
+                guard let self, self.gitGeneration == generation else { return }
+                self.gitStatus = finalStatus
+                self.gitLineStatusesByURL = finalDiffs
+                self.onWorkspaceChanged?()
+            }
+        }
+    }
+
+    public func reloadOpenFilesFromDisk() {
+        var didReloadAny = false
+        for editor in allEditors {
+            guard let url = editor.fileURL?.standardizedFileURL,
+                  !editor.document.isDirty,
+                  let diskText = try? String(contentsOf: url, encoding: .utf8)
+            else {
+                continue
+            }
+            if diskText != editor.document.rope.toString() {
+                try? editor.open(url: url)
+                notifyDocumentChanged(url: url, text: editor.document.rope.toString())
+                didReloadAny = true
+            }
+        }
+        refreshGitState()
+        if didReloadAny {
+            onWorkspaceChanged?()
+        }
     }
 
     public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
@@ -202,6 +405,7 @@ public final class WorkspaceController {
         Task {
             await manager.documentSaved(url: standardized, text: text)
         }
+        refreshGitState()
     }
 
     public func notifyDocumentClosed(url: URL) {
@@ -232,7 +436,7 @@ public final class WorkspaceController {
         Task {
             await manager.updateConfig(updatedConfig)
         }
-        for tab in tabs {
+        for tab in allEditors {
             tab.config = updatedConfig
             tab.document.tabWidth = updatedConfig.tabWidth
             tab.document.insertSpaces = updatedConfig.insertSpaces
@@ -246,12 +450,20 @@ public final class WorkspaceController {
     public func toggleTheme() {
         theme = theme.isDark ? .axiomLight : .axiomDark
         config.theme = theme.name
-        for tab in tabs {
+        for tab in allEditors {
             tab.theme = theme
             tab.config.theme = theme.name
             tab.notifyStateChanged()
         }
         onWorkspaceChanged?()
+    }
+
+    private func notifyDocumentClosedIfUnused(url: URL) {
+        let standardized = url.standardizedFileURL
+        let stillOpen = allEditors.contains { $0.fileURL?.standardizedFileURL == standardized }
+        if !stillOpen {
+            notifyDocumentClosed(url: standardized)
+        }
     }
 
     private func startConfigWatcher() {
@@ -290,8 +502,9 @@ public final class WorkspaceController {
         lspManager = nextManager
         attachLSPDiagnosticsHandler(to: nextManager, generation: generation)
 
-        for tab in tabs {
-            if let fileURL = tab.fileURL {
+        var openedURLs = Set<URL>()
+        for tab in allEditors {
+            if let fileURL = tab.fileURL?.standardizedFileURL, openedURLs.insert(fileURL).inserted {
                 notifyDocumentOpened(
                     url: fileURL,
                     language: tab.language,
