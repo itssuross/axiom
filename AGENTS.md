@@ -20,5 +20,6 @@
 - Maintain a clean working tree; never stage build artifacts or temporary files.
 - `swift test` must pass before pushing.
 
-## Architecture Reference
-- Read `docs/reference/architecture.md` first for module boundaries, versioning, and configuration paths instead of scanning the full repository.
+## Architecture and Documentation Reference
+- Read `docs/architecture.md` first for module boundaries, versioning, and configuration paths instead of scanning the full repository.
+- Top-level user guides live in `docs/`: `getting-started.md`, `configuration.md`, `themes.md`, `shortcuts.md`, `languages-and-lsp.md`, and `architecture.md`.
