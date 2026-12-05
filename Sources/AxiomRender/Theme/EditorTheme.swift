@@ -85,6 +85,9 @@ public struct EditorTheme: Sendable, Equatable {
     public let currentLineHighlight: RGBAColor
     public let selection: RGBAColor
     public let cursor: RGBAColor
+    public let searchMatchHighlight: RGBAColor
+    public let activeSearchMatchHighlight: RGBAColor
+    public let bracketMatchHighlight: RGBAColor
     public let diagnosticError: RGBAColor
     public let diagnosticWarning: RGBAColor
     public let gitAdded: RGBAColor
@@ -112,6 +115,9 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor,
         selection: RGBAColor,
         cursor: RGBAColor,
+        searchMatchHighlight: RGBAColor? = nil,
+        activeSearchMatchHighlight: RGBAColor? = nil,
+        bracketMatchHighlight: RGBAColor? = nil,
         diagnosticError: RGBAColor? = nil,
         diagnosticWarning: RGBAColor? = nil,
         gitAdded: RGBAColor? = nil,
@@ -133,6 +139,12 @@ public struct EditorTheme: Sendable, Equatable {
         self.currentLineHighlight = currentLineHighlight
         self.selection = selection
         self.cursor = cursor
+        self.searchMatchHighlight = searchMatchHighlight
+            ?? (isDark ? RGBAColor(hex: "#E3B34147")! : RGBAColor(hex: "#E3B34159")!)
+        self.activeSearchMatchHighlight = activeSearchMatchHighlight
+            ?? (isDark ? RGBAColor(hex: "#F0883E8C")! : RGBAColor(hex: "#F0883E8C")!)
+        self.bracketMatchHighlight = bracketMatchHighlight
+            ?? (isDark ? RGBAColor(hex: "#58A6FF4D")! : RGBAColor(hex: "#0969DA38")!)
         self.diagnosticError = diagnosticError
             ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
         self.diagnosticWarning = diagnosticWarning
@@ -180,6 +192,9 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor(hex: "#1C2029")!,
         selection: RGBAColor(hex: "#2B4C7E8C")!,
         cursor: RGBAColor(hex: "#58A6FF")!,
+        searchMatchHighlight: RGBAColor(hex: "#E3B34147")!,
+        activeSearchMatchHighlight: RGBAColor(hex: "#F0883E8C")!,
+        bracketMatchHighlight: RGBAColor(hex: "#58A6FF4D")!,
         diagnosticError: RGBAColor(hex: "#F85149")!,
         diagnosticWarning: RGBAColor(hex: "#E3B341")!,
         gitAdded: RGBAColor(hex: "#3FB950")!,
@@ -203,6 +218,9 @@ public struct EditorTheme: Sendable, Equatable {
         currentLineHighlight: RGBAColor(hex: "#EDF1F8")!,
         selection: RGBAColor(hex: "#3B82F647")!,
         cursor: RGBAColor(hex: "#0969DA")!,
+        searchMatchHighlight: RGBAColor(hex: "#E3B34159")!,
+        activeSearchMatchHighlight: RGBAColor(hex: "#F0883E8C")!,
+        bracketMatchHighlight: RGBAColor(hex: "#0969DA38")!,
         diagnosticError: RGBAColor(hex: "#CF222E")!,
         diagnosticWarning: RGBAColor(hex: "#BF8700")!,
         gitAdded: RGBAColor(hex: "#1A7F37")!,
@@ -273,6 +291,9 @@ public struct EditorTheme: Sendable, Equatable {
         let currentLineHighlight = parseColor(colorsTable?["current_line_highlight"]) ?? base.currentLineHighlight
         let selection = parseColor(colorsTable?["selection"]) ?? base.selection
         let cursor = parseColor(colorsTable?["cursor"]) ?? base.cursor
+        let searchMatchHighlight = parseColor(colorsTable?["search_match"]) ?? base.searchMatchHighlight
+        let activeSearchMatchHighlight = parseColor(colorsTable?["active_search_match"]) ?? base.activeSearchMatchHighlight
+        let bracketMatchHighlight = parseColor(colorsTable?["bracket_match"]) ?? base.bracketMatchHighlight
         let diagnosticError = parseColor(colorsTable?["diagnostic_error"]) ?? base.diagnosticError
         let diagnosticWarning = parseColor(colorsTable?["diagnostic_warning"]) ?? base.diagnosticWarning
         let gitAdded = parseColor(colorsTable?["git_added"]) ?? base.gitAdded
@@ -325,6 +346,9 @@ public struct EditorTheme: Sendable, Equatable {
             currentLineHighlight: currentLineHighlight,
             selection: selection,
             cursor: cursor,
+            searchMatchHighlight: searchMatchHighlight,
+            activeSearchMatchHighlight: activeSearchMatchHighlight,
+            bracketMatchHighlight: bracketMatchHighlight,
             diagnosticError: diagnosticError,
             diagnosticWarning: diagnosticWarning,
             gitAdded: gitAdded,
