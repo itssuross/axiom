@@ -1,68 +1,56 @@
-# Getting Started
+# Getting Started with Axiom v1.0.0
 
-This guide covers prerequisites, building Axiom from source, creating the macOS app bundle, CLI usage, and Cold Launch session restoration.
-
-## Prerequisites
+## Requirements
 
 - macOS 26 (Tahoe) or later
 - Apple Silicon (`arm64`)
-- Swift 6.4 or later (Xcode or Swift toolchain)
+- Swift 6.4 or later
 
-Axiom has zero third-party dependencies and builds only against Apple system frameworks (`AppKit`, `CoreText`, `Metal`, `Darwin`, `Dispatch`, and `Synchronization`).
+Axiom uses Apple system frameworks and has zero third-party dependencies.
 
-## Build and Test
+## Build, Test, and Bundle
 
-Clone the repository and run the debug build and test suite:
+From the repository root, run these commands to build and test Axiom, then package the release build.
 
 ```sh
 swift build
 swift test
-```
-
-All targets compile with strict Swift 6 concurrency and `-warnings-as-errors`.
-
-## Creating the App Bundle
-
-To build a release binary, package `build/Axiom.app`, and install the `./build/axiom` CLI launcher:
-
-```sh
 ./scripts/bundle.sh
-```
-
-Verify the packaged binary:
-
-```sh
 ./build/axiom --version
 ```
 
-This prints `Axiom 0.7.0` and exits with status `0`.
+The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.0.0` and exits with status `0`.
 
-## CLI Usage
+## Open Axiom
 
-Launch Axiom from the terminal using `./build/axiom`:
+Open `build/Axiom.app` in Finder, or use the launcher from a terminal.
 
 ```sh
-# Print version and exit
-./build/axiom --version
-
-# Cold launch (opens last session or an empty window, depending on config)
 ./build/axiom
-
-# Open a specific file
 ./build/axiom path/to/file.swift
-
-# Open a workspace folder
 ./build/axiom path/to/project
 ```
 
-You can also open files or folders directly from the macOS menu bar with `Cmd+O` or by launching `build/Axiom.app`.
+Use `File > Open…` (`Cmd+O`) to open a file or folder from the app.
 
-## Cold Launch and Session Restoration
+## Welcome and Recent Workspaces
 
-When you launch Axiom without passing a file or folder argument, it checks `workspace.restore_session` in `~/.config/axiom/config.toml`:
+Axiom shows the Welcome screen in an empty window. Choose **Open Folder…** to open a workspace, **New File** to start an untitled document, or **Settings…** to open native Settings. Double-click a folder under **Recent Workspaces** to reopen it.
 
-- `auto` (default): Restores your previous workspace folder, open tabs, split pane layout, active tab, and cursor positions on cold launch. Explicit CLI path arguments override restoration.
-- `always`: Always restores the saved session on launch.
-- `never`: Starts with a clean empty window and does not restore previous tabs or folders.
+Use `File > Open Recent` from any window to reopen a workspace folder. Axiom uses the active window if it is empty and opens a new window otherwise. **Clear Recent** on the Welcome screen and **Clear Menu** in `File > Open Recent` both clear the folder history.
 
-Session state is saved automatically as you work and when quitting Axiom. See [Configuration](configuration.md) for full details.
+## Binary Files and Changes on Disk
+
+Axiom checks files before opening them as text. If it detects a binary file, it leaves the file unopened and shows a message in the status bar.
+
+When an open text file changes on disk, Axiom automatically reloads buffers with no unsaved edits. If a buffer has unsaved edits, Axiom shows a **Changed on Disk** prompt. Choose **Reload from Disk** to discard the unsaved edits and load the file from disk, or **Keep Local Changes** to continue editing the current buffer.
+
+## Session Restoration
+
+When you launch without a file or folder argument, `workspace.restore_session` in `~/.config/axiom/config.toml` controls whether Axiom restores the saved session.
+
+- `auto` (default) follows the macOS setting for keeping windows open when quitting an app.
+- `always` restores the saved session when one is available.
+- `never` starts with an empty window.
+
+Axiom saves the workspace folder, open tabs, split layout, active tab, and cursor positions as you work and when you quit. See [Configuration](configuration.md) for more settings.
