@@ -7,6 +7,8 @@ public final class TabBarView: NSView {
 
     public var onSelectTab: ((Int) -> Void)?
     public var onCloseTab: ((Int) -> Void)?
+    public var onCloseOtherTabs: ((Int) -> Void)?
+    public var onCloseTabsToRight: ((Int) -> Void)?
 
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
@@ -17,24 +19,35 @@ public final class TabBarView: NSView {
         private let index: Int
         private let onSelect: (Int) -> Void
         private let onClose: (Int) -> Void
+        private let onCloseOthers: (Int) -> Void
+        private let onCloseToRight: (Int) -> Void
+        private let tab: EditorController
+        private let tabCount: Int
 
         private let accentBar = NSView()
         private let titleLabel = NSTextField(labelWithString: "")
+        private let dirtyIndicator = NSView()
         private let closeButton = NSButton()
         private let rightDivider = NSView()
 
         init(
             index: Int,
-            title: String,
-            isDirty: Bool,
+            tab: EditorController,
+            tabCount: Int,
             isActive: Bool,
             theme: EditorTheme,
             onSelect: @escaping (Int) -> Void,
-            onClose: @escaping (Int) -> Void
+            onClose: @escaping (Int) -> Void,
+            onCloseOthers: @escaping (Int) -> Void,
+            onCloseToRight: @escaping (Int) -> Void
         ) {
             self.index = index
+            self.tab = tab
+            self.tabCount = tabCount
             self.onSelect = onSelect
             self.onClose = onClose
+            self.onCloseOthers = onCloseOthers
+            self.onCloseToRight = onCloseToRight
             super.init(frame: .zero)
 
             wantsLayer = true
@@ -45,11 +58,21 @@ public final class TabBarView: NSView {
             addSubview(accentBar)
 
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
-            titleLabel.stringValue = isDirty ? "\(title) •" : title
+            let isDirty = tab.document.isDirty
+            titleLabel.stringValue = tab.displayTitle
+            if isDirty {
+                titleLabel.setAccessibilityLabel("\(tab.displayTitle), unsaved changes")
+            }
             titleLabel.font = NSFont.systemFont(ofSize: 12, weight: isActive ? .medium : .regular)
             titleLabel.lineBreakMode = .byTruncatingMiddle
             titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             addSubview(titleLabel)
+
+            dirtyIndicator.translatesAutoresizingMaskIntoConstraints = false
+            dirtyIndicator.wantsLayer = true
+            dirtyIndicator.layer?.cornerRadius = 3
+            dirtyIndicator.isHidden = !isDirty
+            addSubview(dirtyIndicator)
 
             closeButton.translatesAutoresizingMaskIntoConstraints = false
             closeButton.title = "×"
@@ -78,7 +101,12 @@ public final class TabBarView: NSView {
 
                 titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
                 titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -6),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: dirtyIndicator.leadingAnchor, constant: -6),
+
+                dirtyIndicator.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: isDirty ? -5 : 0),
+                dirtyIndicator.centerYAnchor.constraint(equalTo: centerYAnchor),
+                dirtyIndicator.widthAnchor.constraint(equalToConstant: isDirty ? 6 : 0),
+                dirtyIndicator.heightAnchor.constraint(equalToConstant: 6),
 
                 closeButton.trailingAnchor.constraint(equalTo: rightDivider.leadingAnchor, constant: -6),
                 closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -108,6 +136,44 @@ public final class TabBarView: NSView {
             onSelect(index)
         }
 
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let actions: [(title: String, selector: Selector, isEnabled: Bool)] = [
+                ("Close", #selector(closeClicked(_:)), true),
+                ("Close Others", #selector(closeOthersClicked(_:)), tabCount > 1),
+                ("Close Tabs to the Right", #selector(closeToRightClicked(_:)), index + 1 < tabCount),
+                ("Copy Path", #selector(copyPath(_:)), tab.fileURL != nil),
+                ("Reveal in Finder", #selector(revealInFinder(_:)), tab.fileURL != nil),
+            ]
+            for action in actions {
+                let item = menu.addItem(withTitle: action.title, action: action.selector, keyEquivalent: "")
+                item.target = self
+                item.isEnabled = action.isEnabled
+            }
+            return menu
+        }
+
+        @objc private func closeOthersClicked(_ sender: Any?) {
+            onCloseOthers(index)
+        }
+
+        @objc private func closeToRightClicked(_ sender: Any?) {
+            onCloseToRight(index)
+        }
+
+        @objc private func copyPath(_ sender: Any?) {
+            guard let url = tab.fileURL else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(url.path, forType: .string)
+        }
+
+        @objc private func revealInFinder(_ sender: Any?) {
+            guard let url = tab.fileURL else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+
         @objc private func closeClicked(_ sender: Any?) {
             onClose(index)
         }
@@ -125,6 +191,7 @@ public final class TabBarView: NSView {
             let textColor = isActive
                 ? TabBarView.nsColor(theme.foreground)
                 : TabBarView.nsColor(theme.lineNumber)
+            dirtyIndicator.layer?.backgroundColor = TabBarView.nsColor(theme.foreground).cgColor
             titleLabel.textColor = textColor
             closeButton.contentTintColor = textColor
         }
@@ -215,8 +282,8 @@ public final class TabBarView: NSView {
         for (index, tab) in tabs.enumerated() {
             let item = TabItemView(
                 index: index,
-                title: tab.displayTitle,
-                isDirty: tab.document.isDirty,
+                tab: tab,
+                tabCount: tabs.count,
                 isActive: index == activeIndex,
                 theme: theme,
                 onSelect: { [weak self] selected in
@@ -224,6 +291,12 @@ public final class TabBarView: NSView {
                 },
                 onClose: { [weak self] closed in
                     self?.onCloseTab?(closed)
+                },
+                onCloseOthers: { [weak self] kept in
+                    self?.onCloseOtherTabs?(kept)
+                },
+                onCloseToRight: { [weak self] kept in
+                    self?.onCloseTabsToRight?(kept)
                 }
             )
             stackView.addArrangedSubview(item)
