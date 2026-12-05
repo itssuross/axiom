@@ -7,8 +7,13 @@ import XCTest
 @MainActor
 final class EditorWindowFocusAndConfigurationTests: XCTestCase {
     func testCyclingAndClosingTabsKeepsTheEditorFocused() throws {
-        try withEditorWindow { controller, window, _ in
-            controller.newTab(nil)
+        try withEditorWindow { controller, window, root in
+            let firstFile = root.appending(path: "first.txt")
+            let secondFile = root.appending(path: "second.txt")
+            try Data("one".utf8).write(to: firstFile)
+            try Data("two".utf8).write(to: secondFile)
+            controller.openFile(at: firstFile)
+            controller.openFile(at: secondFile)
             let second = controller.editorView
             XCTAssertTrue(window.makeFirstResponder(second))
             controller.selectNextTab(nil)
@@ -20,6 +25,7 @@ final class EditorWindowFocusAndConfigurationTests: XCTestCase {
             XCTAssertFalse(controller.editorView === second)
             XCTAssertTrue(window.firstResponder === controller.editorView)
             controller.closeCurrentTab(nil)
+            XCTAssertNil(controller.editorView.controller.fileURL)
             XCTAssertTrue(window.firstResponder === controller.editorView)
         }
     }
