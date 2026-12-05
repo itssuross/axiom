@@ -54,7 +54,7 @@ public final class TerminalView: NSView {
         frame frameRect: NSRect = .zero
     ) {
         self.theme = theme
-        let initialMetrics = FontMetrics(config: config, backingScaleFactor: 2.0)
+        let initialMetrics = FontMetrics(terminalConfig: config)
         if let device = MTLCreateSystemDefaultDevice() {
             self.renderer = try? MetalTerminalRenderer(device: device, metrics: initialMetrics)
         }
