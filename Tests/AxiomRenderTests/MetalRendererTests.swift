@@ -1,5 +1,5 @@
 import AxiomCore
-import AxiomRender
+@testable import AxiomRender
 import CoreGraphics
 import Metal
 import XCTest
@@ -85,11 +85,13 @@ final class MetalRendererTests: XCTestCase {
         let hiddenCarets = hiddenCursorFrame.rects.filter { $0.color == theme.cursor.simd }
         XCTAssertEqual(visibleCarets.count, 1)
         XCTAssertEqual(hiddenCarets.count, 0)
+        XCTAssertEqual(visibleCarets[0].origin.y, Float(viewport.topPadding))
         XCTAssertEqual(visibleCarets[0].size.x, 2.0, accuracy: 0.001)
         XCTAssertEqual(visibleCarets[0].size.y, Float(metrics.lineHeightPoints), accuracy: 0.001)
 
         let selectionRects = visibleFrame.rects.filter { $0.color == theme.selection.simd }
         XCTAssertEqual(selectionRects.count, 1)
+        XCTAssertEqual(selectionRects[0].origin.y, Float(viewport.topPadding))
         XCTAssertEqual(
             selectionRects[0].size.x,
             Float(5.0 * metrics.cellWidthPoints),
@@ -173,6 +175,82 @@ final class MetalRendererTests: XCTestCase {
     }
 
     @MainActor
+    func testGraphemeClustersUseShapedAdvancesAndColorRuns() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics()
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let prefixes = ["e\u{0301}", "❤️", "👨‍👩‍👧‍👦", "🇺🇸", "1️⃣"]
+        let document = TextDocument(text: prefixes.map { $0 + "X" }.joined(separator: "\n"))
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 500, height: 300), metrics: metrics, showLineNumbers: false
+        )
+        let frame = FrameInstanceBuilder.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+        XCTAssertEqual(frame.glyphs.count, prefixes.count * 2)
+        let xBearing = Float(atlas.glyph(for: GlyphKey(text: "X")).bearingX) / Float(metrics.backingScaleFactor)
+        for index in prefixes.indices {
+            let cluster = frame.glyphs[2 * index]
+            let following = frame.glyphs[2 * index + 1]
+            let columns = index == 0 ? 1 : 2
+            let rect = viewport.screenRect(forLine: index, columnRange: columns..<(columns + 1), lineCount: prefixes.count)
+            XCTAssertEqual(cluster.isColorGlyph, index == 0 ? 0 : 1, "Color for \(prefixes[index])")
+            XCTAssertEqual(following.origin.x, Float(rect.x) + xBearing, accuracy: 0.01)
+        }
+    }
+
+    @MainActor
+    func testFrameGlyphsKeepTheirTexelsAcrossAtlasGrowthAndOverflow() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics()
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 800, height: 100), metrics: metrics, showLineNumbers: false
+        )
+        let key = GlyphKey(text: "A")
+        let referenceAtlas = GlyphAtlas(device: device, metrics: metrics, initialDimension: 64)
+        let reference = referenceAtlas.glyph(for: key)
+        let expected = glyphPixels(in: referenceAtlas.texture, min: reference.uvMin, max: reference.uvMax)
+        XCTAssertTrue(expected.contains { $0 != 0 })
+        let document = TextDocument(text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789漢字語界天地")
+        for maximum in [64, 256] {
+            let atlas = GlyphAtlas(device: device, metrics: metrics, initialDimension: 64, maxDimension: maximum)
+            let frame = FrameInstanceBuilder.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+            let first = try XCTUnwrap(frame.glyphs.first)
+            XCTAssertEqual(frame.glyphs.count, document.rope.toString().count)
+            XCTAssertEqual(first.uvMax, atlas.glyph(for: key).uvMax)
+            let firstTexture = frame.atlasTextures[Int(first.atlasPage)]
+            if maximum == 64 {
+                XCTAssertGreaterThan(frame.atlasTextures.count, 1)
+                _ = FrameInstanceBuilder.build(
+                    document: TextDocument(text: "z"), viewport: viewport, theme: .axiomDark, atlas: atlas
+                )
+            } else {
+                XCTAssertGreaterThan(firstTexture.width, 64)
+            }
+            XCTAssertEqual(glyphPixels(in: firstTexture, min: first.uvMin, max: first.uvMax), expected)
+        }
+
+        let oversized = GlyphAtlas(
+            device: device, metrics: FontMetrics(pointSize: 150), initialDimension: 64, maxDimension: 64
+        )
+        XCTAssertEqual(oversized.glyph(for: key).pixelWidth, 0)
+    }
+
+    private func glyphPixels(in texture: MTLTexture, min: SIMD2<Float>, max: SIMD2<Float>) -> [UInt8] {
+        let dimension = Float(texture.width)
+        let x = Int((min.x * dimension).rounded())
+        let y = Int((min.y * dimension).rounded())
+        let width = Int((max.x * dimension).rounded()) - x
+        let height = Int((max.y * dimension).rounded()) - y
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            guard let address = buffer.baseAddress else { return }
+            texture.getBytes(
+                address, bytesPerRow: width * 4, from: MTLRegionMake2D(x, y, width, height), mipmapLevel: 0
+            )
+        }
+        return bytes
+    }
+
+    @MainActor
     func testMetalEditorRendererOffscreenProducesDistinctRegions() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw XCTSkip("No Metal device available")
@@ -248,7 +326,8 @@ final class MetalRendererTests: XCTestCase {
         let backgroundPx = bgraPixel(x: texture.width - 10, y: texture.height - 10)
 
         let textOriginPx = Int(round(viewport.textAreaOriginX(lineCount: document.rope.lineCount) * metrics.backingScaleFactor))
-        let cursorPx = bgraPixel(x: textOriginPx + 1, y: Int(metrics.lineHeightPixels / 2))
+        let paddingPixels = Int(viewport.topPadding * metrics.backingScaleFactor)
+        let cursorPx = bgraPixel(x: textOriginPx + 1, y: paddingPixels + metrics.lineHeightPixels / 2)
 
         XCTAssertTrue(
             colorsClose(gutterPx, expectedBGRA(theme.gutterBackground)),
@@ -265,12 +344,12 @@ final class MetalRendererTests: XCTestCase {
 
         let glyphRegionStartX = textOriginPx + 2 * scale
         let glyphRegionEndX = min(texture.width, textOriginPx + metrics.cellWidthPixels * 6)
-        let glyphRegionEndY = min(texture.height, metrics.lineHeightPixels)
+        let glyphRegionEndY = min(texture.height, paddingPixels + metrics.lineHeightPixels)
         let highlightBGRA = expectedBGRA(theme.currentLineHighlight)
         let cursorBGRA = expectedBGRA(theme.cursor)
 
         var litGlyphPixels = 0
-        for y in 0..<glyphRegionEndY {
+        for y in paddingPixels..<glyphRegionEndY {
             for x in glyphRegionStartX..<glyphRegionEndX {
                 let px = bgraPixel(x: x, y: y)
                 if !colorsClose(px, highlightBGRA, tolerance: 4)
