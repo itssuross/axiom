@@ -9,12 +9,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     private static let defaultWindowSize = NSSize(width: 1200, height: 780)
 
     public let workspace: WorkspaceController
+    public let commandRegistry: CommandRegistry
     public let sidebarContainerViewController: SidebarContainerViewController
     public let splitContainerViewController: SplitContainerViewController
     public let terminalPanelController: TerminalPanelViewController
     public var workspaceSessionID: String
     public var sessionStore: WorkspaceSessionStore
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
+    public var onRequestShowSettings: (() -> Void)?
+    public var onRequestNewWindow: (() -> Void)?
 
     public var isSidebarVisible: Bool {
         !sidebarSplitItem.isCollapsed
@@ -87,11 +90,29 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             self?.applyCodeAction(action)
         }
     }()
+    private lazy var commandPaletteController: CommandPaletteController = {
+        CommandPaletteController { [weak self] commandID in
+            self?.executeCommand(id: commandID)
+        }
+    }()
+    private lazy var renameSymbolPopoverController: RenameSymbolPopoverController = {
+        RenameSymbolPopoverController { [weak self] newName in
+            self?.performRename(to: newName)
+        }
+    }()
+    private lazy var referencesPaletteController: ReferencesPaletteController = {
+        ReferencesPaletteController { [weak self] location in
+            self?.handleReferenceSelection(location)
+        }
+    }()
     private var completionGeneration: UInt64 = 0
     private var hoverGeneration: UInt64 = 0
     private var definitionGeneration: UInt64 = 0
     private var symbolGeneration: UInt64 = 0
     private var codeActionGeneration: UInt64 = 0
+    private var renameGeneration: UInt64 = 0
+    private var referencesGeneration: UInt64 = 0
+    private var pendingRenameContext: (url: URL, position: LSPPosition)?
     private var suppressCompletionDismissOnNextSelectionChange = false
     private var pendingSessionSaveWorkItem: DispatchWorkItem?
     private var isRestoringSession = false
@@ -100,9 +121,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public init(
         workspace: WorkspaceController = WorkspaceController(),
         workspaceSessionID: String = UUID().uuidString,
-        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore()
+        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore(),
+        commandRegistry: CommandRegistry = CommandRegistry()
     ) {
         self.workspace = workspace
+        self.commandRegistry = commandRegistry
         self.workspaceSessionID = workspaceSessionID
         self.sessionStore = sessionStore
         let initialRect = NSRect(origin: .zero, size: Self.defaultWindowSize)
@@ -407,6 +430,240 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
     }
 
+    public func showCommandPalette() {
+        dismissIntelligencePopups()
+        commandPaletteController.present(
+            commands: commandRegistry.allCommands(),
+            relativeTo: window,
+            theme: workspace.theme
+        )
+    }
+
+    public func renameSymbolAtCaret() {
+        dismissIntelligencePopups()
+        guard let activePane = activePaneViewController else { return }
+        let active = workspace.activeEditor
+        guard let url = active.fileURL?.standardizedFileURL else { return }
+
+        let targetPaneID = activePane.paneID
+        let position = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let fallbackIdentifier = Self.identifierAtPrimaryCaret(in: active.document)
+        let manager = workspace.lspManager
+
+        renameGeneration &+= 1
+        let generation = renameGeneration
+
+        Task { [weak self] in
+            let prepared = await manager.prepareRename(
+                for: url,
+                line: position.line,
+                character: position.character
+            )
+            await MainActor.run {
+                guard let self,
+                      self.renameGeneration == generation,
+                      self.workspace.activePaneID == targetPaneID,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url,
+                      let pane = self.activePaneViewController
+                else {
+                    return
+                }
+
+                let initialName: String
+                if let placeholder = prepared?.placeholder, !placeholder.isEmpty {
+                    initialName = placeholder
+                } else if let preparedRange = prepared?.range,
+                          let extracted = Self.text(in: preparedRange, of: self.workspace.activeEditor.document.rope),
+                          !extracted.isEmpty
+                {
+                    initialName = extracted
+                } else {
+                    initialName = fallbackIdentifier
+                }
+
+                self.pendingRenameContext = (url: url, position: position)
+                self.renameSymbolPopoverController.show(
+                    initialName: initialName,
+                    relativeTo: pane.editorView.primaryCaretViewRect(),
+                    of: pane.editorView,
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
+    public func findReferencesAtCaret() {
+        dismissIntelligencePopups()
+        let active = workspace.activeEditor
+        guard let url = active.fileURL?.standardizedFileURL else { return }
+
+        let position = Self.lspPosition(forPrimaryCaretIn: active.document)
+        let manager = workspace.lspManager
+
+        referencesGeneration &+= 1
+        let generation = referencesGeneration
+
+        Task { [weak self] in
+            let locations = await manager.references(
+                for: url,
+                line: position.line,
+                character: position.character,
+                includeDeclaration: true
+            )
+            await MainActor.run {
+                guard let self,
+                      self.referencesGeneration == generation,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url
+                else {
+                    return
+                }
+                self.referencesPaletteController.present(
+                    locations: locations,
+                    relativeTo: self.window,
+                    workspaceRootURL: self.workspace.rootURL,
+                    linePreviewProvider: { [weak self] fileURL, lineIndex in
+                        self?.openBufferLinePreview(for: fileURL, lineIndex: lineIndex)
+                    },
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
+    public func formatDocument() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.workspace.formatActiveDocument()
+            self.splitContainerViewController.reloadAllPaneEditorViews()
+            self.syncWindowMetadata()
+        }
+    }
+
+    @discardableResult
+    public func executeCommand(id commandID: String) -> Bool {
+        switch commandID {
+        case "workbench.commandPalette":
+            showCommandPalette()
+        case "file.newTab":
+            newTab(nil)
+        case "file.newWindow":
+            if let onRequestNewWindow {
+                onRequestNewWindow()
+            } else {
+                NSApp?.sendAction(#selector(AppDelegate.newWindow(_:)), to: nil, from: self)
+            }
+        case "file.open":
+            openDocument(nil)
+        case "file.save":
+            saveDocument(nil)
+        case "file.saveAs":
+            saveDocumentAs(nil)
+        case "file.closeTab":
+            closeCurrentTab()
+        case "edit.undo":
+            undo(nil)
+        case "edit.redo":
+            redo(nil)
+        case "edit.toggleLineComment":
+            toggleLineComment()
+        case "edit.moveLineUp":
+            moveSelectedLinesUp()
+        case "edit.moveLineDown":
+            moveSelectedLinesDown()
+        case "edit.duplicateLineDown":
+            duplicateSelectedLinesDown()
+        case "editor.formatDocument":
+            formatDocument()
+        case "edit.find":
+            showFindInFile()
+        case "edit.replace":
+            showReplaceInFile()
+        case "edit.findNext":
+            findNextInFile()
+        case "edit.findPrevious":
+            findPreviousInFile()
+        case "edit.findInProject":
+            showProjectSearch()
+        case "selection.selectNextOccurrence":
+            selectNextOccurrence()
+        case "selection.selectAllOccurrences":
+            selectAllOccurrences()
+        case "view.explorer":
+            showExplorerSidebar()
+        case "view.search":
+            showProjectSearch()
+        case "view.sourceControl":
+            showSourceControl()
+        case "view.toggleSidebar":
+            toggleSidebar()
+        case "view.splitRight":
+            splitRight()
+        case "view.splitDown":
+            splitDown()
+        case "view.closePane":
+            closeActivePane()
+        case "view.focusNextPane":
+            focusNextPane()
+        case "view.focusPreviousPane":
+            focusPreviousPane()
+        case "view.nextTab":
+            workspace.selectNextTab()
+        case "view.previousTab":
+            workspace.selectPreviousTab()
+        case "view.toggleTheme":
+            toggleTheme(nil)
+        case "view.zoomIn":
+            zoomIn(nil)
+        case "view.zoomOut":
+            zoomOut(nil)
+        case "view.resetZoom":
+            resetZoom(nil)
+        case "navigation.quickOpen":
+            showQuickOpen()
+        case "navigation.nextDiagnostic":
+            jumpToNextDiagnostic()
+        case "navigation.previousDiagnostic":
+            jumpToPreviousDiagnostic()
+        case "lsp.triggerCompletion":
+            requestCompletion()
+        case "lsp.codeActions":
+            showCodeActions()
+        case "lsp.showHover":
+            requestHover()
+        case "lsp.goToDefinition":
+            requestDefinition()
+        case "lsp.findReferences":
+            findReferencesAtCaret()
+        case "lsp.renameSymbol":
+            renameSymbolAtCaret()
+        case "lsp.documentSymbols":
+            showDocumentSymbols()
+        case "lsp.workspaceSymbols":
+            showWorkspaceSymbols()
+        case "tasks.runBuild":
+            _ = runBuildTask()
+        case "tasks.runTest":
+            _ = runTestTask()
+        case "terminal.toggle":
+            toggleTerminal()
+        case "terminal.newTab":
+            newTerminalTab()
+        case "terminal.closeTab":
+            closeTerminalTab()
+        case "terminal.clear":
+            terminalPanelController.terminalView.clearTerminal()
+        case "app.settings":
+            if let onRequestShowSettings {
+                onRequestShowSettings()
+            } else {
+                NSApp?.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: self)
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
     public func showDocumentSymbols() {
         dismissIntelligencePopups()
         let active = workspace.activeEditor
@@ -611,6 +868,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         showQuickOpen()
     }
 
+    @objc public func showCommandPalette(_ sender: Any?) {
+        showCommandPalette()
+    }
+
+    @objc public func renameSymbolAtCaret(_ sender: Any?) {
+        renameSymbolAtCaret()
+    }
+
+    @objc public func findReferencesAtCaret(_ sender: Any?) {
+        findReferencesAtCaret()
+    }
+
+    @objc public func formatDocument(_ sender: Any?) {
+        formatDocument()
+    }
+
     @objc public func showDocumentSymbols(_ sender: Any?) {
         showDocumentSymbols()
     }
@@ -704,7 +977,25 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     @objc public func saveDocument(_ sender: Any?) {
-        _ = performSave(for: workspace.activeEditor)
+        let active = workspace.activeEditor
+        if active.fileURL == nil {
+            _ = performSaveAs(for: active)
+            return
+        }
+        if workspace.config.formatOnSave {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    _ = try await self.workspace.saveDocument(active)
+                    self.splitContainerViewController.reloadAllPaneEditorViews()
+                    self.syncWindowMetadata()
+                } catch {
+                    self.presentErrorAlert(title: "Unable to Save File", error: error)
+                }
+            }
+        } else {
+            _ = performSave(for: active)
+        }
     }
 
     @objc public func saveDocumentAs(_ sender: Any?) {
@@ -923,6 +1214,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         saveWorkspaceSessionNow()
         dismissIntelligencePopups()
         symbolPaletteController.dismiss()
+        commandPaletteController.dismiss()
+        referencesPaletteController.dismiss()
+        renameSymbolPopoverController.dismiss()
         codeActionPopoverController.dismiss()
         quickOpenController.close()
         terminalPanelController.shutdownAllSessions()
@@ -1010,6 +1304,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             guard changedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
             self.codeActionPopoverController.dismiss()
+            self.renameSymbolPopoverController.dismiss()
             if self.suppressCompletionDismissOnNextSelectionChange {
                 self.suppressCompletionDismissOnNextSelectionChange = false
             } else if self.completionPopupController.isVisible {
@@ -1025,6 +1320,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             guard editedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
             self.codeActionPopoverController.dismiss()
+            self.renameSymbolPopoverController.dismiss()
             if self.completionPopupController.isVisible {
                 self.suppressCompletionDismissOnNextSelectionChange = true
                 let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
@@ -1089,6 +1385,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             }
             if self.symbolPaletteController.isPresented && event.keyCode == 53 {
                 self.symbolPaletteController.dismiss()
+                return true
+            }
+            if self.commandPaletteController.isPresented && event.keyCode == 53 {
+                self.commandPaletteController.dismiss()
+                return true
+            }
+            if self.referencesPaletteController.isPresented && event.keyCode == 53 {
+                self.referencesPaletteController.dismiss()
+                return true
+            }
+            if self.renameSymbolPopoverController.isShown && event.keyCode == 53 {
+                self.renameSymbolPopoverController.dismiss()
                 return true
             }
             if self.hoverPopoverController.isShown && event.keyCode == 53 {
@@ -1277,9 +1585,100 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         hoverGeneration &+= 1
         symbolGeneration &+= 1
         codeActionGeneration &+= 1
+        renameGeneration &+= 1
+        referencesGeneration &+= 1
+        pendingRenameContext = nil
         completionPopupController.dismiss()
         hoverPopoverController.dismiss()
         codeActionPopoverController.dismiss()
+        renameSymbolPopoverController.dismiss()
+    }
+
+    private func performRename(to newName: String) {
+        guard let context = pendingRenameContext else { return }
+        pendingRenameContext = nil
+        let manager = workspace.lspManager
+        renameGeneration &+= 1
+        let generation = renameGeneration
+
+        Task { [weak self] in
+            let edit = await manager.rename(
+                for: context.url,
+                line: context.position.line,
+                character: context.position.character,
+                newName: newName
+            )
+            await MainActor.run {
+                guard let self, self.renameGeneration == generation else { return }
+                if let edit {
+                    self.workspace.applyWorkspaceEdit(edit)
+                    self.splitContainerViewController.reloadAllPaneEditorViews()
+                    self.syncWindowMetadata()
+                }
+                self.activePaneViewController?.focusEditor()
+            }
+        }
+    }
+
+    private func handleReferenceSelection(_ location: LSPLocation) {
+        guard let targetURL = LSPURI.toFileURL(location.uri) else { return }
+        if workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
+            openFile(at: targetURL)
+        }
+        guard let pane = activePaneViewController else { return }
+        pane.editorView.reveal(
+            line: location.range.start.line,
+            character: location.range.start.character
+        )
+        pane.focusEditor()
+    }
+
+    private func openBufferLinePreview(for url: URL, lineIndex: Int) -> String? {
+        let standardized = url.standardizedFileURL
+        guard let editor = workspace.allEditors.first(where: { $0.fileURL?.standardizedFileURL == standardized }) else {
+            return nil
+        }
+        let rope = editor.document.rope
+        guard lineIndex >= 0, lineIndex < rope.lineCount else { return nil }
+        return rope.line(at: lineIndex)
+    }
+
+    private static func identifierAtPrimaryCaret(in document: TextDocument) -> String {
+        let rope = document.rope
+        let head = min(max(document.selections.primary.head, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: head)
+        let lineText = rope.line(at: point.line)
+        let bytes = Array(lineText.utf8)
+        let col = min(max(point.utf8Column, 0), bytes.count)
+
+        func isIdentByte(_ byte: UInt8) -> Bool {
+            (byte >= 65 && byte <= 90)
+                || (byte >= 97 && byte <= 122)
+                || (byte >= 48 && byte <= 57)
+                || byte == 95
+        }
+
+        var start = col
+        while start > 0 && isIdentByte(bytes[start - 1]) {
+            start -= 1
+        }
+        var end = col
+        while end < bytes.count && isIdentByte(bytes[end]) {
+            end += 1
+        }
+        guard start < end else { return "" }
+        return String(decoding: bytes[start..<end], as: UTF8.self)
+    }
+
+    private static func text(in range: LSPRange, of rope: Rope) -> String? {
+        let startPoint = textPoint(for: range.start, in: rope)
+        let endPoint = textPoint(for: range.end, in: rope)
+        let startOffset = rope.byteOffset(for: startPoint)
+        let endOffset = rope.byteOffset(for: endPoint)
+        guard startOffset < endOffset, endOffset <= rope.byteCount else {
+            return nil
+        }
+        return rope.slice(byteRange: startOffset..<endOffset)
     }
 
     private func handleSymbolSelection(_ selection: SymbolPalettePanelController.SelectionResult) {
