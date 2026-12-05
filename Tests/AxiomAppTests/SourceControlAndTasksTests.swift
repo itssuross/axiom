@@ -31,13 +31,52 @@ final class SourceControlAndTasksTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " ")) failed")
     }
 
+    func testCommitControlsAndFeedbackFitTheDefaultSidebarWidth() throws {
+        let controller = SourceControlViewController()
+        let view = controller.view
+        view.layoutSubtreeIfNeeded()
+        let elements = descendants(of: view)
+        let commit = try XCTUnwrap(elements.compactMap { $0 as? NSButton }.first { $0.title == "Commit" })
+        let placeholder = try XCTUnwrap(elements.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Commit message" })
+        let feedback = try XCTUnwrap(elements.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "Open a Git repository folder to manage changes." })
+        let input = try XCTUnwrap(placeholder.enclosingScrollView)
+        XCTAssertEqual(commit.frame.minX, input.frame.minX, accuracy: 1)
+        XCTAssertEqual(commit.frame.width, input.frame.width, accuracy: 1)
+        XCTAssertEqual(feedback.frame.width, input.frame.width, accuracy: 1)
+        let requiredHeight = try XCTUnwrap(feedback.cell).cellSize(forBounds:
+            NSRect(x: 0, y: 0, width: feedback.frame.width, height: 200)).height
+        XCTAssertGreaterThanOrEqual(feedback.frame.height + 1, requiredHeight)
+        XCTAssertFalse(placeholder.isHidden)
+        controller.commitMessage = "Fix layout"
+        XCTAssertTrue(placeholder.isHidden)
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    private func verifyChangeRow(in controller: SourceControlViewController, at index: Int, staged: Bool) throws {
+        let row = try XCTUnwrap(controller.tableView(controller.tableView, viewFor: nil, row: index))
+        row.frame.size = CGSize(width: FileTreeSidebarViewController.defaultWidth, height: 24)
+        row.layoutSubtreeIfNeeded()
+        let elements = descendants(of: row)
+        let label = try XCTUnwrap(elements.compactMap { $0 as? NSTextField }.first { $0.stringValue == "main.swift" })
+        XCTAssertEqual(label.toolTip, "Sources/Feature/main.swift")
+        if staged {
+            let unstage = try XCTUnwrap(elements.compactMap { $0 as? NSButton }.first { $0.title == "Unstage" })
+            XCTAssertEqual(unstage.convert(unstage.bounds, to: row).maxX, row.bounds.maxX - 6, accuracy: 1)
+        }
+    }
+
     func testSourceControlStatusStageUnstageCommitAndDiffPreview() async throws {
         let repoURL = try makeTemporaryGitRepository()
         defer { try? FileManager.default.removeItem(at: repoURL) }
 
-        let trackedURL = repoURL.appending(path: "main.swift")
+        let trackedURL = repoURL.appending(path: "Sources/Feature/main.swift")
+        try FileManager.default.createDirectory(at: trackedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "let value = 1\n".write(to: trackedURL, atomically: true, encoding: .utf8)
-        try runGit(["add", "main.swift"], in: repoURL)
+        try runGit(["add", "Sources/Feature/main.swift"], in: repoURL)
         try runGit(["commit", "-m", "Initial commit"], in: repoURL)
 
         try "let value = 2\nlet next = 3\n".write(to: trackedURL, atomically: true, encoding: .utf8)
@@ -61,6 +100,7 @@ final class SourceControlAndTasksTests: XCTestCase {
         XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 4)
         XCTAssertFalse(controller.isCommitButtonEnabled)
 
+        try verifyChangeRow(in: controller, at: 1, staged: false)
         let unstagedChange = try XCTUnwrap(controller.currentStatus?.unstaged.first)
         await controller.loadDiff(for: unstagedChange)
         XCTAssertTrue(controller.diffPreviewText.contains("-let value = 1"))
@@ -72,6 +112,7 @@ final class SourceControlAndTasksTests: XCTestCase {
         XCTAssertEqual(controller.currentStatus?.unstaged.count, 0)
         XCTAssertFalse(controller.isCommitButtonEnabled)
 
+        try verifyChangeRow(in: controller, at: 1, staged: true)
         let stagedChange = try XCTUnwrap(controller.currentStatus?.staged.first)
         await controller.loadDiff(for: stagedChange)
         XCTAssertTrue(controller.diffPreviewText.contains("+let next = 3"))
