@@ -116,6 +116,77 @@ public actor LSPWorkspaceManager {
         return try await client.definition(uri: uri, position: position)
     }
 
+    public func documentSymbols(for url: URL) async -> [LSPDocumentSymbol] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return (try? await client.documentSymbols(uri: uri)) ?? []
+    }
+
+    public func workspaceSymbols(query: String, in workspaceURL: URL?) async -> [LSPWorkspaceSymbol] {
+        if let workspaceURL {
+            let requested = workspaceURL.standardizedFileURL.path
+            let current = rootURL.standardizedFileURL.path
+            if requested != current && !requested.hasPrefix(current + "/") {
+                return []
+            }
+        }
+
+        let orderedClients = clients
+            .sorted { Self.lspLanguageID(for: $0.key) < Self.lspLanguageID(for: $1.key) }
+            .map(\.value)
+
+        var merged: [LSPWorkspaceSymbol] = []
+        var seenIDs: Set<String> = []
+
+        for client in orderedClients {
+            let symbols = (try? await client.workspaceSymbols(query: query)) ?? []
+            for symbol in symbols where seenIDs.insert(symbol.id).inserted {
+                merged.append(symbol)
+            }
+        }
+
+        return merged.sorted { lhs, rhs in
+            if lhs.uri != rhs.uri {
+                return lhs.uri < rhs.uri
+            }
+            if lhs.range.start.line != rhs.range.start.line {
+                return lhs.range.start.line < rhs.range.start.line
+            }
+            if lhs.range.start.character != rhs.range.start.character {
+                return lhs.range.start.character < rhs.range.start.character
+            }
+            return lhs.name < rhs.name
+        }
+    }
+
+    public func codeActions(
+        for url: URL,
+        range: LSPRange,
+        diagnostics: [LSPDiagnostic] = []
+    ) async -> [LSPCodeAction] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return []
+        }
+        return (try? await client.codeActions(uri: uri, range: range, diagnostics: diagnostics)) ?? []
+    }
+
+    public func executeCommand(for url: URL, command: String, argumentsJSON: [String]?) async {
+        let uri = LSPURI.fromFileURL(url)
+        guard let doc = openDocuments[uri],
+              let client = await activeClient(for: doc.language)
+        else {
+            return
+        }
+        try? await client.executeCommand(command: command, argumentsJSON: argumentsJSON)
+    }
+
     public func shutdownAll() async {
         isShuttingDown = true
         defer { isShuttingDown = false }
