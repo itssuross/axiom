@@ -18,6 +18,8 @@ public struct TerminalSnapshot: Sendable, Equatable {
     public let scrollbackCount: Int
     public let title: String?
     public let bracketedPasteEnabled: Bool
+    public let viewportScrollOffset: Int
+    public let isAlternateScreen: Bool
 
     public init(
         columns: Int,
@@ -26,7 +28,9 @@ public struct TerminalSnapshot: Sendable, Equatable {
         cursor: TerminalCursorState,
         scrollbackCount: Int,
         title: String?,
-        bracketedPasteEnabled: Bool
+        bracketedPasteEnabled: Bool,
+        viewportScrollOffset: Int = 0,
+        isAlternateScreen: Bool = false
     ) {
         self.columns = columns
         self.rows = rows
@@ -35,6 +39,8 @@ public struct TerminalSnapshot: Sendable, Equatable {
         self.scrollbackCount = scrollbackCount
         self.title = title
         self.bracketedPasteEnabled = bracketedPasteEnabled
+        self.viewportScrollOffset = viewportScrollOffset
+        self.isAlternateScreen = isAlternateScreen
     }
 }
 
@@ -270,18 +276,65 @@ public final class PTYSession: Sendable {
         }
     }
 
+    public var viewportScrollOffset: Int {
+        state.withLock { $0.grid.viewportScrollOffset }
+    }
+
+    public var isAlternateScreen: Bool {
+        state.withLock { $0.grid.isAlternateScreen }
+    }
+
+    public func scrollViewport(byDeltaLines delta: Int) {
+        state.withLock { $0.grid.scrollViewport(byDeltaLines: delta) }
+    }
+
+    public func scrollToBottom() {
+        state.withLock { $0.grid.scrollToBottom() }
+    }
+
+    public func clearScrollback() {
+        state.withLock { $0.grid.clearScrollback() }
+    }
+
     public func snapshot(scrollbackOffset: Int = 0) -> TerminalSnapshot {
+        state.withLock { Self.makeSnapshot($0, scrollbackOffset: scrollbackOffset) }
+    }
+
+    public func viewportSnapshot() -> TerminalSnapshot {
+        state.withLock { Self.makeSnapshot($0, scrollbackOffset: $0.grid.viewportScrollOffset) }
+    }
+
+    public func selectionRows(
+        _ relativeRows: ClosedRange<Int>,
+        isAlternateScreen: Bool
+    ) -> [[TerminalCell]]? {
         state.withLock { s in
-            TerminalSnapshot(
-                columns: s.grid.columns,
-                rows: s.grid.rows,
-                cells: s.grid.visibleRows(scrollbackOffset: scrollbackOffset),
-                cursor: s.grid.cursor,
-                scrollbackCount: s.grid.scrollbackCount,
-                title: s.parser.title,
-                bracketedPasteEnabled: s.parser.bracketedPasteEnabled
-            )
+            guard s.grid.isAlternateScreen == isAlternateScreen,
+                  relativeRows.lowerBound >= -s.grid.scrollbackCount,
+                  relativeRows.upperBound < s.grid.rows
+            else { return nil }
+
+            return relativeRows.map { row in
+                // Relative rows before the live grid are addressed through the top of the viewport.
+                s.grid.visibleRow(max(0, row), scrollbackOffset: max(0, -row))
+            }
         }
+    }
+
+    private static func makeSnapshot(_ state: State, scrollbackOffset: Int) -> TerminalSnapshot {
+        let grid = state.grid
+        let offset = min(max(0, scrollbackOffset), grid.scrollbackCount)
+        return TerminalSnapshot(
+            columns: grid.columns,
+            rows: grid.rows,
+            cells: grid.visibleRows(scrollbackOffset: offset),
+            cursor: grid.cursor,
+            scrollbackCount: grid.scrollbackCount,
+            title: state.parser.title,
+            bracketedPasteEnabled: state.parser.bracketedPasteEnabled,
+            viewportScrollOffset: offset,
+            isAlternateScreen: grid.isAlternateScreen
+        )
     }
 
     public func terminate() {
