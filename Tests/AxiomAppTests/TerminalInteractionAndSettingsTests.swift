@@ -10,6 +10,69 @@ import XCTest
 final class TerminalInteractionAndSettingsTests: XCTestCase {
     private let metrics = FontMetrics(terminalConfig: .default)
 
+    private final class BackingScaleWindow: NSWindow {
+        var simulatedScale: CGFloat = 2
+        override var backingScaleFactor: CGFloat { simulatedScale }
+    }
+
+    func testBackingScaleChangeResizesSessionBeforeRendering() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MetalTerminalRenderer(device: device, metrics: metrics)
+        let size = CGSize(width: 800, height: 1_000)
+        let retina = renderer.gridDimensions(for: size)
+        renderer.syncBackingScaleFactor(1)
+        let standard = renderer.gridDimensions(for: size)
+        XCTAssertNotEqual(retina.rows, standard.rows)
+
+        let terminal = TerminalView(frame: CGRect(origin: .zero, size: size))
+        let window = BackingScaleWindow(
+            contentRect: terminal.frame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.contentView = terminal
+        let session = PTYSession()
+        terminal.session = session
+        XCTAssertEqual(session.snapshot().rows, retina.rows)
+
+        window.simulatedScale = 1
+        terminal.viewDidChangeBackingProperties()
+        XCTAssertEqual(session.snapshot().rows, standard.rows)
+        XCTAssertEqual(session.snapshot().columns, standard.columns)
+    }
+
+    func testSelectionStaysOnHistoryLineWhilePTYScrolls() throws {
+        let terminal = TerminalView(frame: CGRect(
+            x: 0, y: 0,
+            width: 16 + 20.5 * metrics.cellWidthPoints,
+            height: 16 + 3.5 * metrics.lineHeightPoints
+        ))
+        let session = PTYSession(
+            executable: "/bin/sh",
+            arguments: ["-c", #"stty -echo; printf 'first\nbeta\nthird\nfourth\nfifth'; read -r line; printf '\nsixth\nseventh'"#],
+            environment: [:]
+        )
+        defer { session.terminate() }
+        terminal.session = session
+        let initial = expectation(description: "Initial output scrolls the grid")
+        terminal.onSessionOutput = {
+            if session.snapshot().liveRow >= 2 {
+                terminal.onSessionOutput = nil
+                initial.fulfill()
+            }
+        }
+        try session.start()
+        wait(for: [initial], timeout: 5)
+        try scroll(terminal, units: .line, delta: 1)
+        terminal.mouseDown(with: try mouse(.leftMouseDown, in: terminal, row: 0, column: 1, clicks: 2))
+        XCTAssertEqual(terminal.selectedText(), "beta")
+
+        let exited = expectation(description: "More output arrives and scrolls the grid")
+        session.onExit = { _ in exited.fulfill() }
+        session.write("\n")
+        wait(for: [exited], timeout: 5)
+        XCTAssertEqual(session.snapshot().liveRow, 4)
+        XCTAssertEqual(terminal.selectedText(), "beta")
+    }
+
     func testWheelClampsAndKeyboardInputReturnsToBottom() throws {
         let terminal = try makeTerminal()
         let session = try XCTUnwrap(terminal.session)
