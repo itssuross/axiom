@@ -35,6 +35,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         sidebarContainerViewController.sourceControlViewController
     }
 
+    public var problemsPanelController: ProblemsPanelViewController {
+        terminalPanelController.problemsPanelController
+    }
+
     public var activePaneViewController: EditorPaneViewController? {
         splitContainerViewController.paneViewController(for: workspace.activePaneID)
     }
@@ -199,8 +203,17 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         terminalPanelController.onOpenFileLocation = { [weak self] location in
             self?.openFileLocation(location)
         }
+        terminalPanelController.problemsPanelController.onSelectProblem = { [weak self] url, range in
+            self?.openProblemLocation(url: url, range: range)
+        }
         sidebarContainerViewController.fileTreeViewController.onOpenFile = { [weak self] url in
             self?.openFile(at: url)
+        }
+        sidebarContainerViewController.fileTreeViewController.onItemRenamed = { [weak self] oldURL, newURL in
+            self?.workspace.handleFileRenamed(from: oldURL, to: newURL)
+        }
+        sidebarContainerViewController.fileTreeViewController.onItemTrashed = { [weak self] url in
+            self?.workspace.handleFileTrashed(at: url)
         }
         sidebarContainerViewController.searchViewController.onSelectMatch = { [weak self] match in
             self?.openSearchMatch(match)
@@ -270,30 +283,47 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     public func toggleTerminal() {
-        if terminalSplitItem.isCollapsed {
+        if terminalSplitItem.isCollapsed || terminalPanelController.activeMode != .terminal {
             showTerminal()
         } else {
             hideTerminal()
         }
     }
 
-    public func showTerminal() {
-        let wasCollapsed = terminalSplitItem.isCollapsed
-        if wasCollapsed {
-            terminalSplitItem.isCollapsed = false
-            let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
-            if totalHeight > TerminalPanelViewController.defaultHeight + 120 {
-                editorTerminalSplitViewController.splitView.setPosition(
-                    totalHeight - TerminalPanelViewController.defaultHeight,
-                    ofDividerAt: 0
-                )
-            }
+    public func toggleProblemsPanel() {
+        if terminalSplitItem.isCollapsed || terminalPanelController.activeMode != .problems {
+            showProblemsPanel()
+        } else {
+            hideTerminal()
         }
+    }
+
+    public func showProblemsPanel() {
+        expandBottomPanelIfNeeded()
+        terminalPanelController.showProblems()
+        scheduleDebouncedSessionSave()
+    }
+
+    public func showTerminal() {
+        expandBottomPanelIfNeeded()
+        terminalPanelController.showTerminal()
         if !terminalPanelController.hasActiveSessions {
             terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
         }
         terminalPanelController.focusTerminal()
         scheduleDebouncedSessionSave()
+    }
+
+    private func expandBottomPanelIfNeeded() {
+        guard terminalSplitItem.isCollapsed else { return }
+        terminalSplitItem.isCollapsed = false
+        let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
+        if totalHeight > TerminalPanelViewController.defaultHeight + 120 {
+            editorTerminalSplitViewController.splitView.setPosition(
+                totalHeight - TerminalPanelViewController.defaultHeight,
+                ofDividerAt: 0
+            )
+        }
     }
 
     public func hideTerminal() {
@@ -305,16 +335,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     public func newTerminalTab() {
-        if terminalSplitItem.isCollapsed {
-            terminalSplitItem.isCollapsed = false
-            let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
-            if totalHeight > TerminalPanelViewController.defaultHeight + 120 {
-                editorTerminalSplitViewController.splitView.setPosition(
-                    totalHeight - TerminalPanelViewController.defaultHeight,
-                    ofDividerAt: 0
-                )
-            }
-        }
+        expandBottomPanelIfNeeded()
+        terminalPanelController.showTerminal()
         terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
         terminalPanelController.focusTerminal()
         scheduleDebouncedSessionSave()
@@ -594,6 +616,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             showProjectSearch()
         case "view.sourceControl":
             showSourceControl()
+        case "view.problems":
+            toggleProblemsPanel()
         case "view.toggleSidebar":
             toggleSidebar()
         case "view.splitRight":
@@ -906,6 +930,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func showSourceControl(_ sender: Any?) {
         showSourceControl()
+    }
+
+    @objc public func toggleProblemsPanel(_ sender: Any?) {
+        toggleProblemsPanel()
     }
 
     @objc public func runBuildTask(_ sender: Any?) {
@@ -1238,6 +1266,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         scheduleDebouncedSessionSave()
     }
 
+    private func openProblemLocation(url: URL, range: LSPRange) {
+        if workspace.activeEditor.fileURL?.standardizedFileURL != url.standardizedFileURL {
+            openFile(at: url)
+        }
+        guard let pane = activePaneViewController else { return }
+        pane.editorView.reveal(line: range.start.line, character: range.start.character)
+        pane.focusEditor()
+    }
+
     private func openSearchMatch(_ match: SearchMatch) {
         openFile(at: match.fileURL)
         guard let pane = activePaneViewController else { return }
@@ -1487,6 +1524,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
         terminalPanelController.defaultWorkingDirectory = workspace.rootURL
         terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
+        terminalPanelController.updateDiagnostics(
+            workspace.diagnosticsByURL,
+            workspaceRoot: workspace.rootURL
+        )
         splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
         scheduleDebouncedSessionSave()
