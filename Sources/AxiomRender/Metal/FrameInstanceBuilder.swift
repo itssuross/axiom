@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomFS
 import AxiomLSP
 import AxiomSyntax
 import CoreGraphics
@@ -84,6 +85,8 @@ public struct FrameInstances: Sendable, Equatable {
 public struct FrameInstanceBuilder {
     private static let caretWidthPoints: CGFloat = 2.0
     private static let diagnosticUnderlineHeightPoints: CGFloat = 3.0
+    private static let gitDiffBarWidthPoints: CGFloat = 3.0
+    private static let gitDeletedMarkerHeightPoints: CGFloat = 4.0
 
     public static func build(
         document: TextDocument,
@@ -92,7 +95,8 @@ public struct FrameInstanceBuilder {
         atlas: GlyphAtlas,
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
-        diagnostics: [LSPDiagnostic] = []
+        diagnostics: [LSPDiagnostic] = [],
+        gitLineStatuses: [Int: GitLineStatus] = [:]
     ) -> FrameInstances {
         let rope = document.rope
         let lineCount = rope.lineCount
@@ -290,6 +294,10 @@ public struct FrameInstanceBuilder {
                 )
             )
 
+            let diffBarX = max(0, gutterWidth - 4.0)
+            let diffBarWidth = Self.gitDiffBarWidthPoints
+            let deletedMarkerHeight = Self.gitDeletedMarkerHeightPoints
+
             for line in visibleRange {
                 let label = String(line + 1)
                 let color = activeLines.contains(line)
@@ -298,6 +306,44 @@ public struct FrameInstanceBuilder {
                 let lineTopY = CGFloat(line) * lineHeight - viewport.scrollOffset.y
                 let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
                 let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
+
+                if let lineStatus = gitLineStatuses[line] {
+                    switch lineStatus {
+                    case .added:
+                        gutterRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(lineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                color: theme.gitAdded.simd
+                            )
+                        )
+                    case .modified:
+                        gutterRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(lineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                color: theme.gitModified.simd
+                            )
+                        )
+                    case .deletedBelow:
+                        let markerY = lineTopY + max(0, lineHeight - deletedMarkerHeight)
+                        gutterRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(markerY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(deletedMarkerHeight)),
+                                color: theme.gitDeleted.simd
+                            )
+                        )
+                    case .deletedAbove:
+                        gutterRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(lineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(deletedMarkerHeight)),
+                                color: theme.gitDeleted.simd
+                            )
+                        )
+                    }
+                }
 
                 for (index, character) in label.enumerated() {
                     let entry = atlas.glyph(for: GlyphKey(text: String(character)))
