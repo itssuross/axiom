@@ -1,0 +1,84 @@
+# Keyboard Shortcuts
+
+Complete macOS keyboard shortcut reference for Axiom.
+
+## File
+
+| Action | Shortcut |
+| :--- | :--- |
+| New Tab | `Cmd+N` |
+| New Window | `Cmd+Shift+N` |
+| Open File or Folder | `Cmd+O` |
+| Save | `Cmd+S` |
+| Save As | `Cmd+Shift+S` |
+| Close Tab | `Cmd+W` |
+| Quit Axiom | `Cmd+Q` |
+
+## Edit
+
+| Action | Shortcut |
+| :--- | :--- |
+| Undo | `Cmd+Z` |
+| Redo | `Cmd+Shift+Z` |
+| Cut | `Cmd+X` |
+| Copy | `Cmd+C` |
+| Paste | `Cmd+V` |
+| Select All | `Cmd+A` |
+| Toggle Line Comment | `Cmd+/` |
+| Move Line Up | `Option+Up` |
+| Move Line Down | `Option+Down` |
+| Duplicate Line Down | `Option+Shift+Down` |
+
+## Navigation and Symbols
+
+| Action | Shortcut |
+| :--- | :--- |
+| Quick Open File | `Cmd+P` |
+| Go to Symbol in Document | `Cmd+Shift+O` |
+| Go to Symbol in Workspace | `Cmd+T` |
+| Quick Fix / Code Actions | `Cmd+.` |
+| Trigger Completion | `Ctrl+Space` (or `.`, `::`) |
+| Show Hover Documentation | `F1` |
+| Go to Definition | `F12` or `Cmd+Click` |
+| Next Diagnostic | `F8` |
+| Previous Diagnostic | `Shift+F8` |
+
+## Search and Multi-Cursor
+
+| Action | Shortcut |
+| :--- | :--- |
+| Find in File | `Cmd+F` |
+| Find and Replace in File | `Cmd+Option+F` |
+| Find Next Match | `Cmd+G` |
+| Find Previous Match | `Cmd+Shift+G` |
+| Project Search and Replace | `Cmd+Shift+F` |
+| Select Next Occurrence | `Cmd+D` |
+| Select All Occurrences | `Cmd+Shift+L` |
+| Add Cursor at Click | `Option+Click` |
+| Collapse to Primary Cursor | `Escape` |
+
+## View and Splits
+
+| Action | Shortcut |
+| :--- | :--- |
+| Toggle Sidebar | `Cmd+B` |
+| Focus Explorer Sidebar | `Cmd+1` |
+| Split Pane Right | `Cmd+\` |
+| Split Pane Down | `Cmd+Shift+\` |
+| Close Active Split Pane | `Cmd+Shift+W` |
+| Focus Previous Split Pane | `Cmd+Option+Left` |
+| Focus Next Split Pane | `Cmd+Option+Right` |
+| Previous Tab | `Cmd+Shift+[` |
+| Next Tab | `Cmd+Shift+]` |
+| Zoom In | `Cmd++` (`Cmd+=`) |
+| Zoom Out | `Cmd+-` |
+| Reset Zoom | `Cmd+0` |
+| Toggle Dark / Light Theme | `Cmd+Shift+T` |
+
+## Terminal
+
+| Action | Shortcut |
+| :--- | :--- |
+| Toggle Terminal Panel | `Cmd+J` or `` Ctrl+` `` |
+| New Terminal Session | `` Ctrl+Shift+` `` |
+| Clear Terminal Scrollback | `Cmd+K` |
