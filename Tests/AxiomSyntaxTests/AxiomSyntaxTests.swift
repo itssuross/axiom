@@ -219,4 +219,138 @@ final class AxiomSyntaxTests: XCTestCase {
         XCTAssertEqual(afterBlockEdit[11]?.first?.kind, .comment)
         XCTAssertEqual(afterBlockEdit[13]?.first?.kind, .keyword)
     }
+
+    func testCacheInvalidatesOnCanonicalEquivalentUTF8SpellingChange() {
+        let composed = "\"\u{00E9}\""
+        let decomposed = "\"e\u{0301}\""
+        XCTAssertEqual(composed, decomposed)
+        XCTAssertEqual(composed.utf8.count, 4)
+        XCTAssertEqual(decomposed.utf8.count, 5)
+
+        var forwardHighlighter = SyntaxHighlighter()
+        let composedCached = forwardHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(composed), language: .json)
+        let decomposedCached = forwardHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(decomposed), language: .json)
+        XCTAssertEqual(forwardHighlighter.lastLexedLineCount, 1)
+
+        var freshDecomposed = SyntaxHighlighter()
+        let decomposedFresh = freshDecomposed.tokens(forVisibleLines: 0..<1, in: Rope(decomposed), language: .json)
+        XCTAssertEqual(composedCached[0], [SyntaxToken(byteRange: 0..<4, kind: .string)])
+        XCTAssertEqual(decomposedCached[0], decomposedFresh[0])
+        XCTAssertEqual(decomposedCached[0], [SyntaxToken(byteRange: 0..<5, kind: .string)])
+
+        var reverseHighlighter = SyntaxHighlighter()
+        _ = reverseHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(decomposed), language: .json)
+        let composedAfterDecomposed = reverseHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(composed), language: .json)
+        XCTAssertEqual(reverseHighlighter.lastLexedLineCount, 1)
+
+        var freshComposed = SyntaxHighlighter()
+        let composedFresh = freshComposed.tokens(forVisibleLines: 0..<1, in: Rope(composed), language: .json)
+        XCTAssertEqual(composedAfterDecomposed[0], composedFresh[0])
+        XCTAssertEqual(composedAfterDecomposed[0], [SyntaxToken(byteRange: 0..<4, kind: .string)])
+
+        let orderA = "\"e\u{0323}\u{0301}\""
+        let orderB = "\"e\u{0301}\u{0323}\""
+        XCTAssertEqual(orderA, orderB)
+        XCTAssertEqual(orderA.utf8.count, orderB.utf8.count)
+        var sameLengthHighlighter = SyntaxHighlighter()
+        _ = sameLengthHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(orderA), language: .json)
+        _ = sameLengthHighlighter.tokens(forVisibleLines: 0..<1, in: Rope(orderB), language: .json)
+        XCTAssertEqual(sameLengthHighlighter.lastLexedLineCount, 1)
+    }
+
+    func testMarkdownFenceStaysOpenWhenDelimiterHasTrailingText() {
+        let (t0, s1) = SyntaxHighlighter.scanLine("```", language: .markdown, state: .initial)
+        XCTAssertTrue(s1.inMultilineString)
+        XCTAssertEqual(t0.map(\.kind), [.preprocessor])
+
+        let (t1, s2) = SyntaxHighlighter.scanLine("```swift", language: .markdown, state: s1)
+        XCTAssertTrue(s2.inMultilineString)
+        XCTAssertEqual(t1.map(\.kind), [.string])
+
+        let (t2, s3) = SyntaxHighlighter.scanLine("# literal", language: .markdown, state: s2)
+        XCTAssertTrue(s3.inMultilineString)
+        XCTAssertEqual(t2.map(\.kind), [.string])
+
+        let (t3, s4) = SyntaxHighlighter.scanLine("```", language: .markdown, state: s3)
+        XCTAssertFalse(s4.inMultilineString)
+        XCTAssertEqual(t3.map(\.kind), [.preprocessor])
+
+        let (t4, _) = SyntaxHighlighter.scanLine("# heading", language: .markdown, state: s4)
+        XCTAssertEqual(t4.map(\.kind), [.keyword])
+    }
+
+    func testSwiftRawSingleAndMultilineStringsMatchHashDelimiter() {
+        let singleLine = ##"let s = #"a " // text"#"##
+        let singlePairs = tokenPairs(singleLine, language: .swift)
+        XCTAssertFalse(singlePairs.contains { $0.1 == .comment })
+        XCTAssertTrue(singlePairs.contains { $0.0 == ##"#"a " // text"#"## && $0.1 == .string })
+
+        let doubleHash = ###"let s = ##"a "# // text"##"###
+        let doubleHashPairs = tokenPairs(doubleHash, language: .swift)
+        XCTAssertFalse(doubleHashPairs.contains { $0.1 == .comment })
+        XCTAssertTrue(doubleHashPairs.contains { $0.0 == ###"##"a "# // text"##"### && $0.1 == .string })
+
+        let escapedHash = ##"let s = #"a \#" // text"#"##
+        let escapedPairs = tokenPairs(escapedHash, language: .swift)
+        XCTAssertFalse(escapedPairs.contains { $0.1 == .comment })
+        XCTAssertTrue(escapedPairs.contains { $0.0 == ##"#"a \#" // text"#"## && $0.1 == .string })
+
+        let (m0, ms1) = SyntaxHighlighter.scanLine(###"let s = ##""""###, language: .swift, state: .initial)
+        XCTAssertTrue(ms1.inMultilineString)
+        XCTAssertEqual(ms1.rawHashCount, 2)
+        XCTAssertTrue(m0.contains { $0.kind == .string })
+
+        let (m1, ms2) = SyntaxHighlighter.scanLine(##"still raw """# // not comment"##, language: .swift, state: ms1)
+        XCTAssertTrue(ms2.inMultilineString)
+        XCTAssertEqual(m1.map(\.kind), [.string])
+
+        let (m2, ms3) = SyntaxHighlighter.scanLine(###"done """## + "tail""###, language: .swift, state: ms2)
+        XCTAssertFalse(ms3.inMultilineString)
+        XCTAssertEqual(ms3.rawHashCount, 0)
+        XCTAssertEqual(slice(###"done """## + "tail""###, m2[0]), ###"done """##"###)
+        XCTAssertEqual(m2[0].kind, .string)
+        XCTAssertTrue(m2.contains { $0.kind == .operator })
+    }
+
+    func testCppRawStringCarriesDelimiterAcrossLines() {
+        let line1 = #"auto s = R"tag(first"#
+        let line2 = #"// second)other" still)tag"; // real comment"#
+
+        let (t1, s1) = SyntaxHighlighter.scanLine(line1, language: .cpp, state: .initial)
+        XCTAssertTrue(s1.inMultilineString)
+        XCTAssertEqual(s1.rawDelimiter, "tag")
+        XCTAssertTrue(t1.contains { slice(line1, $0) == #"R"tag(first"# && $0.kind == .string })
+
+        let (t2, s2) = SyntaxHighlighter.scanLine(line2, language: .cpp, state: s1)
+        XCTAssertFalse(s2.inMultilineString)
+        XCTAssertEqual(s2.rawDelimiter, "")
+        XCTAssertEqual(slice(line2, t2[0]), #"// second)other" still)tag""#)
+        XCTAssertEqual(t2[0].kind, .string)
+        XCTAssertTrue(t2.contains { slice(line2, $0) == "// real comment" && $0.kind == .comment })
+
+        let singleLine = #"auto u = u8R"(a " // b)"; // end"#
+        let singlePairs = tokenPairs(singleLine, language: .cpp)
+        XCTAssertTrue(singlePairs.contains { $0.0 == #"u8R"(a " // b)""# && $0.1 == .string })
+        XCTAssertTrue(singlePairs.contains { $0.0 == "// end" && $0.1 == .comment })
+    }
+
+    func testRustOrdinaryStringCarriesAcrossLines() {
+        let line1 = #"let s = "first"#
+        let line2 = #"still \"quoted\" // not comment"#
+        let line3 = #"// second"; // real comment"#
+
+        let (t1, s1) = SyntaxHighlighter.scanLine(line1, language: .rust, state: .initial)
+        XCTAssertTrue(s1.inMultilineString)
+        XCTAssertTrue(t1.contains { slice(line1, $0) == #""first"# && $0.kind == .string })
+
+        let (t2, s2) = SyntaxHighlighter.scanLine(line2, language: .rust, state: s1)
+        XCTAssertTrue(s2.inMultilineString)
+        XCTAssertEqual(t2.map(\.kind), [.string])
+
+        let (t3, s3) = SyntaxHighlighter.scanLine(line3, language: .rust, state: s2)
+        XCTAssertFalse(s3.inMultilineString)
+        XCTAssertEqual(slice(line3, t3[0]), #"// second""#)
+        XCTAssertEqual(t3[0].kind, .string)
+        XCTAssertTrue(t3.contains { slice(line3, $0) == "// real comment" && $0.kind == .comment })
+    }
 }
