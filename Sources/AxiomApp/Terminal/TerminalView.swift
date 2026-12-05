@@ -113,8 +113,13 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         return (columns: 80, rows: 24)
     }
 
-    public func updateFont(name: String, size: CGFloat) {
-        renderer?.updateFont(name: name, size: size, backingScaleFactor: currentBackingScale)
+    public func updateFont(name: String, size: CGFloat, lineHeightMultiplier: CGFloat? = nil) {
+        renderer?.updateFont(
+            name: name,
+            size: size,
+            backingScaleFactor: currentBackingScale,
+            lineHeightMultiplier: lineHeightMultiplier
+        )
         lastSyncedGridSize = nil
         syncSessionSize()
         requestRender()
@@ -350,13 +355,17 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         return WorkspaceTaskResolver.extractFileLineLocation(from: rowText)
     }
 
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard window?.firstResponder === self, modifiers == .control,
+              let session, let encoded = encodedInput(for: event)
+        else { return super.performKeyEquivalent(with: event) }
+        sendInput(encoded, to: session)
+        return true
+    }
+
     public override func keyDown(with event: NSEvent) {
-        guard let encoded = TerminalKeyEncoder.encodeKey(
-            keyCode: event.keyCode,
-            characters: event.characters,
-            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-            modifierFlags: event.modifierFlags
-        ) else {
+        guard let encoded = encodedInput(for: event) else {
             super.keyDown(with: event)
             return
         }
@@ -364,6 +373,15 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         if let session {
             sendInput(encoded, to: session)
         }
+    }
+
+    private func encodedInput(for event: NSEvent) -> Data? {
+        TerminalKeyEncoder.encodeKey(
+            keyCode: event.keyCode,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            modifierFlags: event.modifierFlags
+        )
     }
 
     public override func insertText(_ insertString: Any) {
