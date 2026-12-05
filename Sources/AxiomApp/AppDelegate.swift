@@ -7,10 +7,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [EditorWindowController] = []
     private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
+    public var sessionStore: WorkspaceSessionStore
 
-    public init(initialDirectoryURL: URL? = nil, initialFileURLs: [URL] = []) {
+    public init(
+        initialDirectoryURL: URL? = nil,
+        initialFileURLs: [URL] = [],
+        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore()
+    ) {
         self.initialDirectoryURL = initialDirectoryURL
         self.initialFileURLs = initialFileURLs
+        self.sessionStore = sessionStore
         super.init()
     }
 
@@ -29,7 +35,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 windowController.openURL(url)
             }
         } else {
-            openWindow(url: nil)
+            let config = EditorController.loadDefaultConfig()
+            if WorkspaceSessionStore.shouldRestoreOnColdLaunch(mode: config.restoreSession),
+               let snapshot = sessionStore.loadLastSession()
+            {
+                let windowController = openWindow(url: nil)
+                windowController.applyRestoredSession(snapshot)
+            } else {
+                openWindow(url: nil)
+            }
         }
 
         NSApp.activate()
@@ -57,8 +71,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    public func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         for controller in windowControllers {
+            controller.saveWorkspaceSessionNow()
             controller.terminalPanelController.shutdownAllSessions()
             controller.workspace.shutdownLSP()
         }
@@ -85,7 +104,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     public func openWindow(url: URL?) -> EditorWindowController {
-        let windowController = EditorWindowController()
+        let windowController = EditorWindowController(sessionStore: sessionStore)
         windowController.onWindowWillClose = { [weak self] closed in
             self?.windowControllers.removeAll { $0 === closed }
         }
