@@ -16,6 +16,7 @@ public struct AxiomConfig: Sendable, Equatable {
     public var autoCloseBrackets: Bool
     public var showLineNumbers: Bool
     public var highlightCurrentLine: Bool
+    public var formatOnSave: Bool
     public var theme: String
     public var lspServers: [String: [String]]
     public var terminalShell: String?
@@ -41,6 +42,7 @@ public struct AxiomConfig: Sendable, Equatable {
         autoCloseBrackets: Bool = true,
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
+        formatOnSave: Bool = false,
         theme: String = "axiom-dark",
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
@@ -58,6 +60,7 @@ public struct AxiomConfig: Sendable, Equatable {
         self.autoCloseBrackets = autoCloseBrackets
         self.showLineNumbers = showLineNumbers
         self.highlightCurrentLine = highlightCurrentLine
+        self.formatOnSave = formatOnSave
         self.theme = theme
         self.lspServers = lspServers
         self.terminalShell = terminalShell
@@ -104,6 +107,9 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = editor["highlight_current_line"]?.boolValue {
                 config.highlightCurrentLine = value
+            }
+            if let value = editor["format_on_save"]?.boolValue {
+                config.formatOnSave = value
             }
         }
 
@@ -178,6 +184,7 @@ public struct AxiomConfig: Sendable, Equatable {
             "auto_close_brackets = \(autoCloseBrackets ? "true" : "false")",
             "show_line_numbers = \(showLineNumbers ? "true" : "false")",
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
+            "format_on_save = \(formatOnSave ? "true" : "false")",
         ]
         sections.append(editorLines.joined(separator: "\n"))
 
