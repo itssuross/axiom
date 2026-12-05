@@ -143,6 +143,7 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
             metrics: metrics
         )
         let lineCount = 100
+        let rope = Rope(String(repeating: "x\n", count: lineCount - 1) + "x")
 
         XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 0..<11)
 
@@ -153,10 +154,10 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
         XCTAssertEqual(viewport.visibleLineRange(lineCount: lineCount), 89..<100)
 
         viewport.scrollOffset = .zero
-        viewport.ensureVisible(point: TextPoint(line: 25, utf8Column: 0), lineCount: lineCount)
+        viewport.ensureVisible(point: TextPoint(line: 25, utf8Column: 0), in: rope)
         XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + lineHeight * 16, accuracy: 0.0001)
 
-        viewport.ensureVisible(point: TextPoint(line: 5, utf8Column: 0), lineCount: lineCount)
+        viewport.ensureVisible(point: TextPoint(line: 5, utf8Column: 0), in: rope)
         XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + lineHeight * 5, accuracy: 0.0001)
     }
 
@@ -259,13 +260,13 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
         XCTAssertEqual(hitEmojiStart, TextPoint(line: 1, utf8Column: 3))
         XCTAssertEqual(rope.point(forByteOffset: rope.byteOffset(for: hitEmojiStart)), hitEmojiStart)
 
-        let rectLine1Col3 = viewport.screenRect(
+        let rectLine1Col4 = viewport.screenRect(
             forLine: 1,
-            columnRange: 3..<4,
+            columnRange: 4..<5,
             lineCount: rope.lineCount
         )
         let hitAfterEmoji = viewport.textPoint(
-            at: CGPoint(x: rectLine1Col3.x, y: rectLine1Col3.y + rectLine1Col3.height * 0.5),
+            at: CGPoint(x: rectLine1Col4.x, y: rectLine1Col4.y + rectLine1Col4.height * 0.5),
             in: rope
         )
         // "a" (1) + "é" (2) + "🚀" (4) = UTF-8 column 7 at scalar index 3 ("b").
@@ -283,6 +284,25 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
             in: rope
         )
         XCTAssertEqual(pastEndClick, TextPoint(line: 2, utf8Column: "last line".utf8.count))
+    }
+
+    func testTabsAndWideTextShareHitTestingAndScrollColumns() {
+        let metrics = FontMetrics()
+        let rope = Rope("a\tb\n漢🚀B")
+        let cell = metrics.cellWidthPoints
+        var viewport = EditorViewport(
+            viewportSize: CGSize(width: 4 * cell, height: 200),
+            metrics: metrics,
+            showLineNumbers: false
+        )
+        for (line, offset) in [(0, 2), (1, 7)] {
+            viewport.scrollOffset = .zero
+            let expected = TextPoint(line: line, utf8Column: offset)
+            viewport.ensureVisible(point: expected, in: rope)
+            XCTAssertEqual(viewport.scrollOffset.x, 2 * cell)
+            let rect = viewport.screenRect(forLine: line, columnRange: 4..<5, lineCount: rope.lineCount)
+            XCTAssertEqual(viewport.textPoint(at: CGPoint(x: rect.x + cell / 4, y: rect.y), in: rope), expected)
+        }
     }
 
     private func assertValidUVs(
