@@ -34,7 +34,9 @@ public final class RenameSymbolPopoverController: NSViewController,
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        popover.contentViewController = self
+        let contentController = NSViewController()
+        contentController.view = view
+        popover.contentViewController = contentController
         applyTheme(currentTheme)
     }
 
@@ -98,8 +100,8 @@ public final class RenameSymbolPopoverController: NSViewController,
         theme: EditorTheme = .axiomDark
     ) {
         configure(initialName: initialName, theme: theme)
-        anchorView = positioningView
         guard positioningView.window != nil else { return }
+        anchorView = positioningView
 
         let clampedRect = positioningRect.intersection(positioningView.bounds)
         let anchorRect = clampedRect.isNull || clampedRect.isEmpty ? positioningRect : clampedRect
@@ -120,11 +122,11 @@ public final class RenameSymbolPopoverController: NSViewController,
     }
 
     public func dismiss() {
-        if popover.isShown {
-            popover.performClose(nil)
+        guard popover.isShown else {
+            anchorView = nil
+            return
         }
-        restoreFocusToAnchor()
-        onDismiss?()
+        popover.performClose(nil)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -154,9 +156,12 @@ public final class RenameSymbolPopoverController: NSViewController,
     }
 
     private func restoreFocusToAnchor() {
-        if let anchorView, let window = anchorView.window {
-            window.makeFirstResponder(anchorView)
-        }
+        let anchor = anchorView
+        anchorView = nil
+        guard let anchor, let window = anchor.window,
+              window.firstResponder === window || window.firstResponder === anchor
+        else { return }
+        window.makeFirstResponder(anchor)
     }
 
     private func applyTheme(_ theme: EditorTheme) {
@@ -164,7 +169,8 @@ public final class RenameSymbolPopoverController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        headerLabel.textColor = Self.nsColor(theme.lineNumber)
+        glassView.tintColor = Self.nsColor(theme.background)
+        headerLabel.textColor = .secondaryLabelColor
     }
 
     private static func nsColor(_ color: RGBAColor) -> NSColor {
@@ -238,7 +244,7 @@ public final class ReferencesPaletteController: NSViewController,
             self?.onDismiss?()
         }
         panel.delegate = self
-        panel.contentViewController = self
+        panel.contentView = view
         applyTheme(currentTheme)
     }
 
@@ -461,10 +467,10 @@ public final class ReferencesPaletteController: NSViewController,
         pathLabel?.textColor = Self.nsColor(currentTheme.foreground)
 
         coordLabel?.stringValue = ":\(entry.lineNumber):\(entry.columnNumber)"
-        coordLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        coordLabel?.textColor = .secondaryLabelColor
 
         previewLabel?.stringValue = entry.preview
-        previewLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        previewLabel?.textColor = .secondaryLabelColor
 
         return cell
     }
@@ -577,8 +583,9 @@ public final class ReferencesPaletteController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
+        glassView.tintColor = Self.nsColor(theme.background)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        emptyLabel.textColor = Self.nsColor(theme.lineNumber)
+        emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
 
