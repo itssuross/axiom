@@ -43,6 +43,27 @@ public enum SyntaxLanguage: String, Sendable, Equatable, CaseIterable {
             return .plainText
         }
     }
+
+    public var lineCommentPrefix: String? {
+        switch self {
+        case .swift, .rust, .c, .cpp, .arm64Assembly:
+            return "//"
+        case .toml:
+            return "#"
+        case .json, .markdown, .plainText:
+            return nil
+        }
+    }
+
+    // Rust lifetimes ('a, 'static) and assembly syntax use unmatched single quotes.
+    public var autoClosesSingleQuote: Bool {
+        switch self {
+        case .rust, .arm64Assembly:
+            return false
+        case .swift, .c, .cpp, .toml, .json, .markdown, .plainText:
+            return true
+        }
+    }
 }
 
 public enum SyntaxTokenKind: Sendable, Equatable, Hashable {
