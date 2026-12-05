@@ -136,6 +136,13 @@ public struct TextDocument: Sendable, Equatable {
         )
     }
 
+    public var hasMultilineSelection: Bool {
+        normalizedSelections().selections.contains { selection in
+            !selection.isCaret
+                && rope.point(forByteOffset: selection.start).line != rope.point(forByteOffset: selection.end).line
+        }
+    }
+
     public mutating func insertTab(timestampNanoseconds: UInt64 = 0) {
         let activeSelections = normalizedSelections()
         let tabText = insertSpaces ? String(repeating: " ", count: max(0, tabWidth)) : "\t"
@@ -426,113 +433,172 @@ public struct TextDocument: Sendable, Equatable {
             }
         }
 
-        guard !edits.isEmpty else {
-            return
-        }
-
-        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
-
-        for edit in edits.reversed() {
-            rope.replace(byteRange: edit.range, with: edit.replacement)
-        }
-
-        // Shift original selection endpoints across all line edits to preserve selected text.
-        let updatedSelections = active.selections.map { selection in
+        let updated = active.selections.map { selection in
             Selection(
                 anchor: adjustOffset(selection.anchor, after: edits),
                 head: adjustOffset(selection.head, after: edits)
             )
         }
-        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex)
-        isDirty = rope != savedRope
+        applyLineEdits(edits, selections: SelectionSet(updated, primaryIndex: active.primaryIndex))
     }
 
     public mutating func moveSelectedLinesUp() {
-        let active = normalizedSelections()
-        let blocks = mergedTouchedLineBlocks(for: active.selections).filter { $0.lowerBound > 0 }
-        guard !blocks.isEmpty else {
-            return
-        }
-
-        var edits: [EditOperation] = []
-        var blockShifts: [(byteRange: Range<Int>, delta: Int)] = []
-
-        for block in blocks {
-            let aboveLine = block.lowerBound - 1
-            let aboveRange = rope.lineByteRange(at: aboveLine)
-            let aboveContent = rope.line(at: aboveLine)
-
-            let blockStart = rope.lineByteRange(at: block.lowerBound).lowerBound
-            let endLineRange = rope.lineByteRange(at: block.upperBound)
-            let blockContentEnd = block.upperBound < rope.newlineCount ? endLineRange.upperBound - 1 : endLineRange.upperBound
-            let blockContent = rope.slice(byteRange: blockStart..<blockContentEnd)
-
-            edits.append(EditOperation(
-                range: aboveRange.lowerBound..<blockContentEnd,
-                replacement: blockContent + "\n" + aboveContent
-            ))
-            blockShifts.append((byteRange: blockStart..<endLineRange.upperBound, delta: -aboveRange.count))
-        }
-
-        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
-
-        for edit in edits.reversed() {
-            rope.replace(byteRange: edit.range, with: edit.replacement)
-        }
-
-        let updatedSelections = active.selections.map { selection -> Selection in
-            Selection(
-                anchor: shiftOffset(selection.anchor, using: blockShifts),
-                head: shiftOffset(selection.head, using: blockShifts)
-            )
-        }
-        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex).clamped(to: rope.byteCount)
-        isDirty = rope != savedRope
+        moveSelectedLines(up: true)
     }
 
     public mutating func moveSelectedLinesDown() {
-        let active = normalizedSelections()
-        let lastLine = rope.lineCount - 1
-        let blocks = mergedTouchedLineBlocks(for: active.selections).filter { $0.upperBound < lastLine }
-        guard !blocks.isEmpty else {
-            return
-        }
+        moveSelectedLines(up: false)
+    }
 
+    private mutating func moveSelectedLines(up: Bool) {
+        let active = normalizedSelections()
+        let blocks = mergedTouchedLineBlocks(for: active.selections).filter {
+            up ? $0.lowerBound > 0 : $0.upperBound < rope.lineCount - 1
+        }
         var edits: [EditOperation] = []
-        var blockShifts: [(byteRange: Range<Int>, delta: Int)] = []
+        var moves: [(lines: ClosedRange<Int>, sourceEnd: Int, contentEnd: Int, delta: Int, destinationEnd: Int)] = []
 
         for block in blocks {
+            let adjacentLine = up ? block.lowerBound - 1 : block.upperBound + 1
+            let adjacent = rope.lineByteRange(at: adjacentLine)
+            let adjacentEnd = lineContentEnd(at: adjacentLine)
             let blockStart = rope.lineByteRange(at: block.lowerBound).lowerBound
-            let endLineRange = rope.lineByteRange(at: block.upperBound)
-            let blockContentEnd = endLineRange.upperBound - 1
-            let blockContent = rope.slice(byteRange: blockStart..<blockContentEnd)
-
-            let belowLine = block.upperBound + 1
-            let belowRange = rope.lineByteRange(at: belowLine)
-            let belowContentEnd = belowLine < rope.newlineCount ? belowRange.upperBound - 1 : belowRange.upperBound
-            let belowContent = rope.slice(byteRange: belowRange.lowerBound..<belowContentEnd)
+            let blockEnd = lineContentEnd(at: block.upperBound)
+            let blockLimit = rope.lineByteRange(at: block.upperBound).upperBound
+            let content = rope.slice(byteRange: blockStart..<blockEnd)
+            let adjacentContent = rope.slice(byteRange: adjacent.lowerBound..<adjacentEnd)
+            let separator = up
+                ? rope.slice(byteRange: adjacentEnd..<blockStart)
+                : rope.slice(byteRange: blockEnd..<adjacent.lowerBound)
+            let delta = up ? adjacent.lowerBound - blockStart : adjacentContent.utf8.count + separator.utf8.count
 
             edits.append(EditOperation(
-                range: blockStart..<belowContentEnd,
-                replacement: belowContent + "\n" + blockContent
+                range: up ? adjacent.lowerBound..<blockEnd : blockStart..<adjacentEnd,
+                replacement: up ? content + separator + adjacentContent : adjacentContent + separator + content
             ))
-            blockShifts.append((byteRange: blockStart..<endLineRange.upperBound, delta: belowContent.utf8.count + 1))
+            moves.append((
+                lines: block,
+                sourceEnd: blockLimit,
+                contentEnd: blockEnd,
+                delta: delta,
+                destinationEnd: up ? adjacent.lowerBound + content.utf8.count + separator.utf8.count : adjacent.upperBound
+            ))
         }
 
-        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+        let updated = active.selections.map { selection in
+            let startLine = rope.point(forByteOffset: selection.start).line
+            guard let move = moves.first(where: { $0.lines.contains(startLine) }) else { return selection }
+            // A selection ending at the next line start carries the moved block's new separator.
+            func shifted(_ offset: Int) -> Int {
+                if offset == move.sourceEnd && offset > move.contentEnd {
+                    return move.destinationEnd
+                }
+                return min(offset + move.delta, move.destinationEnd)
+            }
+            return Selection(anchor: shifted(selection.anchor), head: shifted(selection.head))
+        }
+        applyLineEdits(edits, selections: SelectionSet(updated, primaryIndex: active.primaryIndex))
+    }
 
-        for edit in edits.reversed() {
-            rope.replace(byteRange: edit.range, with: edit.replacement)
+    public mutating func duplicateSelectionOrLine() {
+        let active = normalizedSelections()
+        var insertions: [(edit: EditOperation, selections: [Int])] = []
+        var lineInsertions: [Int: Int] = [:]
+        for (index, selection) in active.selections.enumerated() {
+            if !selection.isCaret {
+                insertions.append((
+                    EditOperation(range: selection.end..<selection.end, replacement: rope.slice(byteRange: selection.range)),
+                    [index]
+                ))
+                continue
+            }
+
+            let line = rope.point(forByteOffset: selection.head).line
+            if let existing = lineInsertions[line] {
+                insertions[existing].selections.append(index)
+                continue
+            }
+            let range = rope.lineByteRange(at: line)
+            let end = lineContentEnd(at: line)
+            let separator = line < rope.newlineCount ? rope.slice(byteRange: end..<range.upperBound) : "\n"
+            let content = rope.slice(byteRange: range.lowerBound..<end)
+            lineInsertions[line] = insertions.count
+            insertions.append((EditOperation(range: end..<end, replacement: separator + content), [index]))
         }
 
-        let updatedSelections = active.selections.map { selection -> Selection in
-            Selection(
-                anchor: shiftOffset(selection.anchor, using: blockShifts),
-                head: shiftOffset(selection.head, using: blockShifts)
-            )
+        insertions.sort { lhs, rhs in
+            if lhs.edit.range.lowerBound == rhs.edit.range.lowerBound {
+                return !active.selections[lhs.selections[0]].isCaret && active.selections[rhs.selections[0]].isCaret
+            }
+            return lhs.edit.range.lowerBound < rhs.edit.range.lowerBound
         }
-        selections = SelectionSet(updatedSelections, primaryIndex: active.primaryIndex).clamped(to: rope.byteCount)
-        isDirty = rope != savedRope
+        var updated = active.selections
+        var delta = 0
+        for insertion in insertions {
+            let length = insertion.edit.replacement.utf8.count
+            for index in insertion.selections {
+                let selection = active.selections[index]
+                updated[index] = Selection(
+                    anchor: selection.anchor + delta + length,
+                    head: selection.head + delta + length
+                )
+            }
+            delta += length
+        }
+        applyLineEdits(insertions.map(\.edit), selections: SelectionSet(updated, primaryIndex: active.primaryIndex))
+    }
+
+    public mutating func deleteSelectedLines() {
+        let active = normalizedSelections()
+        let edits = mergedTouchedLineBlocks(for: active.selections).map { block in
+            let start = block.upperBound == rope.lineCount - 1 && block.lowerBound > 0
+                ? lineContentEnd(at: block.lowerBound - 1)
+                : rope.lineByteRange(at: block.lowerBound).lowerBound
+            let end = rope.lineByteRange(at: block.upperBound).upperBound
+            return EditOperation(range: start..<end, replacement: "")
+        }
+        applyLineEdits(edits, remapping: active)
+    }
+
+    public mutating func joinLines() {
+        let active = normalizedSelections()
+        let lines = Set(active.selections.map { rope.point(forByteOffset: $0.head).line })
+        let edits = lines.sorted().filter { $0 < rope.newlineCount }.map { line in
+            let nextStart = rope.lineByteRange(at: line + 1).lowerBound
+            let indent = leadingWhitespaceByteCount(in: rope.line(at: line + 1))
+            return EditOperation(range: lineContentEnd(at: line)..<(nextStart + indent), replacement: " ")
+        }
+        applyLineEdits(edits, remapping: active)
+    }
+
+    public mutating func indentSelectedLines(tabWidth: Int, insertSpaces: Bool) {
+        let active = normalizedSelections()
+        let indent = insertSpaces ? String(repeating: " ", count: max(0, tabWidth)) : "\t"
+        let edits = uniqueTouchedLines(for: active.selections).map { line in
+            let start = rope.lineByteRange(at: line).lowerBound
+            return EditOperation(range: start..<start, replacement: indent)
+        }
+        applyLineEdits(edits, remapping: active)
+    }
+
+    public mutating func outdentSelectedLines(tabWidth: Int) {
+        guard tabWidth > 0 else { return }
+        let active = normalizedSelections()
+        let edits = uniqueTouchedLines(for: active.selections).compactMap { line -> EditOperation? in
+            let start = rope.lineByteRange(at: line).lowerBound
+            var count = 0
+            for byte in rope.line(at: line).utf8.prefix(tabWidth) {
+                if byte == 0x09 {
+                    count += 1
+                    break
+                }
+                guard byte == 0x20 else { break }
+                count += 1
+            }
+            guard count > 0 else { return nil }
+            return EditOperation(range: start..<(start + count), replacement: "")
+        }
+        applyLineEdits(edits, remapping: active)
     }
 
     public mutating func duplicateSelectedLinesDown() {
@@ -956,6 +1022,37 @@ public struct TextDocument: Sendable, Equatable {
         return merged
     }
 
+    private func lineContentEnd(at line: Int) -> Int {
+        let range = rope.lineByteRange(at: line)
+        guard line < rope.newlineCount else { return range.upperBound }
+        let lf = range.upperBound - 1
+        if lf > range.lowerBound, rope.root.isUTF8Boundary(atByteOffset: lf - 1),
+           rope.slice(byteRange: (lf - 1)..<lf) == "\r"
+        {
+            return lf - 1
+        }
+        return lf
+    }
+
+    private mutating func applyLineEdits(_ edits: [EditOperation], remapping active: SelectionSet) {
+        let updated = active.selections.map { selection in
+            let start = adjustOffset(selection.start, after: edits)
+            let end = adjustOffset(selection.end, after: edits, includeInsertionAtOffset: selection.isCaret)
+            return selection.isReversed ? Selection(anchor: end, head: start) : Selection(anchor: start, head: end)
+        }
+        applyLineEdits(edits, selections: SelectionSet(updated, primaryIndex: active.primaryIndex))
+    }
+
+    private mutating func applyLineEdits(_ edits: [EditOperation], selections updated: SelectionSet) {
+        guard edits.contains(where: { !$0.range.isEmpty || !$0.replacement.isEmpty }) else { return }
+        undoHistory.recordBeforeEdit(rope: rope, selections: selections, kind: .none)
+        for edit in edits.reversed() {
+            rope.replace(byteRange: edit.range, with: edit.replacement)
+        }
+        selections = updated.clamped(to: rope.byteCount)
+        isDirty = rope != savedRope
+    }
+
     private func leadingWhitespaceByteCount(in line: String) -> Int {
         var count = 0
         for byte in line.utf8 {
@@ -968,12 +1065,12 @@ public struct TextDocument: Sendable, Equatable {
         return count
     }
 
-    private func adjustOffset(_ offset: Int, after edits: [EditOperation]) -> Int {
+    private func adjustOffset(_ offset: Int, after edits: [EditOperation], includeInsertionAtOffset: Bool = true) -> Int {
         var delta = 0
         for edit in edits {
             let editDelta = edit.replacement.utf8.count - edit.range.count
             if edit.range.isEmpty {
-                if edit.range.lowerBound <= offset {
+                if edit.range.lowerBound < offset || (includeInsertionAtOffset && edit.range.lowerBound == offset) {
                     delta += editDelta
                 } else {
                     break
@@ -987,15 +1084,6 @@ public struct TextDocument: Sendable, Equatable {
             }
         }
         return offset + delta
-    }
-
-    private func shiftOffset(_ offset: Int, using shifts: [(byteRange: Range<Int>, delta: Int)]) -> Int {
-        for shift in shifts {
-            if offset >= shift.byteRange.lowerBound && offset <= shift.byteRange.upperBound {
-                return offset + shift.delta
-            }
-        }
-        return offset
     }
 
     private func expandRegexReplacement(_ template: String, captures: [String]) -> String {
