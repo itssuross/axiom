@@ -259,4 +259,61 @@ final class ConfigTests: XCTestCase {
         XCTAssertNil(highConfig.terminalShell)
         XCTAssertEqual(highConfig.terminalFontSize, 48.0)
     }
+
+    func testAxiomConfigTasksParsing() throws {
+        XCTAssertNil(AxiomConfig.default.buildCommand)
+        XCTAssertNil(AxiomConfig.default.testCommand)
+
+        let source = """
+        [tasks]
+        build_command = "swift build --configuration release"
+        test_command = "swift test --parallel"
+        """
+        let config = try AxiomConfig.load(fromTOML: source)
+        XCTAssertEqual(config.buildCommand, "swift build --configuration release")
+        XCTAssertEqual(config.testCommand, "swift test --parallel")
+
+        let emptySource = """
+        [tasks]
+        build_command = ""
+        test_command = ""
+        """
+        let emptyConfig = try AxiomConfig.load(fromTOML: emptySource)
+        XCTAssertNil(emptyConfig.buildCommand)
+        XCTAssertNil(emptyConfig.testCommand)
+    }
+
+    func testAxiomConfigSerializedTOMLRoundTrip() throws {
+        let defaultSerialized = AxiomConfig.default.serializedTOML()
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: defaultSerialized), AxiomConfig.default)
+
+        let custom = AxiomConfig(
+            fontFamily: "JetBrains \"Mono\" \\ Dev",
+            fontSize: 15.5,
+            lineHeightMultiplier: 1.45,
+            tabWidth: 2,
+            insertSpaces: false,
+            autoIndent: false,
+            autoCloseBrackets: false,
+            showLineNumbers: false,
+            highlightCurrentLine: false,
+            theme: "solarized-dark",
+            lspServers: [
+                "swift": ["/usr/bin/xcrun", "sourcekit-lsp"],
+                "c++": ["/opt/homebrew/bin/clangd", "--background-index", "--header-insertion=never"],
+            ],
+            terminalShell: "/Applications/My \"Shell\"\\bin/zsh",
+            terminalFontSize: 14.5,
+            restoreSession: .always,
+            buildCommand: "swift build -Xswiftc \"-DDEBUG\"\n#next",
+            testCommand: "swift test --filter \"ConfigTests\"\\t1"
+        )
+
+        let firstSerialized = custom.serializedTOML()
+        let secondSerialized = custom.serializedTOML()
+        XCTAssertEqual(firstSerialized, secondSerialized)
+
+        let reparsed = try AxiomConfig.load(fromTOML: firstSerialized)
+        XCTAssertEqual(reparsed, custom)
+    }
 }
