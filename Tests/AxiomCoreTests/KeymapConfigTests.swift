@@ -52,6 +52,13 @@ final class KeymapConfigTests: XCTestCase {
         XCTAssertEqual(KeystrokeBinding.parse("F12")?.displayString, "F12")
     }
 
+    func testUnicodeShortcutSurvivesSerialization() throws {
+        let binding = try XCTUnwrap(KeystrokeBinding.parse("Cmd+ß"))
+        let keymap = KeymapConfig(bindingsByCommandID: ["editor.joinLines": binding])
+        XCTAssertEqual(binding.chordString, "Cmd+ß")
+        XCTAssertEqual(KeymapConfig.load(fromTOML: keymap.serializedTOML()), keymap)
+    }
+
     func testKeystrokeBindingRejectsInvalidChords() {
         XCTAssertNil(KeystrokeBinding.parse(""))
         XCTAssertNil(KeystrokeBinding.parse("   "))
