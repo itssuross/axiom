@@ -1,5 +1,6 @@
 import AxiomCore
 import AxiomSyntax
+import AxiomTerminal
 import Foundation
 import Metal
 import simd
@@ -90,6 +91,9 @@ public struct EditorTheme: Sendable, Equatable {
     public let gitModified: RGBAColor
     public let gitDeleted: RGBAColor
     public let syntaxColors: [SyntaxTokenKind: RGBAColor]
+    public let terminalBackground: RGBAColor
+    public let terminalForeground: RGBAColor
+    public let terminalPalette: [RGBAColor]
 
     public static var defaultThemesDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -113,7 +117,10 @@ public struct EditorTheme: Sendable, Equatable {
         gitAdded: RGBAColor? = nil,
         gitModified: RGBAColor? = nil,
         gitDeleted: RGBAColor? = nil,
-        syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil
+        syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil,
+        terminalBackground: RGBAColor? = nil,
+        terminalForeground: RGBAColor? = nil,
+        terminalPalette: [RGBAColor]? = nil
     ) {
         self.name = name
         self.isDark = isDark
@@ -143,6 +150,22 @@ public struct EditorTheme: Sendable, Equatable {
             defaults[.plain] = foreground
             self.syntaxColors = defaults
         }
+        self.terminalBackground = terminalBackground ?? background
+        self.terminalForeground = terminalForeground ?? foreground
+        let defaultPalette = isDark ? Self.defaultDarkTerminalPalette : Self.defaultLightTerminalPalette
+        if let terminalPalette {
+            if terminalPalette.count == 16 {
+                self.terminalPalette = terminalPalette
+            } else {
+                var normalized = defaultPalette
+                for i in 0..<min(16, terminalPalette.count) {
+                    normalized[i] = terminalPalette[i]
+                }
+                self.terminalPalette = normalized
+            }
+        } else {
+            self.terminalPalette = defaultPalette
+        }
     }
 
     public static let axiomDark = EditorTheme(
@@ -162,7 +185,10 @@ public struct EditorTheme: Sendable, Equatable {
         gitAdded: RGBAColor(hex: "#3FB950")!,
         gitModified: RGBAColor(hex: "#58A6FF")!,
         gitDeleted: RGBAColor(hex: "#F85149")!,
-        syntaxColors: defaultDarkSyntaxColors
+        syntaxColors: defaultDarkSyntaxColors,
+        terminalBackground: RGBAColor(hex: "#101216")!,
+        terminalForeground: RGBAColor(hex: "#E6EAF2")!,
+        terminalPalette: defaultDarkTerminalPalette
     )
 
     public static let axiomLight = EditorTheme(
@@ -182,11 +208,49 @@ public struct EditorTheme: Sendable, Equatable {
         gitAdded: RGBAColor(hex: "#1A7F37")!,
         gitModified: RGBAColor(hex: "#0969DA")!,
         gitDeleted: RGBAColor(hex: "#CF222E")!,
-        syntaxColors: defaultLightSyntaxColors
+        syntaxColors: defaultLightSyntaxColors,
+        terminalBackground: RGBAColor(hex: "#F5F7FA")!,
+        terminalForeground: RGBAColor(hex: "#1D222B")!,
+        terminalPalette: defaultLightTerminalPalette
     )
 
     public func color(for kind: SyntaxTokenKind) -> RGBAColor {
         syntaxColors[kind] ?? foreground
+    }
+
+    public func resolveTerminalColor(_ color: TerminalColor, isForeground: Bool) -> RGBAColor {
+        switch color {
+        case .defaultForeground:
+            return terminalForeground
+        case .defaultBackground:
+            return terminalBackground
+        case .ansi(let idx):
+            return terminalPalette[Int(idx & 0x0F)]
+        case .indexed(let idx):
+            if idx < 16 {
+                return terminalPalette[Int(idx)]
+            }
+            if idx < 232 {
+                // Standard 6x6x6 xterm color cube: index = 16 + 36*r + 6*g + b.
+                let offset = Int(idx) - 16
+                let r = Self.xtermCubeLevels[offset / 36]
+                let g = Self.xtermCubeLevels[(offset % 36) / 6]
+                let b = Self.xtermCubeLevels[offset % 6]
+                return RGBAColor(
+                    r: Float(r) / 255.0,
+                    g: Float(g) / 255.0,
+                    b: Float(b) / 255.0
+                )
+            }
+            let gray = Float(8 + 10 * Int(idx - 232)) / 255.0
+            return RGBAColor(r: gray, g: gray, b: gray)
+        case .rgb(let r, let g, let b):
+            return RGBAColor(
+                r: Float(r) / 255.0,
+                g: Float(g) / 255.0,
+                b: Float(b) / 255.0
+            )
+        }
     }
 
     public static func load(fromTOML source: String) throws -> EditorTheme {
@@ -194,6 +258,7 @@ public struct EditorTheme: Sendable, Equatable {
         let themeTable = root["theme"]?.tableValue
         let colorsTable = root["colors"]?.tableValue
         let syntaxTable = root["syntax"]?.tableValue
+        let terminalTable = root["terminal"]?.tableValue
 
         let isDark = themeTable?["is_dark"]?.boolValue ?? true
         let base = isDark ? EditorTheme.axiomDark : EditorTheme.axiomLight
@@ -239,6 +304,15 @@ public struct EditorTheme: Sendable, Equatable {
             }
         }
 
+        let terminalBackground = parseColor(terminalTable?["background"]) ?? base.terminalBackground
+        let terminalForeground = parseColor(terminalTable?["foreground"]) ?? base.terminalForeground
+        var terminalPalette = base.terminalPalette
+        for index in 0..<16 {
+            if let override = parseColor(terminalTable?["ansi_\(index)"]) {
+                terminalPalette[index] = override
+            }
+        }
+
         return EditorTheme(
             name: name,
             isDark: isDark,
@@ -256,7 +330,10 @@ public struct EditorTheme: Sendable, Equatable {
             gitAdded: gitAdded,
             gitModified: gitModified,
             gitDeleted: gitDeleted,
-            syntaxColors: syntaxColors
+            syntaxColors: syntaxColors,
+            terminalBackground: terminalBackground,
+            terminalForeground: terminalForeground,
+            terminalPalette: terminalPalette
         )
     }
 
@@ -333,5 +410,45 @@ public struct EditorTheme: Sendable, Equatable {
         .register: RGBAColor(hex: "#116329")!,
         .instruction: RGBAColor(hex: "#CF222E")!,
         .label: RGBAColor(hex: "#953800")!,
+    ]
+
+    private static let xtermCubeLevels: [UInt8] = [0, 95, 135, 175, 215, 255]
+
+    private static let defaultDarkTerminalPalette: [RGBAColor] = [
+        RGBAColor(hex: "#1C2029")!,
+        RGBAColor(hex: "#F85149")!,
+        RGBAColor(hex: "#3FB950")!,
+        RGBAColor(hex: "#E3B341")!,
+        RGBAColor(hex: "#58A6FF")!,
+        RGBAColor(hex: "#BC8CFF")!,
+        RGBAColor(hex: "#39C5CF")!,
+        RGBAColor(hex: "#C7D0E0")!,
+        RGBAColor(hex: "#6E7681")!,
+        RGBAColor(hex: "#FF7B72")!,
+        RGBAColor(hex: "#56D364")!,
+        RGBAColor(hex: "#F2CC60")!,
+        RGBAColor(hex: "#79C0FF")!,
+        RGBAColor(hex: "#D2A8FF")!,
+        RGBAColor(hex: "#56D4DD")!,
+        RGBAColor(hex: "#F0F6FC")!,
+    ]
+
+    private static let defaultLightTerminalPalette: [RGBAColor] = [
+        RGBAColor(hex: "#24292F")!,
+        RGBAColor(hex: "#CF222E")!,
+        RGBAColor(hex: "#1A7F37")!,
+        RGBAColor(hex: "#9A6700")!,
+        RGBAColor(hex: "#0969DA")!,
+        RGBAColor(hex: "#8250DF")!,
+        RGBAColor(hex: "#1B7C83")!,
+        RGBAColor(hex: "#6E7781")!,
+        RGBAColor(hex: "#57606A")!,
+        RGBAColor(hex: "#A40E26")!,
+        RGBAColor(hex: "#116329")!,
+        RGBAColor(hex: "#7D4E00")!,
+        RGBAColor(hex: "#0550AE")!,
+        RGBAColor(hex: "#6639BA")!,
+        RGBAColor(hex: "#136067")!,
+        RGBAColor(hex: "#8C959F")!,
     ]
 }
