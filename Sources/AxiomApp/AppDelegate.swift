@@ -59,6 +59,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         for controller in windowControllers {
+            controller.terminalPanelController.shutdownAllSessions()
             controller.workspace.shutdownLSP()
         }
     }
@@ -308,6 +309,42 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(EditorWindowController.resetZoom(_:)), keyEquivalent: "0")
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
+
+        let terminalMenuItem = NSMenuItem()
+        let terminalMenu = NSMenu(title: "Terminal")
+        terminalMenu.addItem(
+            withTitle: "Toggle Terminal",
+            action: #selector(EditorWindowController.toggleTerminal(_:)),
+            keyEquivalent: "j"
+        )
+        let toggleTerminalAlternateItem = NSMenuItem(
+            title: "Toggle Terminal",
+            action: #selector(EditorWindowController.toggleTerminal(_:)),
+            keyEquivalent: "`"
+        )
+        toggleTerminalAlternateItem.keyEquivalentModifierMask = [.control]
+        toggleTerminalAlternateItem.isAlternate = true
+        terminalMenu.addItem(toggleTerminalAlternateItem)
+        let newTerminalItem = NSMenuItem(
+            title: "New Terminal",
+            action: #selector(EditorWindowController.newTerminalTab(_:)),
+            keyEquivalent: "`"
+        )
+        newTerminalItem.keyEquivalentModifierMask = [.control, .shift]
+        terminalMenu.addItem(newTerminalItem)
+        terminalMenu.addItem(
+            withTitle: "Close Terminal",
+            action: #selector(EditorWindowController.closeTerminalTab(_:)),
+            keyEquivalent: ""
+        )
+        terminalMenu.addItem(.separator())
+        terminalMenu.addItem(
+            withTitle: "Clear Terminal",
+            action: #selector(TerminalView.clearTerminal(_:)),
+            keyEquivalent: "k"
+        )
+        terminalMenuItem.submenu = terminalMenu
+        mainMenu.addItem(terminalMenuItem)
 
         NSApp.mainMenu = mainMenu
     }
