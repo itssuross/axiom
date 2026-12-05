@@ -39,6 +39,7 @@ public final class TerminalView: NSView {
 
     public var onDidBecomeFirstResponder: (() -> Void)?
     public var onSessionOutput: (() -> Void)?
+    public var onOpenFileLocation: ((FileLineLocation) -> Void)?
 
     public private(set) var scrollbackOffset: Int = 0
 
@@ -185,6 +186,32 @@ public final class TerminalView: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if event.modifierFlags.contains(.command) {
+            let localPoint = convert(event.locationInWindow, from: nil)
+            if let location = fileLineLocation(at: localPoint) {
+                onOpenFileLocation?(location)
+            }
+        }
+    }
+
+    public func fileLineLocation(at localPoint: NSPoint) -> FileLineLocation? {
+        guard let session else { return nil }
+        let lineHeight = max(1.0, renderer?.metrics.lineHeightPoints ?? 16.0)
+        let padding: CGFloat = 8.0
+        // NSView uses bottom-left origin while MetalTerminalRenderer lays out rows top-down from padding.
+        let topDownY = bounds.height - localPoint.y
+        let rowIndex = Int(floor((topDownY - padding) / lineHeight))
+        let snapshot = session.snapshot(scrollbackOffset: scrollbackOffset)
+        guard snapshot.cells.indices.contains(rowIndex) else {
+            return nil
+        }
+
+        var rowText = ""
+        rowText.reserveCapacity(snapshot.cells[rowIndex].count)
+        for cell in snapshot.cells[rowIndex] where cell.width > 0 {
+            rowText.unicodeScalars.append(cell.scalar)
+        }
+        return WorkspaceTaskResolver.extractFileLineLocation(from: rowText)
     }
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
