@@ -1,3 +1,4 @@
+import AxiomCore
 import Darwin
 import Dispatch
 import Foundation
@@ -53,6 +54,8 @@ public final class PTYSession: Sendable {
     private let workingDirectory: URL?
     private let executable: String?
     private let arguments: [String]?
+    private let shellArgs: [String]
+    private let extraEnvironment: [String: String]
     private let environment: [String: String]
     private let ioQueue: DispatchQueue
     private let ioQueueKey = DispatchSpecificKey<UInt8>()
@@ -74,12 +77,16 @@ public final class PTYSession: Sendable {
         workingDirectory: URL? = nil,
         executable: String? = nil,
         arguments: [String]? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        shellArgs: [String] = [],
+        extraEnvironment: [String: String] = [:]
     ) {
         self.workingDirectory = workingDirectory
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
+        self.shellArgs = shellArgs
+        self.extraEnvironment = extraEnvironment
         let queue = DispatchQueue(label: "axiom.terminal.pty.io", qos: .userInteractive)
         queue.setSpecific(key: ioQueueKey, value: 1)
         self.ioQueue = queue
@@ -115,18 +122,22 @@ public final class PTYSession: Sendable {
         let execArgs: [String]
         if let arguments {
             execArgs = arguments
-        } else if executable == nil {
+        } else if executable == nil && shellArgs.isEmpty {
             execArgs = ["-l"]
         } else {
-            execArgs = []
+            execArgs = shellArgs
         }
 
         var mergedEnv = environment
         mergedEnv["TERM"] = "xterm-256color"
         mergedEnv["COLORTERM"] = "truecolor"
+        mergedEnv["TERM_PROGRAM"] = "Axiom"
+        mergedEnv["TERM_PROGRAM_VERSION"] = AxiomVersion.current
         if mergedEnv["LANG"] == nil {
             mergedEnv["LANG"] = "en_US.UTF-8"
         }
+
+        mergedEnv.merge(extraEnvironment) { _, override in override }
 
         // Allocate all C strings before forkpty(3) so the child only runs async-signal-safe syscalls.
         let cExecPath = strdup(execPath)
