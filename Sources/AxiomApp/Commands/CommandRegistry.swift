@@ -172,6 +172,7 @@ public final class CommandRegistry {
         register(id: "file.save", title: "Save", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+S"))
         register(id: "file.saveAs", title: "Save As…", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+S"))
         register(id: "file.closeTab", title: "Close Tab", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+W"))
+        register(id: "file.reopenClosedTab", title: "Reopen Closed Tab", category: "File", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+T"))
 
         register(id: "edit.undo", title: "Undo", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Z"))
         register(id: "edit.redo", title: "Redo", category: "Edit", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+Z"))
@@ -189,7 +190,7 @@ public final class CommandRegistry {
         register(id: "selection.selectNextOccurrence", title: "Select Next Occurrence", category: "Selection", defaultBinding: KeystrokeBinding.parse("Cmd+D"))
         register(id: "selection.selectAllOccurrences", title: "Select All Occurrences", category: "Selection", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+L"))
 
-        register(id: "view.explorer", title: "Explorer", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+1"))
+        register(id: "view.explorer", title: "Explorer", category: "View")
         register(id: "view.search", title: "Search", category: "View", defaultBinding: nil)
         register(id: "view.sourceControl", title: "Source Control", category: "View", defaultBinding: KeystrokeBinding.parse("Ctrl+Shift+G"))
         register(id: "view.problems", title: "Toggle Problems", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+M"))
@@ -201,12 +202,21 @@ public final class CommandRegistry {
         register(id: "view.focusPreviousPane", title: "Focus Previous Pane", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Option+Left"))
         register(id: "view.nextTab", title: "Next Tab", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+]"))
         register(id: "view.previousTab", title: "Previous Tab", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+["))
-        register(id: "view.toggleTheme", title: "Toggle Theme", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+T"))
+        for index in 1...9 {
+            register(
+                id: "view.selectTab\(index)",
+                title: "Select Tab \(index)",
+                category: "View",
+                defaultBinding: KeystrokeBinding.parse("Cmd+\(index)")
+            )
+        }
+        register(id: "view.toggleTheme", title: "Toggle Theme", category: "View")
         register(id: "view.zoomIn", title: "Zoom In", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+="))
         register(id: "view.zoomOut", title: "Zoom Out", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+-"))
         register(id: "view.resetZoom", title: "Actual Size", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+0"))
 
         register(id: "navigation.quickOpen", title: "Quick Open…", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Cmd+P"))
+        register(id: "navigation.goToLine", title: "Go to Line…", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Cmd+L"))
         register(id: "navigation.nextDiagnostic", title: "Next Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("F8"))
         register(id: "navigation.previousDiagnostic", title: "Previous Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Shift+F8"))
 
