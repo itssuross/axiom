@@ -20,13 +20,16 @@ swift test
 
 `./scripts/bundle.sh` builds a release binary and packages `build/Axiom.app` along with the `./build/axiom` CLI launcher.
 
-## v0.3.0 Capabilities
+## v0.4.0 Capabilities
 
 - UTF-8 rope text buffer with line and UTF-16 indexing, undo/redo coalescing, and dirty state tracking.
 - Multi-cursor editing, word/line selection, clipboard copy/cut/paste, and IME composition via `NSTextInputClient`.
 - GPU-accelerated Metal text renderer with a CoreText glyph atlas, pixel-snapped font metrics, tab stop expansion, and 2-cell wide glyph support (CJK and emoji).
 - Smooth trackpad and mouse-wheel scrolling with finite horizontal and vertical clamping.
-- Workspace file tree sidebar powered by `AxiomFS` with FSEvents directory watching (`Cmd+B` / `Cmd+1`).
+- Workspace file tree sidebar powered by `AxiomFS` with FSEvents directory watching (`Cmd+B` / `Cmd+1`) and live Git status badges.
+- Parallel zero-copy `mmap` project-wide search and replace across indexed workspace files (`Cmd+Shift+F`).
+- Inline Git diff gutter bars showing added, modified, and deleted lines, plus the active Git branch in the status bar.
+- Recursive horizontal and vertical split panes with independent tab strips and active-pane focus highlights (`Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+W`, `Cmd+Option+Left`, `Cmd+Option+Right`).
 - Fuzzy Quick Open (`Cmd+P`) across indexed workspace files.
 - Multi-tab editing (`Cmd+T`, `Cmd+W`, `Cmd+Shift+[`, `Cmd+Shift+]`).
 - Syntax highlighting via `AxiomSyntax` for Swift, Rust, C, C++, ARM64 Assembly, TOML, JSON, and Markdown.
@@ -46,7 +49,11 @@ swift test
 | Previous / Next Tab | `Cmd+Shift+[` / `Cmd+Shift+]` |
 | Open File | `Cmd+O` |
 | Quick Open | `Cmd+P` |
+| Project Search & Replace | `Cmd+Shift+F` |
 | Toggle / Focus Sidebar | `Cmd+B` / `Cmd+1` |
+| Split Pane Right / Down | `Cmd+D` / `Cmd+Shift+D` |
+| Close Active Split Pane | `Cmd+Shift+W` |
+| Focus Previous / Next Split Pane | `Cmd+Option+Left` / `Cmd+Option+Right` |
 | Save | `Cmd+S` |
 | Save As | `Cmd+Shift+S` |
 | Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` |
