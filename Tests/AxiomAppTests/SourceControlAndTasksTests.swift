@@ -43,9 +43,10 @@ final class SourceControlAndTasksTests: XCTestCase {
         let input = try XCTUnwrap(placeholder.enclosingScrollView)
         XCTAssertEqual(commit.frame.minX, input.frame.minX, accuracy: 1)
         XCTAssertEqual(commit.frame.width, input.frame.width, accuracy: 1)
-        XCTAssertEqual(feedback.frame.width, input.frame.width, accuracy: 1)
+        let feedbackWidth = feedback.alignmentRect(forFrame: feedback.frame).width
+        XCTAssertEqual(feedbackWidth, input.frame.width, accuracy: 1)
         let requiredHeight = try XCTUnwrap(feedback.cell).cellSize(forBounds:
-            NSRect(x: 0, y: 0, width: feedback.frame.width, height: 200)).height
+            NSRect(x: 0, y: 0, width: feedbackWidth, height: 200)).height
         XCTAssertGreaterThanOrEqual(feedback.frame.height + 1, requiredHeight)
         XCTAssertFalse(placeholder.isHidden)
         controller.commitMessage = "Fix layout"
