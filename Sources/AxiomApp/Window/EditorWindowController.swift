@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomFS
 import AxiomLSP
 import AxiomRender
 
@@ -8,11 +9,38 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     private static let defaultWindowSize = NSSize(width: 1200, height: 780)
 
     public let workspace: WorkspaceController
-    public let sidebarViewController: FileTreeSidebarViewController
-    public let tabBarView: TabBarView
-    public let statusBarView: StatusBarView
-    public private(set) var editorView: EditorView
+    public let sidebarContainerViewController: SidebarContainerViewController
+    public let splitContainerViewController: SplitContainerViewController
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
+
+    public var sidebarViewController: FileTreeSidebarViewController {
+        sidebarContainerViewController.fileTreeViewController
+    }
+
+    public var activePaneViewController: EditorPaneViewController? {
+        splitContainerViewController.paneViewController(for: workspace.activePaneID)
+    }
+
+    public var editorView: EditorView {
+        if let pane = activePaneViewController {
+            return pane.editorView
+        }
+        return fallbackPaneViewController.editorView
+    }
+
+    public var tabBarView: TabBarView {
+        if let pane = activePaneViewController {
+            return pane.tabBarView
+        }
+        return fallbackPaneViewController.tabBarView
+    }
+
+    public var statusBarView: StatusBarView {
+        if let pane = activePaneViewController {
+            return pane.statusBarView
+        }
+        return fallbackPaneViewController.statusBarView
+    }
 
     public var controller: EditorController {
         workspace.activeEditor
@@ -20,8 +48,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
-    private let editorHostView: NSView
-    private var editorViewsByTabID: [ObjectIdentifier: EditorView] = [:]
+    private let fallbackPaneViewController: EditorPaneViewController
     private lazy var quickOpenController: QuickOpenPanelController = {
         QuickOpenPanelController { [weak self] url in
             self?.openFile(at: url)
@@ -42,49 +69,19 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         self.workspace = workspace
         let initialRect = NSRect(origin: .zero, size: Self.defaultWindowSize)
 
-        self.sidebarViewController = FileTreeSidebarViewController()
-        self.tabBarView = TabBarView(frame: NSRect(x: 0, y: 0, width: initialRect.width, height: TabBarView.height))
-        self.statusBarView = StatusBarView(frame: NSRect(x: 0, y: 0, width: initialRect.width, height: StatusBarView.height))
-        self.editorHostView = NSView(frame: initialRect)
-
-        let initialEditor = workspace.activeEditor
-        let initialEditorView = EditorView(controller: initialEditor, frame: initialRect)
-        self.editorView = initialEditorView
-        self.editorViewsByTabID[ObjectIdentifier(initialEditor)] = initialEditorView
-
-        let editorAreaController = NSViewController()
-        let rightContainer = NSView(frame: initialRect)
-        tabBarView.translatesAutoresizingMaskIntoConstraints = false
-        editorHostView.translatesAutoresizingMaskIntoConstraints = false
-        statusBarView.translatesAutoresizingMaskIntoConstraints = false
-        rightContainer.addSubview(tabBarView)
-        rightContainer.addSubview(editorHostView)
-        rightContainer.addSubview(statusBarView)
-
-        NSLayoutConstraint.activate([
-            tabBarView.topAnchor.constraint(equalTo: rightContainer.topAnchor),
-            tabBarView.leadingAnchor.constraint(equalTo: rightContainer.leadingAnchor),
-            tabBarView.trailingAnchor.constraint(equalTo: rightContainer.trailingAnchor),
-
-            editorHostView.topAnchor.constraint(equalTo: tabBarView.bottomAnchor),
-            editorHostView.leadingAnchor.constraint(equalTo: rightContainer.leadingAnchor),
-            editorHostView.trailingAnchor.constraint(equalTo: rightContainer.trailingAnchor),
-            editorHostView.bottomAnchor.constraint(equalTo: statusBarView.topAnchor),
-
-            statusBarView.leadingAnchor.constraint(equalTo: rightContainer.leadingAnchor),
-            statusBarView.trailingAnchor.constraint(equalTo: rightContainer.trailingAnchor),
-            statusBarView.bottomAnchor.constraint(equalTo: rightContainer.bottomAnchor),
-        ])
-        editorAreaController.view = rightContainer
+        self.sidebarContainerViewController = SidebarContainerViewController()
+        self.splitContainerViewController = SplitContainerViewController(workspace: workspace)
+        self.fallbackPaneViewController = splitContainerViewController.paneViewController(for: workspace.activePaneID)
+            ?? EditorPaneViewController(paneID: workspace.activePaneID, workspace: workspace)
 
         let splitVC = NSSplitViewController()
-        let sidebarItem = NSSplitViewItem(viewController: sidebarViewController)
+        let sidebarItem = NSSplitViewItem(viewController: sidebarContainerViewController)
         sidebarItem.canCollapse = true
         sidebarItem.minimumThickness = FileTreeSidebarViewController.minimumWidth
         sidebarItem.maximumThickness = FileTreeSidebarViewController.maximumWidth
         sidebarItem.holdingPriority = .defaultHigh
 
-        let editorItem = NSSplitViewItem(viewController: editorAreaController)
+        let editorItem = NSSplitViewItem(viewController: splitContainerViewController)
         editorItem.minimumThickness = 320
 
         splitVC.addSplitViewItem(sidebarItem)
@@ -108,18 +105,21 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         super.init(window: window)
         window.delegate = self
 
-        mountEditorView(initialEditorView)
         splitVC.splitView.setPosition(FileTreeSidebarViewController.defaultWidth, ofDividerAt: 0)
 
-        sidebarViewController.onOpenFile = { [weak self] url in
+        splitContainerViewController.onConfigurePane = { [weak self] paneVC in
+            self?.configurePane(paneVC)
+        }
+        sidebarContainerViewController.fileTreeViewController.onOpenFile = { [weak self] url in
             self?.openFile(at: url)
         }
-        tabBarView.onSelectTab = { [weak self] index in
-            self?.workspace.selectTab(at: index)
+        sidebarContainerViewController.searchViewController.onSelectMatch = { [weak self] match in
+            self?.openSearchMatch(match)
         }
-        tabBarView.onCloseTab = { [weak self] index in
-            self?.closeTab(at: index)
+        sidebarContainerViewController.searchViewController.onDidReplaceAll = { [weak self] in
+            self?.handleProjectReplaceAll()
         }
+
         workspace.onWorkspaceChanged = { [weak self] in
             self?.syncWorkspaceUI()
         }
@@ -159,8 +159,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public func openFile(at url: URL) {
         do {
             try workspace.openFile(url: url)
-            editorView.reloadFromController()
-            window?.makeFirstResponder(editorView)
+            if let pane = activePaneViewController {
+                pane.editorView.reloadFromController()
+                pane.focusEditor()
+            }
         } catch {
             presentErrorAlert(title: "Unable to Open File", error: error)
         }
@@ -168,6 +170,21 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     public func toggleSidebar() {
         sidebarSplitItem.isCollapsed.toggle()
+    }
+
+    public func showExplorerSidebar() {
+        if sidebarSplitItem.isCollapsed {
+            sidebarSplitItem.isCollapsed = false
+        }
+        sidebarContainerViewController.showExplorer()
+    }
+
+    public func showProjectSearch() {
+        if sidebarSplitItem.isCollapsed {
+            sidebarSplitItem.isCollapsed = false
+        }
+        let prefill = singleLineSelectionText()
+        sidebarContainerViewController.showSearch(prefill: prefill)
     }
 
     public func showQuickOpen() {
@@ -178,27 +195,104 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
     }
 
-    public func closeCurrentTab() {
-        if workspace.tabs.count == 1 {
-            let only = workspace.tabs[0]
-            if only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty {
-                window?.performClose(nil)
+    public func splitRight() {
+        splitActivePane(orientation: .vertical)
+    }
+
+    public func splitDown() {
+        splitActivePane(orientation: .horizontal)
+    }
+
+    public func closeActivePane() {
+        guard workspace.panes.count > 1 else { return }
+        let targetPaneID = workspace.activePaneID
+        guard let pane = workspace.pane(for: targetPaneID) else { return }
+
+        for (index, tab) in pane.tabs.enumerated() where tab.document.isDirty {
+            workspace.selectTab(at: index, inPane: targetPaneID)
+            if !confirmCloseTab(tab) {
                 return
             }
         }
-        closeTab(at: workspace.activeTabIndex)
+
+        dismissIntelligencePopups()
+        _ = splitContainerViewController.removeLeaf(paneID: targetPaneID)
+        workspace.closePane(id: targetPaneID)
+        activePaneViewController?.focusEditor()
+        syncWindowMetadata()
+    }
+
+    public func focusNextPane() {
+        let ordered = splitContainerViewController.orderedPaneIDs()
+        guard ordered.count > 1,
+              let currentIndex = ordered.firstIndex(of: workspace.activePaneID)
+        else {
+            return
+        }
+        let nextID = ordered[(currentIndex + 1) % ordered.count]
+        workspace.focusPane(id: nextID)
+        activePaneViewController?.focusEditor()
+    }
+
+    public func focusPreviousPane() {
+        let ordered = splitContainerViewController.orderedPaneIDs()
+        guard ordered.count > 1,
+              let currentIndex = ordered.firstIndex(of: workspace.activePaneID)
+        else {
+            return
+        }
+        let prevID = ordered[(currentIndex - 1 + ordered.count) % ordered.count]
+        workspace.focusPane(id: prevID)
+        activePaneViewController?.focusEditor()
+    }
+
+    public func closeCurrentTab() {
+        if workspace.tabs.count > 1 {
+            closeTab(at: workspace.activeTabIndex, inPane: workspace.activePaneID)
+            return
+        }
+
+        if workspace.panes.count > 1 {
+            closeActivePane()
+            return
+        }
+
+        let only = workspace.tabs[0]
+        if only.fileURL == nil && !only.document.isDirty && only.document.rope.isEmpty {
+            window?.performClose(nil)
+            return
+        }
+        closeTab(at: 0, inPane: workspace.activePaneID)
     }
 
     public func closeTab(at index: Int) {
-        guard workspace.tabs.indices.contains(index) else { return }
-        let tab = workspace.tabs[index]
+        closeTab(at: index, inPane: workspace.activePaneID)
+    }
+
+    public func closeTab(at index: Int, inPane paneID: UUID) {
+        guard let pane = workspace.pane(for: paneID),
+              pane.tabs.indices.contains(index)
+        else {
+            return
+        }
+        let tab = pane.tabs[index]
         guard confirmCloseTab(tab) else { return }
-        workspace.closeTab(at: index)
+
+        if pane.tabs.count == 1 && workspace.panes.count > 1 {
+            dismissIntelligencePopups()
+            _ = splitContainerViewController.removeLeaf(paneID: paneID)
+            workspace.closePane(id: paneID)
+            activePaneViewController?.focusEditor()
+            syncWindowMetadata()
+            return
+        }
+
+        workspace.closeTab(at: index, inPane: paneID)
     }
 
     @objc public func newTab(_ sender: Any?) {
         workspace.newUntitledTab()
-        window?.makeFirstResponder(editorView)
+        activePaneViewController?.focusEditor()
     }
 
     @objc public func openDocument(_ sender: Any?) {
@@ -215,6 +309,34 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func showQuickOpen(_ sender: Any?) {
         showQuickOpen()
+    }
+
+    @objc public func showExplorerSidebar(_ sender: Any?) {
+        showExplorerSidebar()
+    }
+
+    @objc public func showProjectSearch(_ sender: Any?) {
+        showProjectSearch()
+    }
+
+    @objc public func splitRight(_ sender: Any?) {
+        splitRight()
+    }
+
+    @objc public func splitDown(_ sender: Any?) {
+        splitDown()
+    }
+
+    @objc public func closeActivePane(_ sender: Any?) {
+        closeActivePane()
+    }
+
+    @objc public func focusNextPane(_ sender: Any?) {
+        focusNextPane()
+    }
+
+    @objc public func focusPreviousPane(_ sender: Any?) {
+        focusPreviousPane()
     }
 
     @objc public func saveDocument(_ sender: Any?) {
@@ -236,7 +358,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         if let url = workspace.activeEditor.fileURL {
             workspace.notifyDocumentChanged(url: url, text: workspace.activeEditor.document.rope.toString())
         }
-        editorView.reloadFromController()
+        activePaneViewController?.editorView.reloadFromController()
     }
 
     @objc public func redo(_ sender: Any?) {
@@ -246,7 +368,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         if let url = workspace.activeEditor.fileURL {
             workspace.notifyDocumentChanged(url: url, text: workspace.activeEditor.document.rope.toString())
         }
-        editorView.reloadFromController()
+        activePaneViewController?.editorView.reloadFromController()
     }
 
     @objc public func triggerCompletion(_ sender: Any?) {
@@ -291,28 +413,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func toggleTheme(_ sender: Any?) {
         workspace.toggleTheme()
-        editorView.requestRender()
+        splitContainerViewController.syncAllPanes()
     }
 
     @objc public func zoomIn(_ sender: Any?) {
-        editorView.zoomIn()
+        activePaneViewController?.editorView.zoomIn()
     }
 
     @objc public func zoomOut(_ sender: Any?) {
-        editorView.zoomOut()
+        activePaneViewController?.editorView.zoomOut()
     }
 
     @objc public func resetZoom(_ sender: Any?) {
-        editorView.resetZoom()
+        activePaneViewController?.editorView.resetZoom()
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        for tab in workspace.tabs where tab.document.isDirty {
-            if let index = workspace.tabs.firstIndex(where: { $0 === tab }) {
-                workspace.selectTab(at: index)
-            }
-            if !confirmCloseTab(tab) {
-                return false
+        for pane in workspace.panes {
+            for (index, tab) in pane.tabs.enumerated() where tab.document.isDirty {
+                workspace.selectTab(at: index, inPane: pane.id)
+                if !confirmCloseTab(tab) {
+                    return false
+                }
             }
         }
         return true
@@ -323,6 +445,124 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         quickOpenController.close()
         workspace.shutdownLSP()
         onWindowWillClose?(self)
+    }
+
+    private func splitActivePane(orientation: NSUserInterfaceLayoutOrientation) {
+        dismissIntelligencePopups()
+        let sourcePaneID = workspace.activePaneID
+        let newPaneID = workspace.splitActivePane()
+        splitContainerViewController.splitLeaf(
+            paneID: sourcePaneID,
+            newPaneID: newPaneID,
+            orientation: orientation
+        )
+        activePaneViewController?.focusEditor()
+        syncWindowMetadata()
+    }
+
+    private func openSearchMatch(_ match: SearchMatch) {
+        openFile(at: match.fileURL)
+        guard let pane = activePaneViewController else { return }
+        let rope = pane.editorView.controller.document.rope
+        let line = max(0, match.lineNumber - 1)
+        let column = max(0, match.matchByteRange.lowerBound - match.lineByteRange.lowerBound)
+        let point = TextPoint(line: line, utf8Column: column)
+        pane.editorView.reveal(point: point, in: rope)
+        pane.focusEditor()
+    }
+
+    private func handleProjectReplaceAll() {
+        workspace.reloadOpenFilesFromDisk()
+        splitContainerViewController.reloadAllPaneEditorViews()
+        syncWindowMetadata()
+    }
+
+    private func singleLineSelectionText() -> String? {
+        let document = workspace.activeEditor.document
+        let rope = document.rope
+        let primary = document.selections.primary.clamped(to: rope.byteCount)
+        guard !primary.isCaret else { return nil }
+        let selected = rope.slice(byteRange: primary.range)
+        guard !selected.isEmpty, !selected.contains("\n"), !selected.contains("\r") else {
+            return nil
+        }
+        return selected
+    }
+
+    private func configurePane(_ paneVC: EditorPaneViewController) {
+        paneVC.onRequestFocus = { [weak self] paneID in
+            self?.workspace.focusPane(id: paneID)
+        }
+        paneVC.onCloseTab = { [weak self] paneID, index in
+            self?.closeTab(at: index, inPane: paneID)
+        }
+        paneVC.onEditorStateChanged = { [weak self] _ in
+            self?.syncWindowMetadata()
+        }
+        paneVC.onSelectionChanged = { [weak self] changedPane in
+            guard let self else { return }
+            guard changedPane.paneID == self.workspace.activePaneID else { return }
+            self.hoverPopoverController.dismiss()
+            if self.suppressCompletionDismissOnNextSelectionChange {
+                self.suppressCompletionDismissOnNextSelectionChange = false
+            } else if self.completionPopupController.isVisible {
+                self.completionPopupController.dismiss()
+            }
+        }
+        paneVC.onTextEdited = { [weak self] editedPane in
+            guard let self else { return }
+            let editedController = editedPane.editorView.controller
+            if let url = editedController.fileURL {
+                self.workspace.notifyDocumentChanged(url: url, text: editedController.document.rope.toString())
+            }
+            guard editedPane.paneID == self.workspace.activePaneID else { return }
+            self.hoverPopoverController.dismiss()
+            if self.completionPopupController.isVisible {
+                self.suppressCompletionDismissOnNextSelectionChange = true
+                let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
+                self.completionPopupController.updateFilter(prefix: prefix)
+            }
+        }
+        paneVC.onRequestCompletion = { [weak self] requestingPane in
+            guard let self else { return }
+            self.workspace.focusPane(id: requestingPane.paneID)
+            self.requestCompletion()
+        }
+        paneVC.onRequestHover = { [weak self] requestingPane in
+            guard let self else { return }
+            self.workspace.focusPane(id: requestingPane.paneID)
+            self.requestHover()
+        }
+        paneVC.onRequestDefinition = { [weak self] requestingPane in
+            guard let self else { return }
+            self.workspace.focusPane(id: requestingPane.paneID)
+            self.requestDefinition()
+        }
+        paneVC.onKeyEventInterceptor = { [weak self] _, event in
+            guard let self else { return false }
+            if self.completionPopupController.isVisible {
+                switch event.keyCode {
+                case 126:
+                    self.completionPopupController.moveSelectionUp()
+                    return true
+                case 125:
+                    self.completionPopupController.moveSelectionDown()
+                    return true
+                case 36, 76, 48:
+                    return self.completionPopupController.acceptSelectedItem()
+                case 53:
+                    self.completionPopupController.dismiss()
+                    return true
+                default:
+                    return false
+                }
+            }
+            if self.hoverPopoverController.isShown && event.keyCode == 53 {
+                self.hoverPopoverController.dismiss()
+                return true
+            }
+            return false
+        }
     }
 
     private func confirmCloseTab(_ tab: EditorController) -> Bool {
@@ -391,68 +631,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     private func syncActiveTabUI() {
         dismissIntelligencePopups()
-
-        let liveIDs = Set(workspace.tabs.map(ObjectIdentifier.init))
-        editorViewsByTabID = editorViewsByTabID.filter { liveIDs.contains($0.key) }
-
-        for tab in workspace.tabs {
-            tab.onStateChanged = { [weak self] in
-                self?.syncWindowMetadata()
-            }
-        }
-
-        let active = workspace.activeEditor
-        let activeID = ObjectIdentifier(active)
-        let targetView: EditorView
-        if let cached = editorViewsByTabID[activeID] {
-            targetView = cached
-        } else {
-            let created = EditorView(controller: active, frame: editorHostView.bounds)
-            editorViewsByTabID[activeID] = created
-            targetView = created
-        }
-
-        wireEditorViewCallbacks(targetView)
-
-        if editorView !== targetView {
-            editorView.removeFromSuperview()
-            editorView = targetView
-            mountEditorView(targetView)
-            window?.makeFirstResponder(targetView)
-        }
-
-        editorView.diagnostics = activeDiagnostics()
-        editorView.requestRender()
+        splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
     }
 
     private func syncWorkspaceUI() {
-        for tab in workspace.tabs {
-            tab.onStateChanged = { [weak self] in
-                self?.syncWindowMetadata()
-            }
-        }
-        sidebarViewController.reload(projectIndex: workspace.projectIndex, theme: workspace.theme)
+        sidebarContainerViewController.reload(
+            projectIndex: workspace.projectIndex,
+            gitStatus: workspace.gitStatus,
+            theme: workspace.theme
+        )
+        splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
-    }
-
-    private func mountEditorView(_ view: EditorView) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        editorHostView.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: editorHostView.topAnchor),
-            view.leadingAnchor.constraint(equalTo: editorHostView.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: editorHostView.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: editorHostView.bottomAnchor),
-        ])
     }
 
     private func syncWindowMetadata() {
         let active = workspace.activeEditor
-        let diagnostics = activeDiagnostics()
-        editorView.diagnostics = diagnostics
-        tabBarView.update(tabs: workspace.tabs, activeIndex: workspace.activeTabIndex, theme: workspace.theme)
-        statusBarView.update(controller: active, diagnostics: diagnostics)
         guard let window else { return }
 
         if let folderName = workspace.rootURL?.lastPathComponent {
@@ -460,7 +654,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         } else {
             window.title = active.displayTitle
         }
-        window.isDocumentEdited = workspace.tabs.contains { $0.document.isDirty }
+        window.isDocumentEdited = workspace.allEditors.contains { $0.document.isDirty }
         window.representedURL = active.fileURL ?? workspace.rootURL
 
         let appearanceName: NSAppearance.Name = workspace.theme.isDark ? .darkAqua : .aqua
@@ -476,74 +670,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
     }
 
-    private func wireEditorViewCallbacks(_ view: EditorView) {
-        view.onSelectionChanged = { [weak self] in
-            guard let self else { return }
-            self.hoverPopoverController.dismiss()
-            if self.suppressCompletionDismissOnNextSelectionChange {
-                self.suppressCompletionDismissOnNextSelectionChange = false
-            } else if self.completionPopupController.isVisible {
-                self.completionPopupController.dismiss()
-            }
-            self.statusBarView.update(
-                controller: self.workspace.activeEditor,
-                diagnostics: self.activeDiagnostics()
-            )
-        }
-
-        view.onTextEdited = { [weak self] in
-            guard let self else { return }
-            let active = self.workspace.activeEditor
-            if let url = active.fileURL {
-                self.workspace.notifyDocumentChanged(url: url, text: active.document.rope.toString())
-            }
-            self.hoverPopoverController.dismiss()
-            if self.completionPopupController.isVisible {
-                self.suppressCompletionDismissOnNextSelectionChange = true
-                let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: active.document)
-                self.completionPopupController.updateFilter(prefix: prefix)
-            }
-        }
-
-        view.onRequestCompletion = { [weak self] in
-            self?.requestCompletion()
-        }
-
-        view.onRequestHover = { [weak self] in
-            self?.requestHover()
-        }
-
-        view.onRequestDefinition = { [weak self] in
-            self?.requestDefinition()
-        }
-
-        view.onKeyEventInterceptor = { [weak self] event in
-            guard let self else { return false }
-            if self.completionPopupController.isVisible {
-                switch event.keyCode {
-                case 126: // Up arrow
-                    self.completionPopupController.moveSelectionUp()
-                    return true
-                case 125: // Down arrow
-                    self.completionPopupController.moveSelectionDown()
-                    return true
-                case 36, 76, 48: // Return, Enter, Tab
-                    return self.completionPopupController.acceptSelectedItem()
-                case 53: // Escape
-                    self.completionPopupController.dismiss()
-                    return true
-                default:
-                    return false
-                }
-            }
-            if self.hoverPopoverController.isShown && event.keyCode == 53 {
-                self.hoverPopoverController.dismiss()
-                return true
-            }
-            return false
-        }
-    }
-
     private func activeDiagnostics() -> [LSPDiagnostic] {
         guard let url = workspace.activeEditor.fileURL else { return [] }
         return workspace.diagnostics(for: url)
@@ -557,8 +683,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func requestCompletion() {
+        guard let activePane = activePaneViewController else { return }
         let active = workspace.activeEditor
         guard let url = active.fileURL else { return }
+        let targetPaneID = activePane.paneID
         let position = Self.lspPosition(forPrimaryCaretIn: active.document)
         let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: active.document)
         let manager = workspace.lspManager
@@ -577,11 +705,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             await MainActor.run {
                 guard let self,
                       self.completionGeneration == generation,
-                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
+                      self.workspace.activePaneID == targetPaneID,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL,
+                      let pane = self.activePaneViewController
                 else {
                     return
                 }
-                let caretScreenRect = self.editorView.primaryCaretScreenRect()
+                let caretScreenRect = pane.editorView.primaryCaretScreenRect()
                 self.completionPopupController.present(
                     items: items,
                     prefix: prefix,
@@ -594,19 +724,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func acceptCompletion(_ item: LSPCompletionItem) {
+        guard let pane = activePaneViewController else { return }
         let active = workspace.activeEditor
         CompletionPopupController.applyCompletion(item, to: &active.document)
         active.notifyStateChanged()
         if let url = active.fileURL {
             workspace.notifyDocumentChanged(url: url, text: active.document.rope.toString())
         }
-        editorView.reloadFromController()
-        statusBarView.update(controller: active, diagnostics: activeDiagnostics())
+        pane.editorView.reloadFromController()
+        pane.syncMetadata()
     }
 
     private func requestHover() {
+        guard let activePane = activePaneViewController else { return }
         let active = workspace.activeEditor
         guard let url = active.fileURL else { return }
+        let targetPaneID = activePane.paneID
         let position = Self.lspPosition(forPrimaryCaretIn: active.document)
         let manager = workspace.lspManager
 
@@ -624,15 +757,17 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             await MainActor.run {
                 guard let self,
                       self.hoverGeneration == generation,
-                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
+                      self.workspace.activePaneID == targetPaneID,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL,
+                      let pane = self.activePaneViewController
                 else {
                     return
                 }
-                let anchorRect = self.editorView.primaryCaretViewRect()
+                let anchorRect = pane.editorView.primaryCaretViewRect()
                 self.hoverPopoverController.show(
                     hover: hover,
                     relativeTo: anchorRect,
-                    of: self.editorView,
+                    of: pane.editorView,
                     theme: self.workspace.theme
                 )
             }
@@ -661,10 +796,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
                 if self.workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
                     self.openFile(at: targetURL)
                 }
+                guard let pane = self.activePaneViewController else { return }
                 let rope = self.workspace.activeEditor.document.rope
                 let targetPoint = Self.textPoint(for: first.range.start, in: rope)
-                self.editorView.reveal(point: targetPoint, in: rope)
-                self.window?.makeFirstResponder(self.editorView)
+                pane.editorView.reveal(point: targetPoint, in: rope)
+                pane.focusEditor()
             }
         }
     }
@@ -697,6 +833,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func jumpToDiagnostic(forward: Bool) {
+        guard let pane = activePaneViewController else { return }
         let sorted = activeDiagnostics().sorted { lhs, rhs in
             if lhs.range.start.line != rhs.range.start.line {
                 return lhs.range.start.line < rhs.range.start.line
@@ -723,8 +860,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         dismissIntelligencePopups()
         let rope = active.document.rope
         let targetPoint = Self.textPoint(for: target.range.start, in: rope)
-        editorView.reveal(point: targetPoint, in: rope)
-        window?.makeFirstResponder(editorView)
+        pane.editorView.reveal(point: targetPoint, in: rope)
+        pane.focusEditor()
 
         let hover = LSPHover(
             contents: LSPMarkupContent(kind: "plaintext", value: target.message),
@@ -732,8 +869,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
         hoverPopoverController.show(
             hover: hover,
-            relativeTo: editorView.primaryCaretViewRect(),
-            of: editorView,
+            relativeTo: pane.editorView.primaryCaretViewRect(),
+            of: pane.editorView,
             theme: workspace.theme
         )
     }
