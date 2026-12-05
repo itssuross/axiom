@@ -61,11 +61,16 @@ public final class MetalTerminalRenderer {
         )
     }
 
-    public func updateFont(name: String, size: CGFloat, backingScaleFactor: CGFloat) {
+    public func updateFont(
+        name: String,
+        size: CGFloat,
+        backingScaleFactor: CGFloat,
+        lineHeightMultiplier: CGFloat? = nil
+    ) {
         let updated = FontMetrics(
             fontFamily: name,
             pointSize: size,
-            lineHeightMultiplier: glyphAtlas.metrics.lineHeightMultiplier,
+            lineHeightMultiplier: lineHeightMultiplier ?? glyphAtlas.metrics.lineHeightMultiplier,
             backingScaleFactor: backingScaleFactor
         )
         if updated != glyphAtlas.metrics {
