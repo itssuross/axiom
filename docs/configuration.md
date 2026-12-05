@@ -1,6 +1,6 @@
 # Configuration
 
-Axiom reads user settings from `~/.config/axiom/config.toml` at startup and reloads them automatically when the file changes on disk. Missing or invalid keys fall back to their defaults, and out-of-range numeric values are clamped.
+Axiom reads user settings from `~/.config/axiom/config.toml` at startup and reloads them automatically when the file changes on disk. You can also open `Axiom > Settings…` (`Cmd+,`) to view and edit settings in a native window that reads and writes `~/.config/axiom/config.toml` two-way. Missing or invalid keys fall back to their defaults, and out-of-range numeric values are clamped.
 
 ## Full Example
 
@@ -31,6 +31,10 @@ cpp = ["clangd", "--background-index"]
 
 [workspace]
 restore_session = "auto"
+
+[tasks]
+build_command = "swift build"
+test_command = "swift test"
 ```
 
 ## `[appearance]`
@@ -71,3 +75,10 @@ If a language is omitted from `[lsp]`, Axiom auto-discovers standard language se
 | Key | Type | Default | Valid Range / Values | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `restore_session` | String (or Boolean) | `"auto"` | `"auto"`, `"always"`, `"never"` (`true` maps to `"always"`, `false` maps to `"never"`) | Controls whether Axiom restores the previous workspace folder, split panes, open tabs, and cursor positions on launch. |
+
+## `[tasks]`
+
+| Key | Type | Default | Valid Range / Values | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `build_command` | String | Auto-detected from workspace | Non-empty shell command | Command run by `Terminal > Run Build Task` (`Cmd+Shift+B`). When omitted, Axiom detects the project type (`Package.swift`, `Cargo.toml`, `CMakeLists.txt`, `Makefile`, `package.json`). |
+| `test_command` | String | Auto-detected from workspace | Non-empty shell command | Command run by `Terminal > Run Test Task` (`Cmd+Shift+U`). When omitted, Axiom detects the project type automatically. |
