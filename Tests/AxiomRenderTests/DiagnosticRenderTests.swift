@@ -75,7 +75,7 @@ final class DiagnosticRenderTests: XCTestCase {
         let errorRect = wavyRects[0]
         XCTAssertEqual(errorRect.color, theme.diagnosticError.simd)
         XCTAssertEqual(errorRect.origin.x, Float(textOriginX + 4 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(errorRect.origin.y, Float(lineHeight - 3.0), accuracy: 0.01)
+        XCTAssertEqual(errorRect.origin.y, Float(viewport.topPadding + lineHeight - 3.0), accuracy: 0.01)
         XCTAssertEqual(errorRect.size.x, Float(1 * cellWidth), accuracy: 0.01)
         XCTAssertEqual(errorRect.size.y, 3.0, accuracy: 0.01)
 
