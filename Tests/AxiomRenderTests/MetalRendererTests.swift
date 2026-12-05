@@ -1,7 +1,9 @@
 import AxiomCore
+import AxiomTerminal
 @testable import AxiomRender
 import CoreGraphics
 import Metal
+import QuartzCore
 import XCTest
 import simd
 
@@ -248,6 +250,45 @@ final class MetalRendererTests: XCTestCase {
             )
         }
         return bytes
+    }
+
+    @MainActor
+    func testEditorAndTerminalRenderAcrossLiveDrawableResizes() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(backingScaleFactor: 1)
+        let editor = try MetalEditorRenderer(device: device, metrics: metrics)
+        let terminal = try MetalTerminalRenderer(device: device, metrics: metrics)
+        let editorLayer = CAMetalLayer()
+        editorLayer.device = device
+        editorLayer.pixelFormat = .bgra8Unorm
+        let terminalLayer = CAMetalLayer()
+        terminalLayer.device = device
+        let document = TextDocument(text: String(repeating: "Text with 🚀 and 漢字\n", count: 25))
+        var grid = TerminalGrid(columns: 20, rows: 12)
+        for scalar in "Terminal status: OK".unicodeScalars {
+            grid.putScalar(scalar)
+        }
+        let snapshot = TerminalSnapshot(
+            columns: grid.columns, rows: grid.rows, cells: grid.visibleRows(),
+            cursor: grid.cursor, scrollbackCount: 0, title: nil, bracketedPasteEnabled: false
+        )
+
+        for frame in 0..<8 {
+            let size = CGSize(width: 300 + frame * 13, height: 200 + frame * 9)
+            editorLayer.drawableSize = size
+            let drawable = try XCTUnwrap(editorLayer.nextDrawable())
+            let viewport = EditorViewport(viewportSize: size, metrics: metrics)
+            editor.render(document: document, viewport: viewport, theme: .axiomDark, to: drawable)
+            terminal.render(
+                snapshot: snapshot, theme: .axiomDark, viewportSize: size, backingScaleFactor: 1, in: terminalLayer
+            )
+            XCTAssertEqual(terminalLayer.drawableSize, size)
+        }
+        let viewport = EditorViewport(viewportSize: CGSize(width: 450, height: 350), metrics: metrics)
+        XCTAssertNotNil(editor.renderOffscreen(document: document, viewport: viewport, theme: .axiomDark))
+        XCTAssertNotNil(terminal.renderOffscreen(
+            snapshot: snapshot, theme: .axiomDark, viewportSize: viewport.viewportSize, backingScaleFactor: 1
+        ))
     }
 
     @MainActor
