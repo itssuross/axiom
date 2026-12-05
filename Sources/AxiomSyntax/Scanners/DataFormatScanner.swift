@@ -299,13 +299,19 @@ internal enum DataFormatScanner {
             let tickCount = tickEnd - leading
             if tickCount >= 3 {
                 if state.inMultilineString && state.delimiterTag == tagMarkdownFence {
-                    if tickCount >= Int(state.rawHashCount) {
+                    var trailing = tickEnd
+                    while trailing < count
+                        && (bytes[trailing] == 0x20 || bytes[trailing] == 0x09 || bytes[trailing] == 0x0D)
+                    {
+                        trailing += 1
+                    }
+                    if tickCount >= Int(state.rawHashCount) && trailing == count {
                         state.inMultilineString = false
                         state.delimiterTag = 0
                         state.rawHashCount = 0
+                        tokens.append(SyntaxToken(byteRange: 0..<count, kind: .preprocessor))
+                        return (tokens, state)
                     }
-                    tokens.append(SyntaxToken(byteRange: 0..<count, kind: .preprocessor))
-                    return (tokens, state)
                 } else {
                     state.inMultilineString = true
                     state.delimiterTag = tagMarkdownFence
