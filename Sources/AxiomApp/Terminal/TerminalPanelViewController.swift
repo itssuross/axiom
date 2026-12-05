@@ -1,11 +1,17 @@
 import AppKit
 import AxiomCore
+import AxiomLSP
 import AxiomRender
 import AxiomTerminal
 import Foundation
 
 @MainActor
 public final class TerminalPanelViewController: NSViewController {
+    public enum Mode: Int, Sendable, Equatable {
+        case terminal = 0
+        case problems = 1
+    }
+
     public static let defaultHeight: CGFloat = 240.0
     public static let minimumHeight: CGFloat = 140.0
     public static let headerHeight: CGFloat = 28.0
@@ -21,6 +27,8 @@ public final class TerminalPanelViewController: NSViewController {
     public var defaultWorkingDirectory: URL?
 
     public let terminalView: TerminalView
+    public let problemsPanelController: ProblemsPanelViewController
+    public private(set) var activeMode: Mode = .terminal
 
     public var hasActiveSessions: Bool {
         !sessions.isEmpty
@@ -39,6 +47,8 @@ public final class TerminalPanelViewController: NSViewController {
     private let topBorder = NSView()
     private let headerBar = NSView()
     private let headerBottomBorder = NSView()
+    private let modeControl: NSSegmentedControl
+    private let modeSeparator = NSView()
     private let tabScrollView = NSScrollView()
     private let tabStackView = NSStackView()
     private let actionsStackView = NSStackView()
@@ -127,6 +137,13 @@ public final class TerminalPanelViewController: NSViewController {
         self.theme = theme
         self.currentConfig = config
         self.terminalView = TerminalView(theme: theme, config: config)
+        self.problemsPanelController = ProblemsPanelViewController(theme: theme)
+        self.modeControl = NSSegmentedControl(
+            labels: ["Terminal", "Problems (0)"],
+            trackingMode: .selectOne,
+            target: nil,
+            action: nil
+        )
         super.init(nibName: nil, bundle: nil)
         self.terminalView.onOpenFileLocation = { [weak self] location in
             self?.onOpenFileLocation?(location)
@@ -154,6 +171,20 @@ public final class TerminalPanelViewController: NSViewController {
         headerBottomBorder.translatesAutoresizingMaskIntoConstraints = false
         headerBottomBorder.wantsLayer = true
         headerBar.addSubview(headerBottomBorder)
+
+        modeControl.translatesAutoresizingMaskIntoConstraints = false
+        modeControl.segmentStyle = .rounded
+        modeControl.controlSize = .small
+        modeControl.selectedSegment = activeMode.rawValue
+        modeControl.target = self
+        modeControl.action = #selector(modeSegmentChanged(_:))
+        modeControl.setContentHuggingPriority(.required, for: .horizontal)
+        modeControl.setContentCompressionResistancePriority(.required, for: .horizontal)
+        headerBar.addSubview(modeControl)
+
+        modeSeparator.translatesAutoresizingMaskIntoConstraints = false
+        modeSeparator.wantsLayer = true
+        headerBar.addSubview(modeSeparator)
 
         tabStackView.orientation = .horizontal
         tabStackView.alignment = .centerY
@@ -206,6 +237,11 @@ public final class TerminalPanelViewController: NSViewController {
         }
         container.addSubview(terminalView)
 
+        addChild(problemsPanelController)
+        let problemsView = problemsPanelController.view
+        problemsView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(problemsView)
+
         NSLayoutConstraint.activate([
             topBorder.topAnchor.constraint(equalTo: container.topAnchor),
             topBorder.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -222,8 +258,16 @@ public final class TerminalPanelViewController: NSViewController {
             headerBottomBorder.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
             headerBottomBorder.heightAnchor.constraint(equalToConstant: 1),
 
+            modeControl.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 8),
+            modeControl.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
+            modeSeparator.leadingAnchor.constraint(equalTo: modeControl.trailingAnchor, constant: 8),
+            modeSeparator.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 4),
+            modeSeparator.bottomAnchor.constraint(equalTo: headerBottomBorder.topAnchor, constant: -4),
+            modeSeparator.widthAnchor.constraint(equalToConstant: 1),
+
             tabScrollView.topAnchor.constraint(equalTo: headerBar.topAnchor),
-            tabScrollView.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            tabScrollView.leadingAnchor.constraint(equalTo: modeSeparator.trailingAnchor),
             tabScrollView.trailingAnchor.constraint(equalTo: actionsStackView.leadingAnchor, constant: -8),
             tabScrollView.bottomAnchor.constraint(equalTo: headerBottomBorder.topAnchor),
 
@@ -244,10 +288,37 @@ public final class TerminalPanelViewController: NSViewController {
             terminalView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             terminalView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             terminalView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            problemsView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            problemsView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            problemsView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            problemsView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
 
         applyThemeStyling()
         rebuildTabBar()
+        updateProblemsSegmentLabel()
+        applyModeVisibility()
+    }
+
+    public func showTerminal() {
+        _ = view
+        activeMode = .terminal
+        modeControl.selectedSegment = Mode.terminal.rawValue
+        applyModeVisibility()
+    }
+
+    public func showProblems() {
+        _ = view
+        activeMode = .problems
+        modeControl.selectedSegment = Mode.problems.rawValue
+        applyModeVisibility()
+        problemsPanelController.focusTable()
+    }
+
+    public func updateDiagnostics(_ diagnosticsByURL: [URL: [LSPDiagnostic]], workspaceRoot: URL?) {
+        problemsPanelController.updateDiagnostics(diagnosticsByURL, workspaceRoot: workspaceRoot)
+        updateProblemsSegmentLabel()
     }
 
     public func createNewSession(workingDirectory: URL?) {
@@ -308,7 +379,9 @@ public final class TerminalPanelViewController: NSViewController {
             activeSessionIndex = 0
             terminalView.session = nil
             rebuildTabBar()
-            onRequestHide?()
+            if activeMode == .terminal {
+                onRequestHide?()
+            }
         } else {
             activeSessionIndex = min(activeSessionIndex, sessions.count - 1)
             terminalView.session = sessions[activeSessionIndex].session
@@ -324,6 +397,7 @@ public final class TerminalPanelViewController: NSViewController {
             name: config.fontFamily,
             size: CGFloat(config.terminalFontSize ?? config.fontSize)
         )
+        problemsPanelController.updateTheme(theme)
         if isViewLoaded {
             applyThemeStyling()
             rebuildTabBar()
@@ -373,7 +447,9 @@ public final class TerminalPanelViewController: NSViewController {
             activeSessionIndex = 0
             terminalView.session = nil
             rebuildTabBar()
-            onRequestHide?()
+            if activeMode == .terminal {
+                onRequestHide?()
+            }
             return
         }
 
@@ -427,11 +503,40 @@ public final class TerminalPanelViewController: NSViewController {
         topBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         headerBar.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
         headerBottomBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
+        modeSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
 
         let buttonTint = Self.nsColor(theme.foreground)
         newSessionButton.contentTintColor = buttonTint
         closeSessionButton.contentTintColor = buttonTint
         hidePanelButton.contentTintColor = buttonTint
+    }
+
+    private func applyModeVisibility() {
+        let showingTerminal = activeMode == .terminal
+        terminalView.isHidden = !showingTerminal
+        problemsPanelController.view.isHidden = showingTerminal
+        modeSeparator.isHidden = !showingTerminal
+        tabScrollView.isHidden = !showingTerminal
+        newSessionButton.isHidden = !showingTerminal
+        closeSessionButton.isHidden = !showingTerminal
+    }
+
+    private func updateProblemsSegmentLabel() {
+        let count = problemsPanelController.totalProblemCount
+        modeControl.setLabel("Problems (\(count))", forSegment: Mode.problems.rawValue)
+    }
+
+    @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
+        switch Mode(rawValue: sender.selectedSegment) {
+        case .problems:
+            showProblems()
+        case .terminal, .none:
+            showTerminal()
+            if !hasActiveSessions {
+                createNewSession(workingDirectory: defaultWorkingDirectory)
+            }
+            focusTerminal()
+        }
     }
 
     private func rebuildTabBar() {
