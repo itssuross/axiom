@@ -367,6 +367,127 @@ public final class WorkspaceController {
         onActiveTabChanged?()
     }
 
+    public func handleFileRenamed(from oldURL: URL, to newURL: URL) {
+        let oldStandardized = oldURL.standardizedFileURL
+        let newStandardized = newURL.standardizedFileURL
+        let oldPrefix = oldStandardized.path.hasSuffix("/") ? oldStandardized.path : oldStandardized.path + "/"
+        let newPrefix = newStandardized.path.hasSuffix("/") ? newStandardized.path : newStandardized.path + "/"
+
+        var migratedURLs: [(old: URL, new: URL, language: SyntaxLanguage, text: String)] = []
+        var seenOldURLs = Set<URL>()
+        var didUpdateAnyTab = false
+
+        for editor in allEditors {
+            guard let currentURL = editor.fileURL?.standardizedFileURL else { continue }
+            let updatedURL: URL?
+            if currentURL == oldStandardized {
+                updatedURL = newStandardized
+            } else if currentURL.path.hasPrefix(oldPrefix) {
+                let suffix = String(currentURL.path.dropFirst(oldPrefix.count))
+                updatedURL = URL(fileURLWithPath: newPrefix + suffix).standardizedFileURL
+            } else {
+                updatedURL = nil
+            }
+
+            if let updatedURL {
+                editor.updateFileURL(updatedURL)
+                didUpdateAnyTab = true
+                if seenOldURLs.insert(currentURL).inserted {
+                    migratedURLs.append((
+                        old: currentURL,
+                        new: updatedURL,
+                        language: editor.language,
+                        text: editor.document.rope.toString()
+                    ))
+                }
+            }
+        }
+
+        for migrated in migratedURLs {
+            notifyDocumentClosed(url: migrated.old)
+            notifyDocumentOpened(url: migrated.new, language: migrated.language, text: migrated.text)
+        }
+
+        let staleDiagKeys = diagnosticsByURL.keys.filter { key in
+            key == oldStandardized || key.path.hasPrefix(oldPrefix)
+        }
+        for key in staleDiagKeys {
+            diagnosticsByURL.removeValue(forKey: key)
+        }
+
+        if let rootURL, let updatedIndex = try? DirectoryScanner.scan(rootURL: rootURL) {
+            projectIndex = updatedIndex
+        }
+        refreshGitState()
+        onWorkspaceChanged?()
+        if didUpdateAnyTab {
+            onActiveTabChanged?()
+        }
+    }
+
+    public func handleFileTrashed(at url: URL) {
+        let standardized = url.standardizedFileURL
+        let dirPrefix = standardized.path.hasSuffix("/") ? standardized.path : standardized.path + "/"
+
+        var closedURLs = Set<URL>()
+        var didCloseAnyTab = false
+
+        for paneIndex in panes.indices {
+            var remainingTabs: [EditorController] = []
+            var nextActiveIndex = panes[paneIndex].activeTabIndex
+
+            for (tabIndex, tab) in panes[paneIndex].tabs.enumerated() {
+                let matches: Bool
+                if let tabURL = tab.fileURL?.standardizedFileURL {
+                    matches = tabURL == standardized || tabURL.path.hasPrefix(dirPrefix)
+                } else {
+                    matches = false
+                }
+
+                if matches {
+                    didCloseAnyTab = true
+                    scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(tab))
+                    if let tabURL = tab.fileURL?.standardizedFileURL {
+                        closedURLs.insert(tabURL)
+                    }
+                    if tabIndex < nextActiveIndex {
+                        nextActiveIndex -= 1
+                    }
+                } else {
+                    remainingTabs.append(tab)
+                }
+            }
+
+            if remainingTabs.isEmpty {
+                panes[paneIndex].tabs = [makeEditorController()]
+                panes[paneIndex].activeTabIndex = 0
+            } else {
+                panes[paneIndex].tabs = remainingTabs
+                panes[paneIndex].activeTabIndex = min(max(0, nextActiveIndex), remainingTabs.count - 1)
+            }
+        }
+
+        for closedURL in closedURLs {
+            notifyDocumentClosedIfUnused(url: closedURL)
+        }
+
+        let staleDiagKeys = diagnosticsByURL.keys.filter { key in
+            key == standardized || key.path.hasPrefix(dirPrefix)
+        }
+        for key in staleDiagKeys {
+            diagnosticsByURL.removeValue(forKey: key)
+        }
+
+        if let rootURL, let updatedIndex = try? DirectoryScanner.scan(rootURL: rootURL) {
+            projectIndex = updatedIndex
+        }
+        refreshGitState()
+        onWorkspaceChanged?()
+        if didCloseAnyTab {
+            onActiveTabChanged?()
+        }
+    }
+
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
         diagnosticsByURL[url.standardizedFileURL] ?? []
     }
