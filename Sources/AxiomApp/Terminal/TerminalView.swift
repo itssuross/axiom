@@ -439,6 +439,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     private func syncBackingScale() {
         let scale = currentBackingScale
         metalLayer?.contentsScale = scale
+        renderer?.syncBackingScaleFactor(scale)
     }
 
     private func syncSessionSize() {
