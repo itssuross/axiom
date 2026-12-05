@@ -45,6 +45,8 @@ public final class WorkspaceController {
     private var watchGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
     private var gitGeneration: UInt64 = 0
+    private var gitRefreshInFlightCount: Int = 0
+    private var lastGitRefreshCompletedAt: ContinuousClock.Instant?
 
     private var activePaneIndex: Int {
         panes.firstIndex(where: { $0.id == activePaneID }) ?? 0
@@ -157,18 +159,48 @@ public final class WorkspaceController {
         projectIndex = index
         replaceLSPManager(rootURL: standardized)
 
-        let newWatcher = FileSystemWatcher(rootURL: standardized) { [weak self] _ in
-            guard let controller = self else { return }
-            DispatchQueue.global(qos: .userInitiated).async { [weak controller] in
-                guard let updated = try? DirectoryScanner.scan(rootURL: standardized) else {
-                    return
+        let newWatcher = FileSystemWatcher(rootURL: standardized) { [weak self] batch in
+            let hasWorkspaceFileChange = batch.requiresFullRescan || batch.changedPaths.contains { path in
+                !path.contains("/.git/") && !path.hasSuffix("/.git")
+            }
+            let hasExplicitGitStateChange = batch.changedPaths.contains { path in
+                guard path.contains("/.git/") else { return false }
+                if path.hasSuffix(".lock") { return false }
+                return path.hasSuffix("/.git/HEAD")
+                    || path.contains("/.git/refs/")
+                    || path.hasSuffix("/.git/packed-refs")
+                    || path.hasSuffix("/.git/MERGE_HEAD")
+                    || path.hasSuffix("/.git/REBASE_HEAD")
+                    || path.hasSuffix("/.git/CHERRY_PICK_HEAD")
+            }
+            let hasGitIndexChange = batch.changedPaths.contains { path in
+                path.hasSuffix("/.git/index")
+            }
+            guard hasWorkspaceFileChange || hasExplicitGitStateChange || hasGitIndexChange,
+                  let controller = self
+            else {
+                return
+            }
+
+            if hasWorkspaceFileChange {
+                DispatchQueue.global(qos: .userInitiated).async { [weak controller] in
+                    guard let updated = try? DirectoryScanner.scan(rootURL: standardized) else {
+                        return
+                    }
+                    guard let controller else { return }
+                    Task { @MainActor in
+                        guard controller.watchGeneration == generation else { return }
+                        controller.projectIndex = updated
+                        controller.refreshGitState()
+                        controller.onWorkspaceChanged?()
+                    }
                 }
-                guard let controller else { return }
-                Task { @MainActor in
-                    guard controller.watchGeneration == generation else { return }
-                    controller.projectIndex = updated
-                    controller.refreshGitState()
-                    controller.onWorkspaceChanged?()
+            } else {
+                Task { @MainActor [weak controller] in
+                    guard let controller, controller.watchGeneration == generation else { return }
+                    if hasExplicitGitStateChange || controller.shouldRefreshGitForIndexEvent() {
+                        controller.refreshGitState()
+                    }
                 }
             }
         }
@@ -338,6 +370,7 @@ public final class WorkspaceController {
         }
 
         let openFileURLs = Array(Set(allEditors.compactMap { $0.fileURL?.standardizedFileURL }))
+        gitRefreshInFlightCount += 1
         Self.gitQueue.async { [weak self] in
             let status = GitService.status(in: workspaceURL)
             var diffs: [URL: [Int: GitLineStatus]] = [:]
@@ -354,12 +387,21 @@ public final class WorkspaceController {
             let finalStatus = status
             let finalDiffs = diffs
             Task { @MainActor [weak self] in
-                guard let self, self.gitGeneration == generation else { return }
+                guard let self else { return }
+                self.gitRefreshInFlightCount = max(0, self.gitRefreshInFlightCount - 1)
+                self.lastGitRefreshCompletedAt = ContinuousClock.now
+                guard self.gitGeneration == generation else { return }
                 self.gitStatus = finalStatus
                 self.gitLineStatusesByURL = finalDiffs
                 self.onWorkspaceChanged?()
             }
         }
+    }
+
+    private func shouldRefreshGitForIndexEvent() -> Bool {
+        guard gitRefreshInFlightCount == 0 else { return false }
+        guard let lastCompleted = lastGitRefreshCompletedAt else { return true }
+        return lastCompleted.duration(to: .now) >= .milliseconds(500)
     }
 
     public func reloadOpenFilesFromDisk() {
