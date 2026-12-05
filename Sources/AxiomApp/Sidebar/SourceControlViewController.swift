@@ -9,6 +9,7 @@ public final class SourceControlViewController: NSViewController,
     NSTableViewDelegate,
     NSTextViewDelegate
 {
+    private static let noRepositoryMessage = "Open a Git repository folder to manage changes."
     private static let sectionCellIdentifier = NSUserInterfaceItemIdentifier("AxiomSourceControlSectionCell")
     private static let fileCellIdentifier = NSUserInterfaceItemIdentifier("AxiomSourceControlFileCell")
 
@@ -310,6 +311,9 @@ public final class SourceControlViewController: NSViewController,
         ])
 
         applyTheme(currentTheme)
+        if repositoryRoot == nil {
+            setFeedback(Self.noRepositoryMessage)
+        }
         updateCommitButtonState()
     }
 
@@ -326,7 +330,7 @@ public final class SourceControlViewController: NSViewController,
             tableView.reloadData()
             if repositoryRoot == nil {
                 branchLabel.stringValue = "No Repository"
-                setFeedback("Open a Git repository folder to manage changes.")
+                setFeedback(Self.noRepositoryMessage)
                 updateCommitButtonState()
             } else {
                 refreshStatus()
@@ -346,7 +350,7 @@ public final class SourceControlViewController: NSViewController,
             currentStatus = nil
             rows = []
             branchLabel.stringValue = "No Repository"
-            setFeedback("Open a Git repository folder to manage changes.")
+            setFeedback(Self.noRepositoryMessage)
             setDiffPreview("")
             tableView.reloadData()
             updateCommitButtonState()
