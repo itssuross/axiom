@@ -67,6 +67,11 @@ public actor LSPClient {
         let command: WireCommand?
     }
 
+    private struct WirePrepareRename: Decodable {
+        let range: LSPRange
+        let placeholder: String?
+    }
+
     public let spec: LSPServerSpec
     public private(set) var capabilities: LSPServerCapabilities?
 
@@ -148,8 +153,18 @@ public actor LSPClient {
                     "definition": .object([
                         "linkSupport": .bool(true),
                     ]),
+                    "references": .object([
+                        "dynamicRegistration": .bool(false),
+                    ]),
                     "documentSymbol": .object([
                         "hierarchicalDocumentSymbolSupport": .bool(true),
+                    ]),
+                    "rename": .object([
+                        "dynamicRegistration": .bool(false),
+                        "prepareSupport": .bool(true),
+                    ]),
+                    "formatting": .object([
+                        "dynamicRegistration": .bool(false),
                     ]),
                     "codeAction": .object([
                         "codeActionLiteralSupport": .object([
@@ -440,6 +455,116 @@ public actor LSPClient {
             params: .object(params),
             requireInitialized: true
         )
+    }
+
+    public func references(
+        uri: String,
+        line: Int,
+        character: Int,
+        includeDeclaration: Bool = true
+    ) async throws -> [LSPLocation] {
+        let result = try await sendRequest(
+            method: "textDocument/references",
+            params: .object([
+                "textDocument": .object(["uri": .string(uri)]),
+                "position": .object([
+                    "line": .int(Int64(line)),
+                    "character": .int(Int64(character)),
+                ]),
+                "context": .object([
+                    "includeDeclaration": .bool(includeDeclaration),
+                ]),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return []
+        }
+        if let locations = try? decodeValue([LSPLocation].self, from: result) {
+            return locations
+        }
+        if let links = try? decodeValue([LocationLink].self, from: result) {
+            return links.map { LSPLocation(uri: $0.targetUri, range: $0.targetSelectionRange) }
+        }
+        throw LSPClientError.invalidResponse
+    }
+
+    public func prepareRename(
+        uri: String,
+        line: Int,
+        character: Int
+    ) async throws -> LSPPrepareRenameResult? {
+        let result = try await sendRequest(
+            method: "textDocument/prepareRename",
+            params: textDocumentPositionParams(
+                uri: uri,
+                position: LSPPosition(line: line, character: character)
+            ),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return nil
+        }
+        // LSP servers may reply with either `{ range, placeholder }` or a bare `Range`.
+        if let wire = try? decodeValue(WirePrepareRename.self, from: result) {
+            return LSPPrepareRenameResult(range: wire.range, placeholder: wire.placeholder)
+        }
+        if let range = try? decodeValue(LSPRange.self, from: result) {
+            return LSPPrepareRenameResult(range: range, placeholder: nil)
+        }
+        throw LSPClientError.invalidResponse
+    }
+
+    public func rename(
+        uri: String,
+        line: Int,
+        character: Int,
+        newName: String
+    ) async throws -> LSPWorkspaceEdit? {
+        let result = try await sendRequest(
+            method: "textDocument/rename",
+            params: .object([
+                "textDocument": .object(["uri": .string(uri)]),
+                "position": .object([
+                    "line": .int(Int64(line)),
+                    "character": .int(Int64(character)),
+                ]),
+                "newName": .string(newName),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return nil
+        }
+        guard let wireEdit = try? decodeValue(WireWorkspaceEdit.self, from: result) else {
+            throw LSPClientError.invalidResponse
+        }
+        return convertWorkspaceEdit(wireEdit)
+    }
+
+    public func formatDocument(
+        uri: String,
+        tabSize: Int,
+        insertSpaces: Bool
+    ) async throws -> [LSPTextEdit] {
+        let result = try await sendRequest(
+            method: "textDocument/formatting",
+            params: .object([
+                "textDocument": .object(["uri": .string(uri)]),
+                "options": .object([
+                    "tabSize": .int(Int64(tabSize)),
+                    "insertSpaces": .bool(insertSpaces),
+                ]),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return []
+        }
+        guard let edits = try? decodeValue([LSPTextEdit].self, from: result) else {
+            throw LSPClientError.invalidResponse
+        }
+        return edits
     }
 
     private func sendShutdownWithTimeout(milliseconds: UInt64) async throws -> JSONValue {
