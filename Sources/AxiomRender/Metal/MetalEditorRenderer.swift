@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomFS
 import AxiomLSP
 import AxiomSyntax
 import CoreGraphics
@@ -72,6 +73,7 @@ public final class MetalEditorRenderer {
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
+        gitLineStatuses: [Int: GitLineStatus] = [:],
         to drawable: CAMetalDrawable
     ) {
         let frames = FrameInstanceBuilder.build(
@@ -81,7 +83,8 @@ public final class MetalEditorRenderer {
             atlas: atlas,
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            gitLineStatuses: gitLineStatuses
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -106,7 +109,8 @@ public final class MetalEditorRenderer {
         theme: EditorTheme,
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
-        diagnostics: [LSPDiagnostic] = []
+        diagnostics: [LSPDiagnostic] = [],
+        gitLineStatuses: [Int: GitLineStatus] = [:]
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
@@ -134,7 +138,8 @@ public final class MetalEditorRenderer {
             atlas: atlas,
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            gitLineStatuses: gitLineStatuses
         )
 
         encodeFrame(
