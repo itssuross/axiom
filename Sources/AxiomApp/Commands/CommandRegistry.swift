@@ -192,6 +192,7 @@ public final class CommandRegistry {
         register(id: "view.explorer", title: "Explorer", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+1"))
         register(id: "view.search", title: "Search", category: "View", defaultBinding: nil)
         register(id: "view.sourceControl", title: "Source Control", category: "View", defaultBinding: KeystrokeBinding.parse("Ctrl+Shift+G"))
+        register(id: "view.problems", title: "Toggle Problems", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+M"))
         register(id: "view.toggleSidebar", title: "Toggle Sidebar", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+B"))
         register(id: "view.splitRight", title: "Split Right", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+\\"))
         register(id: "view.splitDown", title: "Split Down", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+\\"))
