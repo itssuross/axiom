@@ -1,5 +1,11 @@
 import Foundation
 
+public enum WorkspaceSessionMode: String, Sendable, Equatable, Codable {
+    case auto
+    case always
+    case never
+}
+
 public struct AxiomConfig: Sendable, Equatable {
     public var fontFamily: String
     public var fontSize: Double
@@ -14,6 +20,7 @@ public struct AxiomConfig: Sendable, Equatable {
     public var lspServers: [String: [String]]
     public var terminalShell: String?
     public var terminalFontSize: Double?
+    public var restoreSession: WorkspaceSessionMode
 
     public static let `default` = AxiomConfig()
 
@@ -35,7 +42,8 @@ public struct AxiomConfig: Sendable, Equatable {
         theme: String = "axiom-dark",
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
-        terminalFontSize: Double? = nil
+        terminalFontSize: Double? = nil,
+        restoreSession: WorkspaceSessionMode = .auto
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -50,6 +58,7 @@ public struct AxiomConfig: Sendable, Equatable {
         self.lspServers = lspServers
         self.terminalShell = terminalShell
         self.terminalFontSize = terminalFontSize.map { Self.clamp($0, to: 8.0...48.0) }
+        self.restoreSession = restoreSession
     }
 
     public static func load(fromTOML source: String) throws -> AxiomConfig {
@@ -116,6 +125,18 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = numericDouble(terminal["font_size"]) {
                 config.terminalFontSize = clamp(value, to: 8.0...48.0)
+            }
+        }
+
+        if let workspace = root["workspace"]?.tableValue,
+           let rawMode = workspace["restore_session"]
+        {
+            if let boolValue = rawMode.boolValue {
+                config.restoreSession = boolValue ? .always : .never
+            } else if let stringValue = rawMode.stringValue,
+                      let mode = WorkspaceSessionMode(rawValue: stringValue.lowercased())
+            {
+                config.restoreSession = mode
             }
         }
 
