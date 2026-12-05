@@ -84,6 +84,20 @@ public struct FontMetrics: Sendable, Equatable {
         )
     }
 
+    static func colorGlyphs(in line: CTLine) -> Bool {
+        let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+        return runs.contains { run in
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            guard let font = attributes[kCTFontAttributeName] else { return false }
+            return CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
+        }
+    }
+
+    func advanceCells(points: Double, colorGlyph: Bool) -> Int {
+        if colorGlyph || points > cellWidthPoints * 1.5 { return 2 }
+        return points > 0 ? 1 : 0
+    }
+
     internal static func resolveCTFont(
         family: String,
         pointSize: CGFloat,
