@@ -54,6 +54,7 @@ public final class TerminalPanelViewController: NSViewController {
     private let actionsStackView = NSStackView()
     private let newSessionButton = NSButton()
     private let closeSessionButton = NSButton()
+    private let clearScrollbackButton = NSButton()
     private let hidePanelButton = NSButton()
 
     private final class SessionTabButton: NSView {
@@ -216,6 +217,13 @@ public final class TerminalPanelViewController: NSViewController {
             action: #selector(handleCloseSessionButton(_:))
         )
         configureHeaderButton(
+            clearScrollbackButton,
+            title: "Clear",
+            toolTip: "Clear Terminal Scrollback",
+            action: #selector(handleClearScrollbackButton(_:)),
+            width: 44
+        )
+        configureHeaderButton(
             hidePanelButton,
             title: "⌄",
             toolTip: "Hide Terminal Panel",
@@ -228,6 +236,7 @@ public final class TerminalPanelViewController: NSViewController {
         actionsStackView.translatesAutoresizingMaskIntoConstraints = false
         actionsStackView.addArrangedSubview(newSessionButton)
         actionsStackView.addArrangedSubview(closeSessionButton)
+        actionsStackView.addArrangedSubview(clearScrollbackButton)
         actionsStackView.addArrangedSubview(hidePanelButton)
         headerBar.addSubview(actionsStackView)
 
@@ -369,6 +378,10 @@ public final class TerminalPanelViewController: NSViewController {
         rebuildTabBar()
     }
 
+    public func clearActiveTerminalScrollback() {
+        terminalView.clearScrollback()
+    }
+
     public func closeActiveSession() {
         guard sessions.indices.contains(activeSessionIndex) else { return }
         let removed = sessions.remove(at: activeSessionIndex)
@@ -483,7 +496,8 @@ public final class TerminalPanelViewController: NSViewController {
         _ button: NSButton,
         title: String,
         toolTip: String,
-        action: Selector
+        action: Selector,
+        width: CGFloat = 20
     ) {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.title = title
@@ -494,7 +508,7 @@ public final class TerminalPanelViewController: NSViewController {
         button.target = self
         button.action = action
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 20),
+            button.widthAnchor.constraint(equalToConstant: width),
             button.heightAnchor.constraint(equalToConstant: 20),
         ])
     }
@@ -509,6 +523,7 @@ public final class TerminalPanelViewController: NSViewController {
         let buttonTint = Self.nsColor(theme.foreground)
         newSessionButton.contentTintColor = buttonTint
         closeSessionButton.contentTintColor = buttonTint
+        clearScrollbackButton.contentTintColor = buttonTint
         hidePanelButton.contentTintColor = buttonTint
     }
 
@@ -520,6 +535,7 @@ public final class TerminalPanelViewController: NSViewController {
         tabScrollView.isHidden = !showingTerminal
         newSessionButton.isHidden = !showingTerminal
         closeSessionButton.isHidden = !showingTerminal
+        clearScrollbackButton.isHidden = !showingTerminal
     }
 
     private func updateProblemsSegmentLabel() {
@@ -559,7 +575,8 @@ public final class TerminalPanelViewController: NSViewController {
             tabStackView.addArrangedSubview(item)
         }
 
-        closeSessionButton.isEnabled = !sessions.isEmpty
+        closeSessionButton.isEnabled = hasActiveSessions
+        clearScrollbackButton.isEnabled = hasActiveSessions
     }
 
     @objc private func handleNewSessionButton(_ sender: Any?) {
@@ -569,6 +586,10 @@ public final class TerminalPanelViewController: NSViewController {
 
     @objc private func handleCloseSessionButton(_ sender: Any?) {
         closeActiveSession()
+    }
+
+    @objc private func handleClearScrollbackButton(_ sender: Any?) {
+        clearActiveTerminalScrollback()
     }
 
     @objc private func handleHidePanelButton(_ sender: Any?) {
