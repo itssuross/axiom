@@ -111,6 +111,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private lazy var goToLineController = GoToLinePanelController()
     private var isSavingBeforeClose = false
     private var isReopeningTab = false
+    private var binaryFileNotice: String?
+    private var binaryFileNoticeTask: Task<Void, Never>?
+    private var pendingExternalConflicts: [URL] = []
+    private var isPresentingExternalConflict = false
     private let hoverPopoverController = HoverPopoverController()
     private lazy var symbolPaletteController: SymbolPalettePanelController = {
         SymbolPalettePanelController { [weak self] selection in
@@ -271,6 +275,19 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspace.onActiveTabChanged = { [weak self] in
             self?.syncActiveTabUI()
         }
+        workspace.onBinaryFileRejected = { [weak self] url in
+            self?.showBinaryFileNotice(for: url)
+        }
+        workspace.onExternalConflictDetected = { [weak self] url in
+            guard let self else { return }
+            if !self.pendingExternalConflicts.contains(url) {
+                self.pendingExternalConflicts.append(url)
+            }
+            self.presentNextExternalConflict()
+        }
+        workspace.onFileReloaded = { [weak self] _ in
+            self?.splitContainerViewController.reloadAllPaneEditorViews()
+        }
 
         syncActiveTabUI()
         syncWorkspaceUI()
@@ -309,14 +326,67 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func openFile(at url: URL) {
+        _ = openTextFile(at: url)
+    }
+
+    private func openTextFile(at url: URL) -> Bool {
         do {
-            try workspace.openFile(url: url)
+            guard try workspace.openFile(at: url) else { return false }
             if let pane = activePaneViewController {
                 pane.editorView.reloadFromController()
                 pane.focusEditor()
             }
+            return true
         } catch {
             presentErrorAlert(title: "Unable to Open File", error: error)
+            return false
+        }
+    }
+
+    private func showBinaryFileNotice(for url: URL) {
+        let notice = "Cannot open binary file in text editor: \(url.lastPathComponent)"
+        binaryFileNotice = notice
+        statusBarView.fileLabel.stringValue = notice
+        binaryFileNoticeTask?.cancel()
+        binaryFileNoticeTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+            self?.binaryFileNotice = nil
+            self?.activePaneViewController?.syncMetadata()
+        }
+    }
+
+    private func presentNextExternalConflict() {
+        guard !isPresentingExternalConflict, let window else { return }
+        while let url = pendingExternalConflicts.first {
+            guard workspace.allEditors.contains(where: {
+                $0.fileURL?.standardizedFileURL == url && $0.document.isDirty
+            }) else {
+                pendingExternalConflicts.removeFirst()
+                continue
+            }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\(url.lastPathComponent) Changed on Disk"
+            alert.informativeText = "Reloading will discard your unsaved changes."
+            alert.addButton(withTitle: "Reload from Disk")
+            alert.addButton(withTitle: "Keep Local Changes").keyEquivalent = "\u{1B}"
+            alert.buttons[0].keyEquivalent = ""
+            isPresentingExternalConflict = true
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                if response == .alertFirstButtonReturn {
+                    self.workspace.reloadOpenFileFromDisk(at: url)
+                }
+                self.pendingExternalConflicts.removeFirst()
+                self.isPresentingExternalConflict = false
+                self.presentNextExternalConflict()
+            }
+            return
         }
     }
 
@@ -438,8 +508,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
 
-        openFile(at: targetURL)
-        guard let pane = activePaneViewController else { return }
+        guard openTextFile(at: targetURL), let pane = activePaneViewController else { return }
         // Compiler and test output use 1-based line/column coordinates; EditorView.reveal expects 0-based indices.
         let zeroBasedLine = max(0, location.line - 1)
         let zeroBasedColumn = max(0, (location.column ?? 1) - 1)
@@ -1474,7 +1543,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     private func openProblemLocation(url: URL, range: LSPRange) {
         if workspace.activeEditor.fileURL?.standardizedFileURL != url.standardizedFileURL {
-            openFile(at: url)
+            guard openTextFile(at: url) else { return }
         }
         guard let pane = activePaneViewController else { return }
         pane.editorView.reveal(line: range.start.line, character: range.start.character)
@@ -1482,8 +1551,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func openSearchMatch(_ match: SearchMatch) {
-        openFile(at: match.fileURL)
-        guard let pane = activePaneViewController else { return }
+        guard openTextFile(at: match.fileURL), let pane = activePaneViewController else { return }
         let rope = pane.editorView.controller.document.rope
         let line = max(0, match.lineNumber - 1)
         let column = max(0, match.matchByteRange.lowerBound - match.lineByteRange.lowerBound)
@@ -1788,7 +1856,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             let viewport = paneVC.editorView.viewport
             let lineHeight = max(1.0, viewport.metrics.lineHeightPoints)
             let topLine = max(0, Int(floor(max(0, viewport.scrollOffset.y - viewport.topPadding) / lineHeight)))
-            workspace.setScrollTopLine(topLine, for: paneVC.editorView.controller)
+            let lastLine = paneVC.editorView.controller.document.rope.lineCount - 1
+            workspace.setScrollTopLine(min(topLine, lastLine), for: paneVC.editorView.controller)
         }
     }
 
@@ -1890,9 +1959,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             welcome.onClearRecent = { [weak self] in self?.clearRecentWorkspaces() }
             welcomeViewController = welcome
             editorAreaController.addChild(welcome)
-            welcome.view.frame = editorAreaController.view.bounds
-            welcome.view.autoresizingMask = [.width, .height]
-            editorAreaController.view.addSubview(welcome.view)
+            let host = editorAreaController.view
+            host.addSubview(welcome.view)
+            welcome.view.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                welcome.view.topAnchor.constraint(equalTo: host.topAnchor),
+                welcome.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                welcome.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                welcome.view.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -StatusBarView.height),
+            ])
         } else if let welcome = welcomeViewController {
             let restoreEditorFocus = (window?.firstResponder as? NSView)?.isDescendant(of: welcome.view) == true
             welcome.view.removeFromSuperview()
@@ -1919,6 +1994,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     private func syncWindowMetadata() {
         updateWelcomeVisibility()
+        if let binaryFileNotice {
+            statusBarView.fileLabel.stringValue = binaryFileNotice
+        }
         let active = workspace.activeEditor
         guard let window else { return }
 
@@ -1986,7 +2064,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private func handleReferenceSelection(_ location: LSPLocation) {
         guard let targetURL = LSPURI.toFileURL(location.uri) else { return }
         if workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
-            openFile(at: targetURL)
+            guard openTextFile(at: targetURL) else { return }
         }
         guard let pane = activePaneViewController else { return }
         pane.editorView.reveal(
@@ -2056,7 +2134,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         case .workspaceSymbol(let symbol):
             guard let targetURL = LSPURI.toFileURL(symbol.uri) else { return }
             if workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
-                openFile(at: targetURL)
+                guard openTextFile(at: targetURL) else { return }
             }
             guard let pane = activePaneViewController else { return }
             pane.editorView.reveal(
@@ -2196,7 +2274,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 guard let self, self.definitionGeneration == generation else { return }
                 self.dismissIntelligencePopups()
                 if self.workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
-                    self.openFile(at: targetURL)
+                    guard self.openTextFile(at: targetURL) else { return }
                 }
                 guard let pane = self.activePaneViewController else { return }
                 let rope = self.workspace.activeEditor.document.rope
