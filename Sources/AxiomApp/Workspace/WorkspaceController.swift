@@ -371,6 +371,73 @@ public final class WorkspaceController {
         diagnosticsByURL[url.standardizedFileURL] ?? []
     }
 
+    public func currentLSPSelectionRange(in editor: EditorView) -> LSPRange {
+        let rope = editor.controller.document.rope
+        let primary = editor.controller.document.selections.primary.clamped(to: rope.byteCount)
+        let start = Self.lspPosition(forByteOffset: primary.start, in: rope)
+        let end = Self.lspPosition(forByteOffset: primary.end, in: rope)
+        return LSPRange(start: start, end: end)
+    }
+
+    public func diagnosticsAtPrimaryCaret(in editor: EditorView) -> [LSPDiagnostic] {
+        let selectionRange = currentLSPSelectionRange(in: editor)
+        let workspaceDiagnostics = editor.controller.fileURL.map { diagnostics(for: $0) } ?? []
+        let candidates = workspaceDiagnostics.isEmpty ? editor.diagnostics : workspaceDiagnostics
+        return candidates.filter { Self.rangesOverlap($0.range, selectionRange) }
+    }
+
+    public func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
+        var didModifyAny = false
+        for (uri, textEdits) in edit.changesByURI.sorted(by: { $0.key < $1.key }) {
+            guard !textEdits.isEmpty,
+                  let fileURL = LSPURI.toFileURL(uri)?.standardizedFileURL
+            else {
+                continue
+            }
+
+            var targetEditors = allEditors.filter { $0.fileURL?.standardizedFileURL == fileURL }
+            if targetEditors.isEmpty {
+                do {
+                    try openFile(url: fileURL)
+                    targetEditors = allEditors.filter { $0.fileURL?.standardizedFileURL == fileURL }
+                } catch {
+                    continue
+                }
+            }
+            guard !targetEditors.isEmpty else { continue }
+
+            let sortedEdits = textEdits.sorted { lhs, rhs in
+                if lhs.range.start.line != rhs.range.start.line {
+                    return lhs.range.start.line > rhs.range.start.line
+                }
+                if lhs.range.start.character != rhs.range.start.character {
+                    return lhs.range.start.character > rhs.range.start.character
+                }
+                if lhs.range.end.line != rhs.range.end.line {
+                    return lhs.range.end.line > rhs.range.end.line
+                }
+                return lhs.range.end.character > rhs.range.end.character
+            }
+
+            var updatedTextForLSP: String?
+            for editor in targetEditors {
+                if Self.applyTextEdits(sortedEdits, to: &editor.document) {
+                    editor.notifyStateChanged()
+                    updatedTextForLSP = editor.document.rope.toString()
+                    didModifyAny = true
+                }
+            }
+
+            if let updatedTextForLSP {
+                notifyDocumentChanged(url: fileURL, text: updatedTextForLSP)
+            }
+        }
+
+        if didModifyAny {
+            onWorkspaceChanged?()
+        }
+    }
+
     public func gitLineStatuses(for url: URL) -> [Int: GitLineStatus] {
         gitLineStatusesByURL[url.standardizedFileURL] ?? [:]
     }
@@ -809,5 +876,81 @@ public final class WorkspaceController {
         let editor = EditorController(config: config)
         editor.theme = theme
         return editor
+    }
+
+    private static func applyTextEdits(_ sortedDescendingEdits: [LSPTextEdit], to document: inout TextDocument) -> Bool {
+        let originalRope = document.rope
+        var updatedRope = originalRope
+        var minStart = Int.max
+        var maxEnd = Int.min
+
+        for edit in sortedDescendingEdits {
+            let rawOrigStart = byteOffset(for: edit.range.start, in: originalRope)
+            let rawOrigEnd = byteOffset(for: edit.range.end, in: originalRope)
+            let origStart = min(rawOrigStart, rawOrigEnd)
+            let origEnd = max(rawOrigStart, rawOrigEnd)
+            minStart = min(minStart, origStart)
+            maxEnd = max(maxEnd, origEnd)
+
+            let rawCurStart = byteOffset(for: edit.range.start, in: updatedRope)
+            let rawCurEnd = byteOffset(for: edit.range.end, in: updatedRope)
+            let curStart = min(rawCurStart, rawCurEnd)
+            let curEnd = max(rawCurStart, rawCurEnd)
+            updatedRope.replace(byteRange: curStart..<curEnd, with: edit.newText)
+        }
+
+        guard minStart <= maxEnd, updatedRope != originalRope else {
+            return false
+        }
+
+        let totalDelta = updatedRope.byteCount - originalRope.byteCount
+        let replacementEnd = max(minStart, min(updatedRope.byteCount, maxEnd + totalDelta))
+        let replacementText = updatedRope.slice(byteRange: minStart..<replacementEnd)
+        let match = BufferMatch(
+            byteRange: minStart..<maxEnd,
+            textRange: TextRange(
+                start: originalRope.point(forByteOffset: minStart),
+                end: originalRope.point(forByteOffset: maxEnd)
+            )
+        )
+        try? document.replaceMatch(match, with: replacementText, isRegex: false)
+        return true
+    }
+
+    private static func lspPosition(forByteOffset byteOffset: Int, in rope: Rope) -> LSPPosition {
+        let clamped = min(max(byteOffset, 0), rope.byteCount)
+        let point = rope.point(forByteOffset: clamped)
+        let lineText = rope.line(at: point.line)
+        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
+        let utf16Col = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self).utf16.count
+        return LSPPosition(line: point.line, character: utf16Col)
+    }
+
+    private static func byteOffset(for position: LSPPosition, in rope: Rope) -> Int {
+        let lineCount = max(1, rope.lineCount)
+        let clampedLine = max(0, min(lineCount - 1, position.line))
+        let lineText = rope.line(at: clampedLine)
+        let targetUTF16 = max(0, position.character)
+        var utf16Count = 0
+        var utf8Offset = 0
+        for scalar in lineText.unicodeScalars {
+            if utf16Count >= targetUTF16 {
+                break
+            }
+            utf16Count += scalar.utf16.count
+            utf8Offset += scalar.utf8.count
+        }
+        return rope.byteOffset(for: TextPoint(line: clampedLine, utf8Column: utf8Offset))
+    }
+
+    private static func rangesOverlap(_ lhs: LSPRange, _ rhs: LSPRange) -> Bool {
+        isPositionLessOrEqual(lhs.start, rhs.end) && isPositionLessOrEqual(rhs.start, lhs.end)
+    }
+
+    private static func isPositionLessOrEqual(_ lhs: LSPPosition, _ rhs: LSPPosition) -> Bool {
+        if lhs.line != rhs.line {
+            return lhs.line < rhs.line
+        }
+        return lhs.character <= rhs.character
     }
 }
