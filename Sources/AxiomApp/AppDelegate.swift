@@ -444,6 +444,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(EditorWindowController.showProjectSearch(_:)),
             keyEquivalent: ""
         )
+        let sourceControlItem = NSMenuItem(
+            title: "Source Control",
+            action: #selector(EditorWindowController.showSourceControl(_:)),
+            keyEquivalent: "G"
+        )
+        sourceControlItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(sourceControlItem)
         viewMenu.addItem(
             withTitle: "Toggle Sidebar",
             action: #selector(EditorWindowController.toggleSidebar(_:)),
@@ -546,6 +553,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(TerminalView.clearTerminal(_:)),
             keyEquivalent: "k"
         )
+        terminalMenu.addItem(.separator())
+        let runBuildTaskItem = NSMenuItem(
+            title: "Run Build Task",
+            action: #selector(EditorWindowController.runBuildTask(_:)),
+            keyEquivalent: "B"
+        )
+        runBuildTaskItem.keyEquivalentModifierMask = [.command, .shift]
+        terminalMenu.addItem(runBuildTaskItem)
+        let runTestTaskItem = NSMenuItem(
+            title: "Run Test Task",
+            action: #selector(EditorWindowController.runTestTask(_:)),
+            keyEquivalent: "U"
+        )
+        runTestTaskItem.keyEquivalentModifierMask = [.command, .shift]
+        terminalMenu.addItem(runTestTaskItem)
         terminalMenuItem.submenu = terminalMenu
         mainMenu.addItem(terminalMenuItem)
 
