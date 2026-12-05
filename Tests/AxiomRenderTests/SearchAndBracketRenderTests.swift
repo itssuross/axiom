@@ -75,12 +75,12 @@ final class SearchAndBracketRenderTests: XCTestCase {
         let lineHeight = metrics.lineHeightPoints
 
         XCTAssertEqual(inactiveRects[0].origin.x, Float(textOriginX + 7 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(inactiveRects[0].origin.y, 0.0, accuracy: 0.01)
+        XCTAssertEqual(inactiveRects[0].origin.y, Float(viewport.topPadding), accuracy: 0.01)
         XCTAssertEqual(inactiveRects[0].size.x, Float(3 * cellWidth), accuracy: 0.01)
         XCTAssertEqual(inactiveRects[0].size.y, Float(lineHeight), accuracy: 0.01)
 
         XCTAssertEqual(activeRects[0].origin.x, Float(textOriginX + 15 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(activeRects[0].origin.y, Float(lineHeight), accuracy: 0.01)
+        XCTAssertEqual(activeRects[0].origin.y, Float(viewport.topPadding + lineHeight), accuracy: 0.01)
         XCTAssertEqual(activeRects[0].size.x, Float(3 * cellWidth), accuracy: 0.01)
         XCTAssertEqual(activeRects[0].size.y, Float(lineHeight), accuracy: 0.01)
     }
@@ -123,7 +123,7 @@ final class SearchAndBracketRenderTests: XCTestCase {
         let lineHeight = metrics.lineHeightPoints
 
         XCTAssertEqual(bracketRects[0].origin.x, Float(textOriginX + 12 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(bracketRects[0].origin.y, 0.0, accuracy: 0.01)
+        XCTAssertEqual(bracketRects[0].origin.y, Float(viewport.topPadding), accuracy: 0.01)
         XCTAssertEqual(bracketRects[0].size.x, Float(cellWidth), accuracy: 0.01)
         XCTAssertEqual(bracketRects[0].size.y, Float(lineHeight), accuracy: 0.01)
 
@@ -173,11 +173,11 @@ final class SearchAndBracketRenderTests: XCTestCase {
         let lineHeight = metrics.lineHeightPoints
 
         XCTAssertEqual(activeRects[0].origin.x, Float(textOriginX + 6 * cellWidth), accuracy: 0.01)
-        XCTAssertEqual(activeRects[0].origin.y, 0.0, accuracy: 0.01)
+        XCTAssertEqual(activeRects[0].origin.y, Float(viewport.topPadding), accuracy: 0.01)
         XCTAssertEqual(activeRects[0].size.x, Float(5 * cellWidth), accuracy: 0.01)
 
         XCTAssertEqual(activeRects[1].origin.x, Float(textOriginX), accuracy: 0.01)
-        XCTAssertEqual(activeRects[1].origin.y, Float(lineHeight), accuracy: 0.01)
+        XCTAssertEqual(activeRects[1].origin.y, Float(viewport.topPadding + lineHeight), accuracy: 0.01)
         XCTAssertEqual(activeRects[1].size.x, Float(5 * cellWidth), accuracy: 0.01)
     }
 
