@@ -7,9 +7,11 @@ import Foundation
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [EditorWindowController] = []
     public private(set) var settingsWindowController: SettingsWindowController?
+    public let commandRegistry: CommandRegistry
     private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
     private let configFileURL: URL
+    private let keymapFileURL: URL
     private var configWatcher: FileSystemWatcher?
     private var lastSyncedConfig: AxiomConfig?
     public var sessionStore: WorkspaceSessionStore
@@ -18,12 +20,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         initialDirectoryURL: URL? = nil,
         initialFileURLs: [URL] = [],
         sessionStore: WorkspaceSessionStore = WorkspaceSessionStore(),
-        configFileURL: URL = AxiomConfig.defaultConfigURL
+        configFileURL: URL = AxiomConfig.defaultConfigURL,
+        keymapFileURL: URL = KeymapConfig.defaultKeymapURL
     ) {
         self.initialDirectoryURL = initialDirectoryURL
         self.initialFileURLs = initialFileURLs
         self.sessionStore = sessionStore
         self.configFileURL = configFileURL
+        self.keymapFileURL = keymapFileURL
+        self.commandRegistry = CommandRegistry(keymap: KeymapConfig.loadFromDisk(at: keymapFileURL))
         super.init()
     }
 
@@ -135,7 +140,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     public func openWindow(url: URL?) -> EditorWindowController {
-        let windowController = EditorWindowController(sessionStore: sessionStore)
+        let windowController = EditorWindowController(
+            sessionStore: sessionStore,
+            commandRegistry: commandRegistry
+        )
+        windowController.onRequestShowSettings = { [weak self] in
+            self?.showSettings(nil)
+        }
+        windowController.onRequestNewWindow = { [weak self] in
+            self?.newWindow(nil)
+        }
         let existingWorkspaceChanged = windowController.workspace.onWorkspaceChanged
         windowController.workspace.onWorkspaceChanged = { [weak self, weak windowController] in
             existingWorkspaceChanged?()
@@ -210,6 +224,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in windowControllers where controller.workspace.config != updatedConfig {
             controller.workspace.reloadConfiguration(configURL: configFileURL)
         }
+        commandRegistry.applyKeymap(KeymapConfig.loadFromDisk(at: keymapFileURL))
+        if let mainMenu = NSApp?.mainMenu {
+            commandRegistry.applyBindings(to: mainMenu)
+        }
     }
 
     private func activeWindowController() -> EditorWindowController? {
@@ -219,6 +237,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             return match
         }
         return windowControllers.last
+    }
+
+    private func makeCommandMenuItem(
+        title: String,
+        action: Selector,
+        commandID: String,
+        target: AnyObject? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.representedObject = commandID
+        item.target = target
+        return item
     }
 
     private func buildMainMenu() {
@@ -232,13 +262,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ""
         )
         appMenu.addItem(.separator())
-        let settingsItem = NSMenuItem(
-            title: "Settings…",
-            action: #selector(showSettings(_:)),
-            keyEquivalent: ","
+        appMenu.addItem(
+            makeCommandMenuItem(
+                title: "Settings…",
+                action: #selector(showSettings(_:)),
+                commandID: "app.settings",
+                target: self
+            )
         )
-        settingsItem.target = self
-        appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Quit Axiom",
@@ -250,283 +281,92 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "New Tab", action: #selector(EditorWindowController.newTab(_:)), keyEquivalent: "n")
-        let newWindowItem = NSMenuItem(
-            title: "New Window",
-            action: #selector(newWindow(_:)),
-            keyEquivalent: "N"
-        )
-        newWindowItem.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(newWindowItem)
-        fileMenu.addItem(withTitle: "Open…", action: #selector(EditorWindowController.openDocument(_:)), keyEquivalent: "o")
-        fileMenu.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.showQuickOpen(_:)), keyEquivalent: "p")
+        fileMenu.addItem(makeCommandMenuItem(title: "New Tab", action: #selector(EditorWindowController.newTab(_:)), commandID: "file.newTab"))
+        fileMenu.addItem(makeCommandMenuItem(title: "New Window", action: #selector(newWindow(_:)), commandID: "file.newWindow", target: self))
+        fileMenu.addItem(makeCommandMenuItem(title: "Open…", action: #selector(EditorWindowController.openDocument(_:)), commandID: "file.open"))
+        fileMenu.addItem(makeCommandMenuItem(title: "Quick Open…", action: #selector(EditorWindowController.showQuickOpen(_:)), commandID: "navigation.quickOpen"))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "Save", action: #selector(EditorWindowController.saveDocument(_:)), keyEquivalent: "s")
-        let saveAsItem = NSMenuItem(
-            title: "Save As…",
-            action: #selector(EditorWindowController.saveDocumentAs(_:)),
-            keyEquivalent: "S"
-        )
-        saveAsItem.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(saveAsItem)
+        fileMenu.addItem(makeCommandMenuItem(title: "Save", action: #selector(EditorWindowController.saveDocument(_:)), commandID: "file.save"))
+        fileMenu.addItem(makeCommandMenuItem(title: "Save As…", action: #selector(EditorWindowController.saveDocumentAs(_:)), commandID: "file.saveAs"))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(
-            withTitle: "Close Tab",
-            action: #selector(EditorWindowController.closeCurrentTab(_:)),
-            keyEquivalent: "w"
-        )
+        fileMenu.addItem(makeCommandMenuItem(title: "Close Tab", action: #selector(EditorWindowController.closeCurrentTab(_:)), commandID: "file.closeTab"))
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: #selector(EditorWindowController.undo(_:)), keyEquivalent: "z")
-        let redoItem = NSMenuItem(
-            title: "Redo",
-            action: #selector(EditorWindowController.redo(_:)),
-            keyEquivalent: "Z"
-        )
-        redoItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(redoItem)
+        editMenu.addItem(makeCommandMenuItem(title: "Undo", action: #selector(EditorWindowController.undo(_:)), commandID: "edit.undo"))
+        editMenu.addItem(makeCommandMenuItem(title: "Redo", action: #selector(EditorWindowController.redo(_:)), commandID: "edit.redo"))
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(EditorView.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(EditorView.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(EditorView.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
-        editMenu.addItem(
-            withTitle: "Select Next Occurrence",
-            action: #selector(EditorWindowController.selectNextOccurrence(_:)),
-            keyEquivalent: "d"
-        )
-        let selectAllOccurrencesItem = NSMenuItem(
-            title: "Select All Occurrences",
-            action: #selector(EditorWindowController.selectAllOccurrences(_:)),
-            keyEquivalent: "L"
-        )
-        selectAllOccurrencesItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(selectAllOccurrencesItem)
+        editMenu.addItem(makeCommandMenuItem(title: "Select Next Occurrence", action: #selector(EditorWindowController.selectNextOccurrence(_:)), commandID: "selection.selectNextOccurrence"))
+        editMenu.addItem(makeCommandMenuItem(title: "Select All Occurrences", action: #selector(EditorWindowController.selectAllOccurrences(_:)), commandID: "selection.selectAllOccurrences"))
         editMenu.addItem(.separator())
-        editMenu.addItem(
-            withTitle: "Toggle Line Comment",
-            action: #selector(EditorWindowController.toggleLineComment(_:)),
-            keyEquivalent: "/"
-        )
-        let moveLineUpItem = NSMenuItem(
-            title: "Move Line Up",
-            action: #selector(EditorWindowController.moveSelectedLinesUp(_:)),
-            keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!)
-        )
-        moveLineUpItem.keyEquivalentModifierMask = [.option]
-        editMenu.addItem(moveLineUpItem)
-        let moveLineDownItem = NSMenuItem(
-            title: "Move Line Down",
-            action: #selector(EditorWindowController.moveSelectedLinesDown(_:)),
-            keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!)
-        )
-        moveLineDownItem.keyEquivalentModifierMask = [.option]
-        editMenu.addItem(moveLineDownItem)
-        let duplicateLineDownItem = NSMenuItem(
-            title: "Duplicate Line Down",
-            action: #selector(EditorWindowController.duplicateSelectedLinesDown(_:)),
-            keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!)
-        )
-        duplicateLineDownItem.keyEquivalentModifierMask = [.option, .shift]
-        editMenu.addItem(duplicateLineDownItem)
+        editMenu.addItem(makeCommandMenuItem(title: "Toggle Line Comment", action: #selector(EditorWindowController.toggleLineComment(_:)), commandID: "edit.toggleLineComment"))
+        editMenu.addItem(makeCommandMenuItem(title: "Move Line Up", action: #selector(EditorWindowController.moveSelectedLinesUp(_:)), commandID: "edit.moveLineUp"))
+        editMenu.addItem(makeCommandMenuItem(title: "Move Line Down", action: #selector(EditorWindowController.moveSelectedLinesDown(_:)), commandID: "edit.moveLineDown"))
+        editMenu.addItem(makeCommandMenuItem(title: "Duplicate Line Down", action: #selector(EditorWindowController.duplicateSelectedLinesDown(_:)), commandID: "edit.duplicateLineDown"))
+        editMenu.addItem(makeCommandMenuItem(title: "Format Document", action: #selector(EditorWindowController.formatDocument(_:)), commandID: "editor.formatDocument"))
         editMenu.addItem(.separator())
-        editMenu.addItem(
-            withTitle: "Find…",
-            action: #selector(EditorWindowController.showFindInFile(_:)),
-            keyEquivalent: "f"
-        )
-        let replaceItem = NSMenuItem(
-            title: "Replace…",
-            action: #selector(EditorWindowController.showReplaceInFile(_:)),
-            keyEquivalent: "f"
-        )
-        replaceItem.keyEquivalentModifierMask = [.command, .option]
-        editMenu.addItem(replaceItem)
-        editMenu.addItem(
-            withTitle: "Find Next",
-            action: #selector(EditorWindowController.findNextInFile(_:)),
-            keyEquivalent: "g"
-        )
-        let findPreviousItem = NSMenuItem(
-            title: "Find Previous",
-            action: #selector(EditorWindowController.findPreviousInFile(_:)),
-            keyEquivalent: "G"
-        )
-        findPreviousItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(findPreviousItem)
-        let findInProjectItem = NSMenuItem(
-            title: "Find in Project…",
-            action: #selector(EditorWindowController.showProjectSearch(_:)),
-            keyEquivalent: "F"
-        )
-        findInProjectItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(findInProjectItem)
+        editMenu.addItem(makeCommandMenuItem(title: "Find…", action: #selector(EditorWindowController.showFindInFile(_:)), commandID: "edit.find"))
+        editMenu.addItem(makeCommandMenuItem(title: "Replace…", action: #selector(EditorWindowController.showReplaceInFile(_:)), commandID: "edit.replace"))
+        editMenu.addItem(makeCommandMenuItem(title: "Find Next", action: #selector(EditorWindowController.findNextInFile(_:)), commandID: "edit.findNext"))
+        editMenu.addItem(makeCommandMenuItem(title: "Find Previous", action: #selector(EditorWindowController.findPreviousInFile(_:)), commandID: "edit.findPrevious"))
+        editMenu.addItem(makeCommandMenuItem(title: "Find in Project…", action: #selector(EditorWindowController.showProjectSearch(_:)), commandID: "edit.findInProject"))
         editMenu.addItem(.separator())
-        let completeItem = NSMenuItem(
-            title: "Complete",
-            action: #selector(EditorWindowController.triggerCompletion(_:)),
-            keyEquivalent: " "
-        )
-        completeItem.keyEquivalentModifierMask = [.control]
-        editMenu.addItem(completeItem)
-        let quickFixItem = NSMenuItem(
-            title: "Quick Fix / Code Actions…",
-            action: #selector(EditorWindowController.showCodeActions(_:)),
-            keyEquivalent: "."
-        )
-        quickFixItem.keyEquivalentModifierMask = [.command]
-        editMenu.addItem(quickFixItem)
+        editMenu.addItem(makeCommandMenuItem(title: "Complete", action: #selector(EditorWindowController.triggerCompletion(_:)), commandID: "lsp.triggerCompletion"))
+        editMenu.addItem(makeCommandMenuItem(title: "Quick Fix / Code Actions…", action: #selector(EditorWindowController.showCodeActions(_:)), commandID: "lsp.codeActions"))
+        editMenu.addItem(makeCommandMenuItem(title: "Rename Symbol…", action: #selector(EditorWindowController.renameSymbolAtCaret(_:)), commandID: "lsp.renameSymbol"))
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let navigateMenuItem = NSMenuItem()
         let navigateMenu = NSMenu(title: "Navigate")
-        let showHoverItem = NSMenuItem(
-            title: "Show Hover",
-            action: #selector(EditorWindowController.showHover(_:)),
-            keyEquivalent: String(UnicodeScalar(NSF1FunctionKey)!)
-        )
-        showHoverItem.keyEquivalentModifierMask = []
-        navigateMenu.addItem(showHoverItem)
-        let goToDefinitionItem = NSMenuItem(
-            title: "Go to Definition",
-            action: #selector(EditorWindowController.goToDefinition(_:)),
-            keyEquivalent: String(UnicodeScalar(NSF12FunctionKey)!)
-        )
-        goToDefinitionItem.keyEquivalentModifierMask = []
-        navigateMenu.addItem(goToDefinitionItem)
+        navigateMenu.addItem(makeCommandMenuItem(title: "Show Hover", action: #selector(EditorWindowController.showHover(_:)), commandID: "lsp.showHover"))
+        navigateMenu.addItem(makeCommandMenuItem(title: "Go to Definition", action: #selector(EditorWindowController.goToDefinition(_:)), commandID: "lsp.goToDefinition"))
+        navigateMenu.addItem(makeCommandMenuItem(title: "Find All References", action: #selector(EditorWindowController.findReferencesAtCaret(_:)), commandID: "lsp.findReferences"))
         navigateMenu.addItem(.separator())
-        let goToDocumentSymbolItem = NSMenuItem(
-            title: "Go to Symbol in Editor…",
-            action: #selector(EditorWindowController.showDocumentSymbols(_:)),
-            keyEquivalent: "O"
-        )
-        goToDocumentSymbolItem.keyEquivalentModifierMask = [.command, .shift]
-        navigateMenu.addItem(goToDocumentSymbolItem)
-        let goToWorkspaceSymbolItem = NSMenuItem(
-            title: "Go to Symbol in Workspace…",
-            action: #selector(EditorWindowController.showWorkspaceSymbols(_:)),
-            keyEquivalent: "t"
-        )
-        goToWorkspaceSymbolItem.keyEquivalentModifierMask = [.command]
-        navigateMenu.addItem(goToWorkspaceSymbolItem)
+        navigateMenu.addItem(makeCommandMenuItem(title: "Go to Symbol in Editor…", action: #selector(EditorWindowController.showDocumentSymbols(_:)), commandID: "lsp.documentSymbols"))
+        navigateMenu.addItem(makeCommandMenuItem(title: "Go to Symbol in Workspace…", action: #selector(EditorWindowController.showWorkspaceSymbols(_:)), commandID: "lsp.workspaceSymbols"))
         navigateMenu.addItem(.separator())
-        let nextDiagnosticItem = NSMenuItem(
-            title: "Next Diagnostic",
-            action: #selector(EditorWindowController.jumpToNextDiagnostic(_:)),
-            keyEquivalent: String(UnicodeScalar(NSF8FunctionKey)!)
-        )
-        nextDiagnosticItem.keyEquivalentModifierMask = []
-        navigateMenu.addItem(nextDiagnosticItem)
-        let previousDiagnosticItem = NSMenuItem(
-            title: "Previous Diagnostic",
-            action: #selector(EditorWindowController.jumpToPreviousDiagnostic(_:)),
-            keyEquivalent: String(UnicodeScalar(NSF8FunctionKey)!)
-        )
-        previousDiagnosticItem.keyEquivalentModifierMask = [.shift]
-        navigateMenu.addItem(previousDiagnosticItem)
+        navigateMenu.addItem(makeCommandMenuItem(title: "Next Diagnostic", action: #selector(EditorWindowController.jumpToNextDiagnostic(_:)), commandID: "navigation.nextDiagnostic"))
+        navigateMenu.addItem(makeCommandMenuItem(title: "Previous Diagnostic", action: #selector(EditorWindowController.jumpToPreviousDiagnostic(_:)), commandID: "navigation.previousDiagnostic"))
         navigateMenuItem.submenu = navigateMenu
         mainMenu.addItem(navigateMenuItem)
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(
-            withTitle: "Explorer",
-            action: #selector(EditorWindowController.showExplorerSidebar(_:)),
-            keyEquivalent: "1"
-        )
-        viewMenu.addItem(
-            withTitle: "Search",
-            action: #selector(EditorWindowController.showProjectSearch(_:)),
-            keyEquivalent: ""
-        )
-        let sourceControlItem = NSMenuItem(
-            title: "Source Control",
-            action: #selector(EditorWindowController.showSourceControl(_:)),
-            keyEquivalent: "G"
-        )
-        sourceControlItem.keyEquivalentModifierMask = [.control, .shift]
-        viewMenu.addItem(sourceControlItem)
-        viewMenu.addItem(
-            withTitle: "Toggle Sidebar",
-            action: #selector(EditorWindowController.toggleSidebar(_:)),
-            keyEquivalent: "b"
-        )
+        viewMenu.addItem(makeCommandMenuItem(title: "Command Palette…", action: #selector(EditorWindowController.showCommandPalette(_:)), commandID: "workbench.commandPalette"))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(
-            withTitle: "Split Right",
-            action: #selector(EditorWindowController.splitRight(_:)),
-            keyEquivalent: "\\"
-        )
-        let splitDownItem = NSMenuItem(
-            title: "Split Down",
-            action: #selector(EditorWindowController.splitDown(_:)),
-            keyEquivalent: "\\"
-        )
-        splitDownItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(splitDownItem)
-        let closePaneItem = NSMenuItem(
-            title: "Close Pane",
-            action: #selector(EditorWindowController.closeActivePane(_:)),
-            keyEquivalent: "W"
-        )
-        closePaneItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(closePaneItem)
-        let focusNextPaneItem = NSMenuItem(
-            title: "Focus Next Pane",
-            action: #selector(EditorWindowController.focusNextPane(_:)),
-            keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)
-        )
-        focusNextPaneItem.keyEquivalentModifierMask = [.command, .option]
-        viewMenu.addItem(focusNextPaneItem)
-        let focusPreviousPaneItem = NSMenuItem(
-            title: "Focus Previous Pane",
-            action: #selector(EditorWindowController.focusPreviousPane(_:)),
-            keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)
-        )
-        focusPreviousPaneItem.keyEquivalentModifierMask = [.command, .option]
-        viewMenu.addItem(focusPreviousPaneItem)
+        viewMenu.addItem(makeCommandMenuItem(title: "Explorer", action: #selector(EditorWindowController.showExplorerSidebar(_:)), commandID: "view.explorer"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Search", action: #selector(EditorWindowController.showProjectSearch(_:)), commandID: "view.search"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Source Control", action: #selector(EditorWindowController.showSourceControl(_:)), commandID: "view.sourceControl"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Toggle Sidebar", action: #selector(EditorWindowController.toggleSidebar(_:)), commandID: "view.toggleSidebar"))
         viewMenu.addItem(.separator())
-        let nextTabItem = NSMenuItem(
-            title: "Next Tab",
-            action: #selector(EditorWindowController.selectNextTab(_:)),
-            keyEquivalent: "]"
-        )
-        nextTabItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(nextTabItem)
-        let prevTabItem = NSMenuItem(
-            title: "Previous Tab",
-            action: #selector(EditorWindowController.selectPreviousTab(_:)),
-            keyEquivalent: "["
-        )
-        prevTabItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(prevTabItem)
+        viewMenu.addItem(makeCommandMenuItem(title: "Split Right", action: #selector(EditorWindowController.splitRight(_:)), commandID: "view.splitRight"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Split Down", action: #selector(EditorWindowController.splitDown(_:)), commandID: "view.splitDown"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Close Pane", action: #selector(EditorWindowController.closeActivePane(_:)), commandID: "view.closePane"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Focus Next Pane", action: #selector(EditorWindowController.focusNextPane(_:)), commandID: "view.focusNextPane"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Focus Previous Pane", action: #selector(EditorWindowController.focusPreviousPane(_:)), commandID: "view.focusPreviousPane"))
         viewMenu.addItem(.separator())
-        let toggleThemeItem = NSMenuItem(
-            title: "Toggle Theme",
-            action: #selector(EditorWindowController.toggleTheme(_:)),
-            keyEquivalent: "T"
-        )
-        toggleThemeItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(toggleThemeItem)
+        viewMenu.addItem(makeCommandMenuItem(title: "Next Tab", action: #selector(EditorWindowController.selectNextTab(_:)), commandID: "view.nextTab"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Previous Tab", action: #selector(EditorWindowController.selectPreviousTab(_:)), commandID: "view.previousTab"))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: "Zoom In", action: #selector(EditorWindowController.zoomIn(_:)), keyEquivalent: "=")
-        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(EditorWindowController.zoomOut(_:)), keyEquivalent: "-")
-        viewMenu.addItem(withTitle: "Actual Size", action: #selector(EditorWindowController.resetZoom(_:)), keyEquivalent: "0")
+        viewMenu.addItem(makeCommandMenuItem(title: "Toggle Theme", action: #selector(EditorWindowController.toggleTheme(_:)), commandID: "view.toggleTheme"))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeCommandMenuItem(title: "Zoom In", action: #selector(EditorWindowController.zoomIn(_:)), commandID: "view.zoomIn"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Zoom Out", action: #selector(EditorWindowController.zoomOut(_:)), commandID: "view.zoomOut"))
+        viewMenu.addItem(makeCommandMenuItem(title: "Actual Size", action: #selector(EditorWindowController.resetZoom(_:)), commandID: "view.resetZoom"))
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
         let terminalMenuItem = NSMenuItem()
         let terminalMenu = NSMenu(title: "Terminal")
-        terminalMenu.addItem(
-            withTitle: "Toggle Terminal",
-            action: #selector(EditorWindowController.toggleTerminal(_:)),
-            keyEquivalent: "j"
-        )
+        terminalMenu.addItem(makeCommandMenuItem(title: "Toggle Terminal", action: #selector(EditorWindowController.toggleTerminal(_:)), commandID: "terminal.toggle"))
         let toggleTerminalAlternateItem = NSMenuItem(
             title: "Toggle Terminal",
             action: #selector(EditorWindowController.toggleTerminal(_:)),
@@ -535,42 +375,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleTerminalAlternateItem.keyEquivalentModifierMask = [.control]
         toggleTerminalAlternateItem.isAlternate = true
         terminalMenu.addItem(toggleTerminalAlternateItem)
-        let newTerminalItem = NSMenuItem(
-            title: "New Terminal",
-            action: #selector(EditorWindowController.newTerminalTab(_:)),
-            keyEquivalent: "`"
-        )
-        newTerminalItem.keyEquivalentModifierMask = [.control, .shift]
-        terminalMenu.addItem(newTerminalItem)
-        terminalMenu.addItem(
-            withTitle: "Close Terminal",
-            action: #selector(EditorWindowController.closeTerminalTab(_:)),
-            keyEquivalent: ""
-        )
+        terminalMenu.addItem(makeCommandMenuItem(title: "New Terminal", action: #selector(EditorWindowController.newTerminalTab(_:)), commandID: "terminal.newTab"))
+        terminalMenu.addItem(makeCommandMenuItem(title: "Close Terminal", action: #selector(EditorWindowController.closeTerminalTab(_:)), commandID: "terminal.closeTab"))
         terminalMenu.addItem(.separator())
-        terminalMenu.addItem(
-            withTitle: "Clear Terminal",
-            action: #selector(TerminalView.clearTerminal(_:)),
-            keyEquivalent: "k"
-        )
+        terminalMenu.addItem(makeCommandMenuItem(title: "Clear Terminal", action: #selector(TerminalView.clearTerminal(_:)), commandID: "terminal.clear"))
         terminalMenu.addItem(.separator())
-        let runBuildTaskItem = NSMenuItem(
-            title: "Run Build Task",
-            action: #selector(EditorWindowController.runBuildTask(_:)),
-            keyEquivalent: "B"
-        )
-        runBuildTaskItem.keyEquivalentModifierMask = [.command, .shift]
-        terminalMenu.addItem(runBuildTaskItem)
-        let runTestTaskItem = NSMenuItem(
-            title: "Run Test Task",
-            action: #selector(EditorWindowController.runTestTask(_:)),
-            keyEquivalent: "U"
-        )
-        runTestTaskItem.keyEquivalentModifierMask = [.command, .shift]
-        terminalMenu.addItem(runTestTaskItem)
+        terminalMenu.addItem(makeCommandMenuItem(title: "Run Build Task", action: #selector(EditorWindowController.runBuildTask(_:)), commandID: "tasks.runBuild"))
+        terminalMenu.addItem(makeCommandMenuItem(title: "Run Test Task", action: #selector(EditorWindowController.runTestTask(_:)), commandID: "tasks.runTest"))
         terminalMenuItem.submenu = terminalMenu
         mainMenu.addItem(terminalMenuItem)
 
+        commandRegistry.applyBindings(to: mainMenu)
         NSApp.mainMenu = mainMenu
     }
 }
