@@ -638,12 +638,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             redo(nil)
         case "edit.toggleLineComment":
             toggleLineComment()
-        case "edit.moveLineUp":
+        case "editor.moveLineUp", "edit.moveLineUp":
             moveSelectedLinesUp()
-        case "edit.moveLineDown":
+        case "editor.moveLineDown", "edit.moveLineDown":
             moveSelectedLinesDown()
         case "edit.duplicateLineDown":
             duplicateSelectedLinesDown()
+        case "editor.duplicateLine":
+            duplicateSelectionOrLine(nil)
+        case "editor.deleteLine":
+            deleteSelectedLines(nil)
+        case "editor.joinLines":
+            joinLines(nil)
+        case "editor.indentLines":
+            indentSelectedLines(nil)
+        case "editor.outdentLines":
+            outdentSelectedLines(nil)
         case "editor.formatDocument":
             formatDocument()
         case "edit.find":
@@ -700,6 +710,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             jumpToNextDiagnostic()
         case "navigation.previousDiagnostic":
             jumpToPreviousDiagnostic()
+        case "navigation.nextGitHunk":
+            jumpToNextGitHunk(nil)
+        case "navigation.previousGitHunk":
+            jumpToPreviousGitHunk(nil)
         case "lsp.triggerCompletion":
             requestCompletion()
         case "lsp.codeActions":
@@ -1098,6 +1112,26 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         duplicateSelectedLinesDown()
     }
 
+    @objc public func duplicateSelectionOrLine(_ sender: Any?) {
+        activePaneViewController?.editorView.duplicateSelectionOrLine()
+    }
+
+    @objc public func deleteSelectedLines(_ sender: Any?) {
+        activePaneViewController?.editorView.deleteSelectedLines()
+    }
+
+    @objc public func joinLines(_ sender: Any?) {
+        activePaneViewController?.editorView.joinLines()
+    }
+
+    @objc public func indentSelectedLines(_ sender: Any?) {
+        activePaneViewController?.editorView.indentSelectedLines()
+    }
+
+    @objc public func outdentSelectedLines(_ sender: Any?) {
+        activePaneViewController?.editorView.outdentSelectedLines()
+    }
+
     @objc public func splitRight(_ sender: Any?) {
         splitRight()
     }
@@ -1194,6 +1228,20 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     public func jumpToPreviousDiagnostic() {
         jumpToDiagnostic(forward: false)
+    }
+
+    @objc public func jumpToNextGitHunk(_ sender: Any?) {
+        guard let pane = activePaneViewController else { return }
+        dismissIntelligencePopups()
+        workspace.jumpToNextGitHunk(in: pane.editorView)
+        pane.focusEditor()
+    }
+
+    @objc public func jumpToPreviousGitHunk(_ sender: Any?) {
+        guard let pane = activePaneViewController else { return }
+        dismissIntelligencePopups()
+        workspace.jumpToPreviousGitHunk(in: pane.editorView)
+        pane.focusEditor()
     }
 
     @objc public func toggleSidebar(_ sender: Any?) {
@@ -1506,6 +1554,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
         paneVC.onKeyEventInterceptor = { [weak self] pane, event in
             guard let self else { return false }
+            pane.editorView.commandRegistry = self.commandRegistry
             if event.keyCode == 53 && pane.isFindBarVisible {
                 pane.hideFindBar()
                 return true
@@ -1811,11 +1860,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         )
     }
 
-    private func activeDiagnostics() -> [LSPDiagnostic] {
-        guard let url = workspace.activeEditor.fileURL else { return [] }
-        return workspace.diagnostics(for: url)
-    }
-
     private func dismissIntelligencePopups() {
         completionGeneration &+= 1
         hoverGeneration &+= 1
@@ -2108,34 +2152,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func jumpToDiagnostic(forward: Bool) {
-        guard let pane = activePaneViewController else { return }
-        let sorted = activeDiagnostics().sorted { lhs, rhs in
-            if lhs.range.start.line != rhs.range.start.line {
-                return lhs.range.start.line < rhs.range.start.line
-            }
-            return lhs.range.start.character < rhs.range.start.character
-        }
-        guard !sorted.isEmpty else { return }
-
-        let active = workspace.activeEditor
-        let current = Self.lspPosition(forPrimaryCaretIn: active.document)
-        let target: LSPDiagnostic
-        if forward {
-            target = sorted.first { diag in
-                diag.range.start.line > current.line
-                    || (diag.range.start.line == current.line && diag.range.start.character > current.character)
-            } ?? sorted[0]
-        } else {
-            target = sorted.last { diag in
-                diag.range.start.line < current.line
-                    || (diag.range.start.line == current.line && diag.range.start.character < current.character)
-            } ?? sorted[sorted.count - 1]
-        }
-
+        guard let pane = activePaneViewController,
+              let target = workspace.jumpToDiagnostic(in: pane.editorView, forward: forward)
+        else { return }
         dismissIntelligencePopups()
-        let rope = active.document.rope
-        let targetPoint = Self.textPoint(for: target.range.start, in: rope)
-        pane.editorView.reveal(point: targetPoint, in: rope)
         pane.focusEditor()
 
         let hover = LSPHover(
