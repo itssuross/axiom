@@ -15,6 +15,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private static let maxFontSize: Double = 72.0
 
     public let controller: EditorController
+    var commandRegistry: CommandRegistry?
     public private(set) var viewport: EditorViewport
     public var diagnostics: [LSPDiagnostic] = [] {
         didSet {
@@ -308,37 +309,41 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public func moveSelectedLinesUp() {
-        unmarkText()
-        let previousRope = controller.document.rope
-        controller.document.moveSelectedLinesUp()
-        ensurePrimaryCaretVisible()
-        resetCursorBlink()
-        if controller.document.rope != previousRope {
-            controller.notifyStateChanged()
-            onTextEdited?()
-        }
-        onSelectionChanged?()
-        requestRender()
+        performLineEdit { $0.moveSelectedLinesUp() }
     }
 
     public func moveSelectedLinesDown() {
-        unmarkText()
-        let previousRope = controller.document.rope
-        controller.document.moveSelectedLinesDown()
-        ensurePrimaryCaretVisible()
-        resetCursorBlink()
-        if controller.document.rope != previousRope {
-            controller.notifyStateChanged()
-            onTextEdited?()
-        }
-        onSelectionChanged?()
-        requestRender()
+        performLineEdit { $0.moveSelectedLinesDown() }
     }
 
     public func duplicateSelectedLinesDown() {
+        performLineEdit { $0.duplicateSelectedLinesDown() }
+    }
+
+    public func duplicateSelectionOrLine() {
+        performLineEdit { $0.duplicateSelectionOrLine() }
+    }
+
+    public func deleteSelectedLines() {
+        performLineEdit { $0.deleteSelectedLines() }
+    }
+
+    public func joinLines() {
+        performLineEdit { $0.joinLines() }
+    }
+
+    public func indentSelectedLines() {
+        performLineEdit { $0.indentSelectedLines(tabWidth: $0.tabWidth, insertSpaces: $0.insertSpaces) }
+    }
+
+    public func outdentSelectedLines() {
+        performLineEdit { $0.outdentSelectedLines(tabWidth: $0.tabWidth) }
+    }
+
+    private func performLineEdit(_ edit: (inout TextDocument) -> Void) {
         unmarkText()
         let previousRope = controller.document.rope
-        controller.document.duplicateSelectedLinesDown()
+        edit(&controller.document)
         ensurePrimaryCaretVisible()
         resetCursorBlink()
         if controller.document.rope != previousRope {
@@ -677,25 +682,48 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 return
             }
         }
-        let arrowFlags = flags.subtracting([.numericPad, .function])
-        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first {
-            if arrowFlags == .option {
-                if Int(scalar.value) == NSUpArrowFunctionKey {
-                    moveSelectedLinesUp()
-                    return
-                }
-                if Int(scalar.value) == NSDownArrowFunctionKey {
-                    moveSelectedLinesDown()
-                    return
-                }
-            } else if arrowFlags == [.option, .shift], Int(scalar.value) == NSDownArrowFunctionKey {
-                duplicateSelectedLinesDown()
-                return
-            }
+        if let key = event.charactersIgnoringModifiers?.lowercased(),
+           handleLineEditingShortcut(key, flags: flags.subtracting([.numericPad, .function]))
+        {
+            return
         }
 
         resetCursorBlink()
         interpretKeyEvents([event])
+    }
+
+    private func handleLineEditingShortcut(_ key: String, flags: NSEvent.ModifierFlags) -> Bool {
+        let up = UnicodeScalar(NSUpArrowFunctionKey).map(String.init)
+        let down = UnicodeScalar(NSDownArrowFunctionKey).map(String.init)
+        let command: (id: String, action: () -> Void)
+        switch (flags, key) {
+        case (.option, _) where key == up:
+            command = ("editor.moveLineUp", moveSelectedLinesUp)
+        case (.option, _) where key == down:
+            command = ("editor.moveLineDown", moveSelectedLinesDown)
+        case ([.option, .shift], _) where key == down:
+            command = ("edit.duplicateLineDown", duplicateSelectedLinesDown)
+        case ([.command, .shift], "d"):
+            command = ("editor.duplicateLine", duplicateSelectionOrLine)
+        case ([.command, .shift], "k"):
+            command = ("editor.deleteLine", deleteSelectedLines)
+        case (.control, "j"):
+            command = ("editor.joinLines", joinLines)
+        case (.command, "]"):
+            command = ("editor.indentLines", indentSelectedLines)
+        case (.command, "["):
+            command = ("editor.outdentLines", outdentSelectedLines)
+        default:
+            return false
+        }
+
+        if let descriptor = commandRegistry?.command(withID: command.id),
+           descriptor.activeBinding != descriptor.defaultBinding
+        {
+            return false
+        }
+        command.action()
+        return true
     }
 
     @objc public func copy(_ sender: Any?) {
@@ -829,8 +857,15 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             didMutateDocument = true
         case #selector(NSResponder.insertTab(_:)),
             #selector(NSResponder.insertTabIgnoringFieldEditor(_:)):
+            if controller.document.hasMultilineSelection {
+                indentSelectedLines()
+                return
+            }
             controller.document.insertTab(timestampNanoseconds: now)
             didMutateDocument = true
+        case #selector(NSResponder.insertBacktab(_:)):
+            outdentSelectedLines()
+            return
         case #selector(NSResponder.deleteBackward(_:)):
             if !tryDeleteMatchedBracketPair(timestampNanoseconds: now) {
                 controller.document.deleteBackward(timestampNanoseconds: now)
