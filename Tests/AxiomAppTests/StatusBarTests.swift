@@ -65,16 +65,22 @@ final class StatusBarTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let fileURL = dir.appending(path: "main.swift")
+        let sources = dir.appending(path: "Sources")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        let fileURL = sources.appending(path: "main.swift")
         try Data("let x = 1\n".utf8).write(to: fileURL, options: .atomic)
 
         let controller = EditorController(config: .default)
         try controller.open(url: fileURL)
 
         let statusBar = StatusBarView()
+        statusBar.update(controller: controller, workspaceRoot: dir)
+        XCTAssertEqual(statusBar.fileLabel.stringValue, "Sources/main.swift")
+        XCTAssertEqual(statusBar.fileLabel.toolTip, fileURL.path)
+        statusBar.update(controller: controller, workspaceRoot: dir.appending(path: "Source"))
+        XCTAssertEqual(statusBar.fileLabel.stringValue, "main.swift")
         statusBar.update(controller: controller)
-
-        XCTAssertEqual(statusBar.fileLabel.stringValue, fileURL.path)
+        XCTAssertEqual(statusBar.fileLabel.stringValue, "main.swift")
         XCTAssertEqual(statusBar.cursorLabel.stringValue, "Ln 1, Col 1")
     }
 }
