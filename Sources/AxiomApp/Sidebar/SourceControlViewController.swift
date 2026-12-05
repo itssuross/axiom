@@ -86,8 +86,9 @@ public final class SourceControlViewController: NSViewController,
     private let stageAllButton = NSButton()
     private let commitScrollView = NSScrollView()
     private let commitTextView = CommitMessageTextView()
+    private let commitPlaceholder = NSTextField(labelWithString: "Commit message")
     private let commitButton = NSButton()
-    private let feedbackLabel = NSTextField(labelWithString: "")
+    private let feedbackLabel = NSTextField(wrappingLabelWithString: "")
     private let headerSeparator = NSView()
     private let tableScrollView = NSScrollView()
     private let diffSeparator = NSView()
@@ -166,6 +167,10 @@ public final class SourceControlViewController: NSViewController,
         commitScrollView.borderType = .bezelBorder
         commitScrollView.documentView = commitTextView
         headerContainer.addSubview(commitScrollView)
+        commitPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        commitPlaceholder.font = commitTextView.font
+        commitTextView.addSubview(commitPlaceholder)
+        commitTextView.setAccessibilityLabel("Commit message")
 
         commitButton.translatesAutoresizingMaskIntoConstraints = false
         commitButton.title = "Commit"
@@ -179,8 +184,6 @@ public final class SourceControlViewController: NSViewController,
 
         feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
         feedbackLabel.font = NSFont.systemFont(ofSize: 11)
-        feedbackLabel.lineBreakMode = .byTruncatingTail
-        feedbackLabel.maximumNumberOfLines = 2
         feedbackLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         headerContainer.addSubview(feedbackLabel)
 
@@ -264,12 +267,16 @@ public final class SourceControlViewController: NSViewController,
             commitScrollView.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -8),
             commitScrollView.heightAnchor.constraint(equalToConstant: 56),
 
+            commitPlaceholder.topAnchor.constraint(equalTo: commitTextView.topAnchor, constant: 4),
+            commitPlaceholder.leadingAnchor.constraint(equalTo: commitTextView.leadingAnchor, constant: 9),
+
+            commitButton.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 8),
             commitButton.topAnchor.constraint(equalTo: commitScrollView.bottomAnchor, constant: 6),
             commitButton.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -8),
 
-            feedbackLabel.centerYAnchor.constraint(equalTo: commitButton.centerYAnchor),
+            feedbackLabel.topAnchor.constraint(equalTo: commitButton.bottomAnchor, constant: 4),
             feedbackLabel.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 8),
-            feedbackLabel.trailingAnchor.constraint(equalTo: commitButton.leadingAnchor, constant: -8),
+            feedbackLabel.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -8),
             feedbackLabel.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -8),
 
             headerSeparator.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
@@ -532,13 +539,14 @@ public final class SourceControlViewController: NSViewController,
             cell.change = change
             cell.badgeLabel.stringValue = Self.badgeText(for: change.kind)
             cell.badgeLabel.textColor = Self.badgeColor(for: change.kind, theme: currentTheme)
-            cell.pathLabel.stringValue = change.relativePath
+            cell.pathLabel.stringValue = (change.relativePath as NSString).lastPathComponent
+            cell.pathLabel.toolTip = change.relativePath
             cell.pathLabel.textColor = Self.nsColor(currentTheme.foreground)
 
+            cell.discardButton.isHidden = change.isStaged
             if change.isStaged {
                 cell.primaryActionButton.title = "Unstage"
                 cell.primaryActionButton.toolTip = "Unstage \(change.relativePath)"
-                cell.discardButton.isHidden = true
                 cell.onPrimaryAction = { [weak self] target in
                     Task { @MainActor [weak self] in
                         await self?.unstageFile(target)
@@ -547,7 +555,6 @@ public final class SourceControlViewController: NSViewController,
             } else {
                 cell.primaryActionButton.title = "Stage"
                 cell.primaryActionButton.toolTip = "Stage \(change.relativePath)"
-                cell.discardButton.isHidden = false
                 cell.discardButton.toolTip = "Discard changes in \(change.relativePath)"
                 cell.onPrimaryAction = { [weak self] target in
                     Task { @MainActor [weak self] in
@@ -604,6 +611,7 @@ public final class SourceControlViewController: NSViewController,
     private func updateCommitButtonState() {
         let hasStaged = !(currentStatus?.staged.isEmpty ?? true)
         let hasMessage = !commitTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        commitPlaceholder.isHidden = !commitTextView.string.isEmpty
         commitButton.isEnabled = hasStaged && hasMessage
     }
 
@@ -684,7 +692,6 @@ public final class SourceControlViewController: NSViewController,
         cell.primaryActionButton.font = NSFont.systemFont(ofSize: 10, weight: .medium)
         cell.primaryActionButton.target = cell
         cell.primaryActionButton.action = #selector(FileChangeCellView.handlePrimaryAction(_:))
-        cell.addSubview(cell.primaryActionButton)
 
         cell.discardButton.translatesAutoresizingMaskIntoConstraints = false
         cell.discardButton.title = "Discard"
@@ -693,7 +700,11 @@ public final class SourceControlViewController: NSViewController,
         cell.discardButton.font = NSFont.systemFont(ofSize: 10, weight: .medium)
         cell.discardButton.target = cell
         cell.discardButton.action = #selector(FileChangeCellView.handleDiscardAction(_:))
-        cell.addSubview(cell.discardButton)
+        let actions = NSStackView(views: [cell.primaryActionButton, cell.discardButton])
+        actions.orientation = .horizontal
+        actions.spacing = 4
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(actions)
 
         NSLayoutConstraint.activate([
             cell.badgeLabel.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
@@ -702,13 +713,10 @@ public final class SourceControlViewController: NSViewController,
 
             cell.pathLabel.leadingAnchor.constraint(equalTo: cell.badgeLabel.trailingAnchor, constant: 4),
             cell.pathLabel.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            cell.pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: cell.primaryActionButton.leadingAnchor, constant: -4),
+            cell.pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -4),
 
-            cell.discardButton.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
-            cell.discardButton.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-
-            cell.primaryActionButton.trailingAnchor.constraint(equalTo: cell.discardButton.leadingAnchor, constant: -4),
-            cell.primaryActionButton.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            actions.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+            actions.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
 
         return cell
@@ -729,6 +737,7 @@ public final class SourceControlViewController: NSViewController,
 
         branchLabel.textColor = fg
         feedbackLabel.textColor = muted
+        commitPlaceholder.textColor = muted
         diffHeaderLabel.textColor = muted
 
         commitTextView.backgroundColor = editorBg
