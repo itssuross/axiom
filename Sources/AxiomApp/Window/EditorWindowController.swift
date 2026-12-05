@@ -11,7 +11,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public let workspace: WorkspaceController
     public let sidebarContainerViewController: SidebarContainerViewController
     public let splitContainerViewController: SplitContainerViewController
+    public let terminalPanelController: TerminalPanelViewController
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
+
+    public var isTerminalVisible: Bool {
+        !terminalSplitItem.isCollapsed
+    }
 
     public var sidebarViewController: FileTreeSidebarViewController {
         sidebarContainerViewController.fileTreeViewController
@@ -48,6 +53,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
+    private let editorTerminalSplitViewController: NSSplitViewController
+    private let terminalSplitItem: NSSplitViewItem
     private let fallbackPaneViewController: EditorPaneViewController
     private lazy var quickOpenController: QuickOpenPanelController = {
         QuickOpenPanelController { [weak self] url in
@@ -71,8 +78,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
         self.sidebarContainerViewController = SidebarContainerViewController()
         self.splitContainerViewController = SplitContainerViewController(workspace: workspace)
+        self.terminalPanelController = TerminalPanelViewController(
+            theme: workspace.theme,
+            config: workspace.config
+        )
         self.fallbackPaneViewController = splitContainerViewController.paneViewController(for: workspace.activePaneID)
             ?? EditorPaneViewController(paneID: workspace.activePaneID, workspace: workspace)
+
+        let rightSplitVC = NSSplitViewController()
+        rightSplitVC.splitView.isVertical = false
+        rightSplitVC.splitView.dividerStyle = .thin
+
+        let editorTopItem = NSSplitViewItem(viewController: splitContainerViewController)
+        editorTopItem.minimumThickness = 180
+
+        let terminalItem = NSSplitViewItem(viewController: terminalPanelController)
+        terminalItem.canCollapse = true
+        terminalItem.isCollapsed = true
+        terminalItem.minimumThickness = TerminalPanelViewController.minimumHeight
+        terminalItem.holdingPriority = .defaultHigh
+
+        rightSplitVC.addSplitViewItem(editorTopItem)
+        rightSplitVC.addSplitViewItem(terminalItem)
 
         let splitVC = NSSplitViewController()
         let sidebarItem = NSSplitViewItem(viewController: sidebarContainerViewController)
@@ -81,13 +108,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         sidebarItem.maximumThickness = FileTreeSidebarViewController.maximumWidth
         sidebarItem.holdingPriority = .defaultHigh
 
-        let editorItem = NSSplitViewItem(viewController: splitContainerViewController)
-        editorItem.minimumThickness = 320
+        let rightItem = NSSplitViewItem(viewController: rightSplitVC)
+        rightItem.minimumThickness = 320
 
         splitVC.addSplitViewItem(sidebarItem)
-        splitVC.addSplitViewItem(editorItem)
+        splitVC.addSplitViewItem(rightItem)
         self.splitViewController = splitVC
         self.sidebarSplitItem = sidebarItem
+        self.editorTerminalSplitViewController = rightSplitVC
+        self.terminalSplitItem = terminalItem
 
         let window = NSWindow(
             contentRect: initialRect,
@@ -109,6 +138,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
         splitContainerViewController.onConfigurePane = { [weak self] paneVC in
             self?.configurePane(paneVC)
+        }
+        terminalPanelController.onRequestHide = { [weak self] in
+            self?.hideTerminal()
         }
         sidebarContainerViewController.fileTreeViewController.onOpenFile = { [weak self] url in
             self?.openFile(at: url)
@@ -170,6 +202,58 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     public func toggleSidebar() {
         sidebarSplitItem.isCollapsed.toggle()
+    }
+
+    public func toggleTerminal() {
+        if terminalSplitItem.isCollapsed {
+            showTerminal()
+        } else {
+            hideTerminal()
+        }
+    }
+
+    public func showTerminal() {
+        let wasCollapsed = terminalSplitItem.isCollapsed
+        if wasCollapsed {
+            terminalSplitItem.isCollapsed = false
+            let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
+            if totalHeight > TerminalPanelViewController.defaultHeight + 120 {
+                editorTerminalSplitViewController.splitView.setPosition(
+                    totalHeight - TerminalPanelViewController.defaultHeight,
+                    ofDividerAt: 0
+                )
+            }
+        }
+        if !terminalPanelController.hasActiveSessions {
+            terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
+        }
+        terminalPanelController.focusTerminal()
+    }
+
+    public func hideTerminal() {
+        if !terminalSplitItem.isCollapsed {
+            terminalSplitItem.isCollapsed = true
+        }
+        activePaneViewController?.focusEditor()
+    }
+
+    public func newTerminalTab() {
+        if terminalSplitItem.isCollapsed {
+            terminalSplitItem.isCollapsed = false
+            let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
+            if totalHeight > TerminalPanelViewController.defaultHeight + 120 {
+                editorTerminalSplitViewController.splitView.setPosition(
+                    totalHeight - TerminalPanelViewController.defaultHeight,
+                    ofDividerAt: 0
+                )
+            }
+        }
+        terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
+        terminalPanelController.focusTerminal()
+    }
+
+    public func closeTerminalTab() {
+        terminalPanelController.closeActiveSession()
     }
 
     public func showExplorerSidebar() {
@@ -403,6 +487,27 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         toggleSidebar()
     }
 
+    @objc public func toggleTerminal(_ sender: Any?) {
+        toggleTerminal()
+    }
+
+    @objc public func newTerminalTab(_ sender: Any?) {
+        newTerminalTab()
+    }
+
+    @objc public func closeTerminalTab(_ sender: Any?) {
+        closeTerminalTab()
+    }
+
+    @objc public func clearTerminal(_ sender: Any?) {
+        guard !terminalSplitItem.isCollapsed,
+              window?.firstResponder === terminalPanelController.terminalView
+        else {
+            return
+        }
+        terminalPanelController.terminalView.clearTerminal()
+    }
+
     @objc public func selectNextTab(_ sender: Any?) {
         workspace.selectNextTab()
     }
@@ -414,6 +519,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     @objc public func toggleTheme(_ sender: Any?) {
         workspace.toggleTheme()
         splitContainerViewController.syncAllPanes()
+        terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
     }
 
     @objc public func zoomIn(_ sender: Any?) {
@@ -443,6 +549,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public func windowWillClose(_ notification: Notification) {
         dismissIntelligencePopups()
         quickOpenController.close()
+        terminalPanelController.shutdownAllSessions()
         workspace.shutdownLSP()
         onWindowWillClose?(self)
     }
@@ -641,6 +748,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             gitStatus: workspace.gitStatus,
             theme: workspace.theme
         )
+        terminalPanelController.defaultWorkingDirectory = workspace.rootURL
+        terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
         splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
     }
