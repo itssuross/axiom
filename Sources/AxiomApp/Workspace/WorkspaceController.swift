@@ -1,3 +1,4 @@
+import AppKit
 import AxiomCore
 import AxiomFS
 import AxiomLSP
@@ -30,6 +31,7 @@ public final class WorkspaceController {
     public private(set) var rootURL: URL?
     public private(set) var projectIndex: ProjectIndex?
     public private(set) var panes: [EditorPaneState]
+    public private(set) var splitTree: EditorSplitNode
     public private(set) var activePaneID: UUID
     public private(set) var lspManager: LSPWorkspaceManager
     public private(set) var diagnosticsByURL: [URL: [LSPDiagnostic]] = [:]
@@ -47,6 +49,8 @@ public final class WorkspaceController {
     private var gitGeneration: UInt64 = 0
     private var gitRefreshInFlightCount: Int = 0
     private var lastGitRefreshCompletedAt: ContinuousClock.Instant?
+    private var splitRatiosByID: [UUID: Double] = [:]
+    private var scrollTopLineByEditorID: [ObjectIdentifier: Int] = [:]
 
     private var activePaneIndex: Int {
         panes.firstIndex(where: { $0.id == activePaneID }) ?? 0
@@ -81,6 +85,7 @@ public final class WorkspaceController {
         initialTab.theme = self.theme
         let initialPane = EditorPaneState(tabs: [initialTab], activeTabIndex: 0)
         self.panes = [initialPane]
+        self.splitTree = .leaf(paneID: initialPane.id)
         self.activePaneID = initialPane.id
         attachLSPDiagnosticsHandler(to: lspManager, generation: lspGeneration)
         startConfigWatcher()
@@ -91,9 +96,18 @@ public final class WorkspaceController {
     }
 
     @discardableResult
-    public func splitActivePane() -> UUID {
+    public func splitActivePane(orientation: NSUserInterfaceLayoutOrientation = .vertical) -> UUID {
+        let sourcePaneID = activePaneID
         let newPane = EditorPaneState(tabs: [makeEditorController()], activeTabIndex: 0)
         panes.append(newPane)
+        let splitResult = splitTree.splittingLeaf(
+            paneID: sourcePaneID,
+            newPaneID: newPane.id,
+            orientation: orientation
+        )
+        if splitResult.didSplit {
+            splitTree = splitResult.node
+        }
         activePaneID = newPane.id
         onWorkspaceChanged?()
         onActiveTabChanged?()
@@ -131,12 +145,17 @@ public final class WorkspaceController {
         }
 
         let closedPane = panes.remove(at: index)
+        let removeResult = splitTree.removingLeaf(paneID: id)
+        if removeResult.didRemove, let remaining = removeResult.node {
+            splitTree = remaining
+        }
         if activePaneID == id {
             let nextIndex = min(index, panes.count - 1)
             activePaneID = panes[nextIndex].id
         }
 
         for tab in closedPane.tabs {
+            scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(tab))
             if let closedURL = tab.fileURL {
                 notifyDocumentClosedIfUnused(url: closedURL)
             }
@@ -323,7 +342,9 @@ public final class WorkspaceController {
         else {
             return
         }
-        let closedURL = panes[paneIndex].tabs[index].fileURL
+        let closedTab = panes[paneIndex].tabs[index]
+        let closedURL = closedTab.fileURL
+        scrollTopLineByEditorID.removeValue(forKey: ObjectIdentifier(closedTab))
 
         if panes[paneIndex].tabs.count == 1 {
             panes[paneIndex].tabs = [makeEditorController()]
@@ -569,6 +590,217 @@ public final class WorkspaceController {
                     }
                     self.onWorkspaceChanged?()
                 }
+            }
+        }
+    }
+
+    public func scrollTopLine(for editor: EditorController) -> Int {
+        max(0, scrollTopLineByEditorID[ObjectIdentifier(editor)] ?? 0)
+    }
+
+    public func setScrollTopLine(_ line: Int, for editor: EditorController) {
+        scrollTopLineByEditorID[ObjectIdentifier(editor)] = max(0, line)
+    }
+
+    public func makeSessionSnapshot(
+        sessionID: String,
+        sidebarVisible: Bool,
+        sidebarWidth: Double,
+        terminalVisible: Bool,
+        terminalHeight: Double
+    ) -> WorkspaceSessionSnapshot {
+        WorkspaceSessionSnapshot(
+            sessionID: sessionID,
+            workspaceRootPath: rootURL?.standardizedFileURL.path,
+            sidebarVisible: sidebarVisible,
+            sidebarWidth: sidebarWidth,
+            terminalVisible: terminalVisible,
+            terminalHeight: terminalHeight,
+            rootSplit: serializeSplitNode(splitTree)
+        )
+    }
+
+    public func restore(from snapshot: WorkspaceSessionSnapshot) {
+        let previousURLs = Set(allEditors.compactMap { $0.fileURL?.standardizedFileURL })
+
+        let restored = reconstructSplitNode(snapshot.rootSplit)
+        if let restored, !restored.panes.isEmpty {
+            panes = restored.panes
+            splitTree = restored.node
+            splitRatiosByID = restored.ratios
+            scrollTopLineByEditorID = restored.scrollLines
+            activePaneID = restored.panes[0].id
+        } else {
+            // Fall back to a single clean untitled pane when all saved files were deleted or unreadable.
+            let fallbackPane = EditorPaneState(tabs: [makeEditorController()], activeTabIndex: 0)
+            panes = [fallbackPane]
+            splitTree = .leaf(paneID: fallbackPane.id)
+            splitRatiosByID = [:]
+            scrollTopLineByEditorID = [:]
+            activePaneID = fallbackPane.id
+        }
+
+        var restoredDirectory = false
+        if let rootPath = snapshot.workspaceRootPath {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: rootPath, isDirectory: &isDirectory), isDirectory.boolValue {
+                do {
+                    try openDirectory(url: URL(fileURLWithPath: rootPath))
+                    restoredDirectory = true
+                } catch {
+                    restoredDirectory = false
+                }
+            }
+        }
+
+        if !restoredDirectory {
+            watcher?.stop()
+            watcher = nil
+            rootURL = nil
+            projectIndex = nil
+            gitStatus = nil
+            gitLineStatusesByURL = [:]
+
+            for url in previousURLs {
+                notifyDocumentClosed(url: url)
+            }
+            var openedURLs = Set<URL>()
+            for tab in allEditors {
+                if let fileURL = tab.fileURL?.standardizedFileURL, openedURLs.insert(fileURL).inserted {
+                    notifyDocumentOpened(
+                        url: fileURL,
+                        language: tab.language,
+                        text: tab.document.rope.toString()
+                    )
+                }
+            }
+            onWorkspaceChanged?()
+        }
+
+        onActiveTabChanged?()
+    }
+
+    private func serializeSplitNode(_ node: EditorSplitNode) -> SessionSplitNode {
+        switch node {
+        case .leaf(let paneID):
+            guard let pane = pane(for: paneID) else {
+                return .pane(tabs: [], activeTabIndex: 0)
+            }
+            var persistedTabs: [SessionTabState] = []
+            var persistedActiveIndex: Int?
+            for (index, tab) in pane.tabs.enumerated() {
+                guard let fileURL = tab.fileURL else { continue }
+                if index == pane.activeTabIndex {
+                    persistedActiveIndex = persistedTabs.count
+                }
+                let caretOffset = min(max(tab.document.selections.primary.head, 0), tab.document.rope.byteCount)
+                persistedTabs.append(
+                    SessionTabState(
+                        filePath: fileURL.standardizedFileURL.path,
+                        cursorByteOffset: caretOffset,
+                        scrollTopLine: scrollTopLine(for: tab)
+                    )
+                )
+            }
+            let resolvedActiveIndex: Int
+            if let persistedActiveIndex {
+                resolvedActiveIndex = persistedActiveIndex
+            } else if persistedTabs.isEmpty {
+                resolvedActiveIndex = 0
+            } else {
+                resolvedActiveIndex = min(max(0, pane.activeTabIndex), persistedTabs.count - 1)
+            }
+            return .pane(tabs: persistedTabs, activeTabIndex: resolvedActiveIndex)
+
+        case .split(let id, let orientation, let first, let second):
+            let axis: SessionSplitAxis = orientation == .vertical ? .vertical : .horizontal
+            let ratio = splitRatiosByID[id] ?? 0.5
+            return .split(
+                axis: axis,
+                ratio: ratio,
+                first: serializeSplitNode(first),
+                second: serializeSplitNode(second)
+            )
+        }
+    }
+
+    private struct RestoredSplitSubtree {
+        var node: EditorSplitNode
+        var panes: [EditorPaneState]
+        var ratios: [UUID: Double]
+        var scrollLines: [ObjectIdentifier: Int]
+    }
+
+    private func reconstructSplitNode(_ node: SessionSplitNode) -> RestoredSplitSubtree? {
+        switch node {
+        case .pane(let savedTabs, let savedActiveIndex):
+            var reopenedTabs: [EditorController] = []
+            var scrollLines: [ObjectIdentifier: Int] = [:]
+            var mappedActiveIndex: Int?
+
+            for (index, savedTab) in savedTabs.enumerated() {
+                let url = URL(fileURLWithPath: savedTab.filePath).standardizedFileURL
+                let editor = makeEditorController()
+                do {
+                    try editor.open(url: url)
+                } catch {
+                    continue
+                }
+
+                let clampedOffset = min(max(savedTab.cursorByteOffset, 0), editor.document.rope.byteCount)
+                editor.document.selections = .caret(at: clampedOffset)
+
+                let maxLine = max(0, editor.document.rope.lineCount - 1)
+                let clampedLine = min(max(savedTab.scrollTopLine, 0), maxLine)
+                scrollLines[ObjectIdentifier(editor)] = clampedLine
+
+                if index == savedActiveIndex {
+                    mappedActiveIndex = reopenedTabs.count
+                }
+                reopenedTabs.append(editor)
+            }
+
+            guard !reopenedTabs.isEmpty else {
+                return nil
+            }
+
+            let activeIndex = mappedActiveIndex ?? min(max(0, savedActiveIndex), reopenedTabs.count - 1)
+            let pane = EditorPaneState(tabs: reopenedTabs, activeTabIndex: activeIndex)
+            return RestoredSplitSubtree(
+                node: .leaf(paneID: pane.id),
+                panes: [pane],
+                ratios: [:],
+                scrollLines: scrollLines
+            )
+
+        case .split(let axis, let ratio, let first, let second):
+            let firstResult = reconstructSplitNode(first)
+            let secondResult = reconstructSplitNode(second)
+            switch (firstResult, secondResult) {
+            case (.some(let lhs), .some(let rhs)):
+                let splitID = UUID()
+                let orientation: NSUserInterfaceLayoutOrientation = axis == .vertical ? .vertical : .horizontal
+                var ratios = lhs.ratios
+                for (id, value) in rhs.ratios {
+                    ratios[id] = value
+                }
+                ratios[splitID] = min(max(ratio, 0.1), 0.9)
+
+                var scrollLines = lhs.scrollLines
+                for (id, line) in rhs.scrollLines {
+                    scrollLines[id] = line
+                }
+
+                return RestoredSplitSubtree(
+                    node: .split(id: splitID, orientation: orientation, first: lhs.node, second: rhs.node),
+                    panes: lhs.panes + rhs.panes,
+                    ratios: ratios,
+                    scrollLines: scrollLines
+                )
+            case (.some(let surviving), .none), (.none, .some(let surviving)):
+                return surviving
+            case (.none, .none):
+                return nil
             }
         }
     }
