@@ -287,6 +287,30 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         activePaneViewController?.findPrevious()
     }
 
+    public func selectNextOccurrence() {
+        activePaneViewController?.editorView.selectNextOccurrence()
+    }
+
+    public func selectAllOccurrences() {
+        activePaneViewController?.editorView.selectAllOccurrences()
+    }
+
+    public func toggleLineComment() {
+        activePaneViewController?.editorView.toggleLineComment()
+    }
+
+    public func moveSelectedLinesUp() {
+        activePaneViewController?.editorView.moveSelectedLinesUp()
+    }
+
+    public func moveSelectedLinesDown() {
+        activePaneViewController?.editorView.moveSelectedLinesDown()
+    }
+
+    public func duplicateSelectedLinesDown() {
+        activePaneViewController?.editorView.duplicateSelectedLinesDown()
+    }
+
     public func showQuickOpen() {
         quickOpenController.present(
             relativeTo: window,
@@ -433,6 +457,30 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func findPreviousInFile(_ sender: Any?) {
         findPreviousInFile()
+    }
+
+    @objc public func selectNextOccurrence(_ sender: Any?) {
+        selectNextOccurrence()
+    }
+
+    @objc public func selectAllOccurrences(_ sender: Any?) {
+        selectAllOccurrences()
+    }
+
+    @objc public func toggleLineComment(_ sender: Any?) {
+        toggleLineComment()
+    }
+
+    @objc public func moveSelectedLinesUp(_ sender: Any?) {
+        moveSelectedLinesUp()
+    }
+
+    @objc public func moveSelectedLinesDown(_ sender: Any?) {
+        moveSelectedLinesDown()
+    }
+
+    @objc public func duplicateSelectedLinesDown(_ sender: Any?) {
+        duplicateSelectedLinesDown()
     }
 
     @objc public func splitRight(_ sender: Any?) {
