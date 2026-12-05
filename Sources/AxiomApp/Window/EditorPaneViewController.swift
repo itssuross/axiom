@@ -138,7 +138,13 @@ public final class EditorPaneViewController: NSViewController {
 
         editorView.diagnostics = diagnostics
         editorView.gitLineStatuses = gitLineStatuses
-        tabBarView.update(tabs: pane.tabs, activeIndex: pane.activeTabIndex, theme: workspace.theme)
+        tabBarView.update(
+            tabs: pane.tabs,
+            activeIndex: pane.activeTabIndex,
+            theme: workspace.theme,
+            isPaneFocused: workspace.activePaneID == paneID,
+            showPaneFocusIndicator: workspace.panes.count > 1
+        )
         statusBarView.update(
             controller: active,
             diagnostics: diagnostics,
