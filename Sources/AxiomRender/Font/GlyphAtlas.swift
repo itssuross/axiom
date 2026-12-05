@@ -24,6 +24,7 @@ public struct GlyphEntry: Sendable, Equatable {
     public let bearingX: Int
     public let bearingY: Int
     public let advanceCells: Int
+    public let isColorGlyph: Bool
 
     public init(
         uvMin: SIMD2<Float>,
@@ -32,7 +33,8 @@ public struct GlyphEntry: Sendable, Equatable {
         pixelHeight: Int,
         bearingX: Int,
         bearingY: Int,
-        advanceCells: Int
+        advanceCells: Int,
+        isColorGlyph: Bool = false
     ) {
         self.uvMin = uvMin
         self.uvMax = uvMax
@@ -41,6 +43,7 @@ public struct GlyphEntry: Sendable, Equatable {
         self.bearingX = bearingX
         self.bearingY = bearingY
         self.advanceCells = advanceCells
+        self.isColorGlyph = isColorGlyph
     }
 }
 
@@ -50,7 +53,10 @@ public final class GlyphAtlas {
     private static let bgraBitmapInfo: UInt32 =
         CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
 
-    public private(set) var texture: MTLTexture
+    public var texture: MTLTexture { textures[textures.count - 1] }
+    private(set) var textures: [MTLTexture]
+    private var lastRead: MTLCommandBuffer?
+
     public private(set) var metrics: FontMetrics
 
     public var cachedGlyphCount: Int {
@@ -68,7 +74,7 @@ public final class GlyphAtlas {
     private var italicFont: CTFont
     private var boldItalicFont: CTFont
 
-    private var cache: [GlyphKey: GlyphEntry] = [:]
+    private var cache: [GlyphKey: (entry: GlyphEntry, page: Int)] = [:]
     private var cursorX: Int = GlyphAtlas.padding
     private var cursorY: Int = GlyphAtlas.padding
     private var shelfHeight: Int = 0
@@ -98,14 +104,41 @@ public final class GlyphAtlas {
             space: colorSpace,
             bitmapInfo: Self.bgraBitmapInfo
         )
-        self.texture = Self.makeTexture(device: device, dimension: clampedInitial)
+        self.textures = [Self.makeTexture(device: device, dimension: clampedInitial)]
         self.regularFont = metrics.makeCTFont(isBold: false, isItalic: false)
         self.boldFont = metrics.makeCTFont(isBold: true, isItalic: false)
         self.italicFont = metrics.makeCTFont(isBold: false, isItalic: true)
         self.boldItalicFont = metrics.makeCTFont(isBold: true, isItalic: true)
     }
 
+    func beginFrame() {
+        if textures.count > 1 {
+            clearAtlas(dimension: texture.width)
+        }
+    }
+
+    func recordRead(_ commandBuffer: MTLCommandBuffer) {
+        lastRead = commandBuffer
+    }
+
+    private func clearAtlas(dimension: Int) {
+        textures = [Self.makeTexture(device: device, dimension: dimension)]
+        lastRead = nil
+        cache.removeAll(keepingCapacity: true)
+        resetShelf()
+    }
+
+    private func resetShelf() {
+        cursorX = Self.padding
+        cursorY = Self.padding
+        shelfHeight = 0
+    }
+
     public func glyph(for key: GlyphKey) -> GlyphEntry {
+        rasterizedGlyph(for: key).entry
+    }
+
+    func rasterizedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
         if let cached = cache[key] {
             return cached
         }
@@ -129,8 +162,7 @@ public final class GlyphAtlas {
                 bearingY: 0,
                 advanceCells: 1
             )
-            cache[key] = empty
-            return empty
+            return store(empty, for: key)
         }
 
         let line = CTLineCreateWithAttributedString(attributed)
@@ -138,7 +170,8 @@ public final class GlyphAtlas {
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let advancePoints = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-        let advanceCells = advancePoints > metrics.cellWidthPoints * 1.5 ? 2 : 1
+        let isColorGlyph = FontMetrics.colorGlyphs(in: line)
+        let advanceCells = metrics.advanceCells(points: advancePoints, colorGlyph: isColorGlyph)
 
         var bounds = CTLineGetImageBounds(line, measureContext)
         if bounds.isNull || bounds.isEmpty {
@@ -154,8 +187,7 @@ public final class GlyphAtlas {
                     bearingY: 0,
                     advanceCells: advanceCells
                 )
-                cache[key] = empty
-                return empty
+                return store(empty, for: key)
             }
             bounds = CGRect(
                 x: 0,
@@ -173,8 +205,14 @@ public final class GlyphAtlas {
         let pixelWidth = max(1, maxX - minX)
         let pixelHeight = max(1, maxY - minY)
 
-        // CoreText draws Y-up into CGContext, so bitmap row 0 holds the top of the glyph (maxY above baseline),
-        // aligning directly with Metal's top-down UV origin (v = 0 at top) with bearingY = maxY.
+        guard pixelWidth <= maxDimension - 2 * Self.padding,
+              pixelHeight <= maxDimension - 2 * Self.padding else {
+            return store(GlyphEntry(
+                uvMin: .zero, uvMax: .zero, pixelWidth: 0, pixelHeight: 0,
+                bearingX: 0, bearingY: 0, advanceCells: advanceCells
+            ), for: key)
+        }
+
         let bytesPerRow = pixelWidth * 4
         var pixels = [UInt8](repeating: 0, count: bytesPerRow * pixelHeight)
         pixels.withUnsafeMutableBytes { rawBuffer in
@@ -204,6 +242,8 @@ public final class GlyphAtlas {
         }
 
         let slot = allocateSlot(width: pixelWidth, height: pixelHeight)
+        lastRead?.waitUntilCompleted()
+        lastRead = nil
         pixels.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
             texture.replace(
@@ -226,10 +266,16 @@ public final class GlyphAtlas {
             pixelHeight: pixelHeight,
             bearingX: minX,
             bearingY: maxY,
-            advanceCells: advanceCells
+            advanceCells: advanceCells,
+            isColorGlyph: isColorGlyph
         )
-        cache[key] = entry
-        return entry
+        return store(entry, for: key)
+    }
+
+    private func store(_ entry: GlyphEntry, for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
+        let cached = (entry: entry, page: textures.count - 1)
+        cache[key] = cached
+        return cached
     }
 
     public func reset(metrics: FontMetrics) {
@@ -238,10 +284,7 @@ public final class GlyphAtlas {
         self.boldFont = metrics.makeCTFont(isBold: true, isItalic: false)
         self.italicFont = metrics.makeCTFont(isBold: false, isItalic: true)
         self.boldItalicFont = metrics.makeCTFont(isBold: true, isItalic: true)
-        cache.removeAll(keepingCapacity: true)
-        cursorX = Self.padding
-        cursorY = Self.padding
-        shelfHeight = 0
+        clearAtlas(dimension: texture.width)
     }
 
     private func fontForStyle(isBold: Bool, isItalic: Bool) -> CTFont {
@@ -273,14 +316,9 @@ public final class GlyphAtlas {
             if texture.width < maxDimension {
                 growAtlas()
             } else {
-                cache.removeAll(keepingCapacity: true)
-                cursorX = Self.padding
-                cursorY = Self.padding
-                shelfHeight = 0
-                let origin = (x: cursorX, y: cursorY)
-                cursorX += width + Self.padding
-                shelfHeight = max(shelfHeight, height)
-                return origin
+                textures.append(Self.makeTexture(device: device, dimension: maxDimension))
+                lastRead = nil
+                resetShelf()
             }
         }
     }
@@ -291,6 +329,8 @@ public final class GlyphAtlas {
         let newDimension = min(maxDimension, oldWidth * 2)
         let newTexture = Self.makeTexture(device: device, dimension: newDimension)
 
+        lastRead?.waitUntilCompleted()
+        lastRead = nil
         let bytesPerRow = oldWidth * 4
         var staging = [UInt8](repeating: 0, count: bytesPerRow * oldHeight)
         staging.withUnsafeMutableBytes { rawBuffer in
@@ -312,19 +352,21 @@ public final class GlyphAtlas {
         let scaleX = Float(oldWidth) / Float(newDimension)
         let scaleY = Float(oldHeight) / Float(newDimension)
         let uvScale = SIMD2<Float>(scaleX, scaleY)
-        for (key, entry) in cache {
-            cache[key] = GlyphEntry(
+        for (key, cached) in cache where cached.page == textures.count - 1 {
+            let entry = cached.entry
+            cache[key] = (GlyphEntry(
                 uvMin: entry.uvMin * uvScale,
                 uvMax: entry.uvMax * uvScale,
                 pixelWidth: entry.pixelWidth,
                 pixelHeight: entry.pixelHeight,
                 bearingX: entry.bearingX,
                 bearingY: entry.bearingY,
-                advanceCells: entry.advanceCells
-            )
+                advanceCells: entry.advanceCells,
+                isColorGlyph: entry.isColorGlyph
+            ), cached.page)
         }
 
-        texture = newTexture
+        textures[textures.count - 1] = newTexture
     }
 
     private static func makeTexture(device: MTLDevice, dimension: Int) -> MTLTexture {
