@@ -1,5 +1,6 @@
 import AxiomCore
 import CoreGraphics
+import CoreText
 import Foundation
 import simd
 
@@ -103,9 +104,11 @@ public struct EditorViewport: Sendable, Equatable {
 
     public mutating func ensureVisible(
         point: TextPoint,
-        lineCount: Int,
+        in rope: Rope,
+        tabWidth: Int = 4,
         maxLineColumns: Int = 0
     ) {
+        let lineCount = rope.lineCount
         guard lineCount > 0 else {
             scrollOffset = .zero
             return
@@ -124,10 +127,11 @@ public struct EditorViewport: Sendable, Equatable {
             nextOffset.y = lineBottom - viewportSize.height
         }
 
+        let caretColumn = visualColumn(in: rope.line(at: clampedLine), utf8Offset: point.utf8Column, tabWidth: tabWidth)
         let originX = textAreaOriginX(lineCount: lineCount)
         let textViewportWidth = max(0, viewportSize.width - originX)
         if textViewportWidth > 0 {
-            let caretX = CGFloat(max(0, point.utf8Column)) * metrics.cellWidthPoints
+            let caretX = CGFloat(caretColumn) * metrics.cellWidthPoints
             let caretRight = caretX + metrics.cellWidthPoints
             if caretX < nextOffset.x {
                 nextOffset.x = caretX
@@ -136,7 +140,7 @@ public struct EditorViewport: Sendable, Equatable {
             }
         }
 
-        let effectiveMaxColumns = max(maxLineColumns, point.utf8Column)
+        let effectiveMaxColumns = max(maxLineColumns, caretColumn)
         scrollOffset = clampedScrollOffset(
             nextOffset,
             lineCount: lineCount,
@@ -157,26 +161,61 @@ public struct EditorViewport: Sendable, Equatable {
         return ViewportRect(x: x, y: y, width: width, height: height)
     }
 
-    public func textPoint(at viewPoint: CGPoint, in rope: Rope) -> TextPoint {
+    public func textPoint(at viewPoint: CGPoint, in rope: Rope, tabWidth: Int = 4) -> TextPoint {
         let lineCount = rope.lineCount
         let rawLine = Int(floor((viewPoint.y + scrollOffset.y - topPadding) / metrics.lineHeightPoints))
         let line = max(0, min(lineCount - 1, rawLine))
 
         let originX = textAreaOriginX(lineCount: lineCount)
         let textX = viewPoint.x + scrollOffset.x - originX
-        let targetColumn = max(0, Int(round(textX / metrics.cellWidthPoints)))
+        let targetColumn = max(0, textX / metrics.cellWidthPoints)
 
         let lineText = rope.line(at: line)
         var currentColumn = 0
         var utf8Offset = 0
-        for scalar in lineText.unicodeScalars {
-            if currentColumn >= targetColumn {
+        let font = metrics.makeCTFont()
+        for character in lineText {
+            let text = String(character)
+            let width = cellAdvance(for: text, column: currentColumn, tabWidth: tabWidth, font: font)
+            if targetColumn < CGFloat(currentColumn) + CGFloat(width) / 2 {
                 break
             }
-            utf8Offset += scalar.utf8.count
-            currentColumn += 1
+            utf8Offset += text.utf8.count
+            currentColumn += width
         }
         return TextPoint(line: line, utf8Column: utf8Offset)
+    }
+
+    public func visualColumn(in line: String, utf8Offset: Int = .max, tabWidth: Int = 4) -> Int {
+        var column = 0
+        var offset = 0
+        let font = metrics.makeCTFont()
+        for character in line {
+            let text = String(character)
+            offset += text.utf8.count
+            guard offset <= utf8Offset else { break }
+            column += cellAdvance(for: text, column: column, tabWidth: tabWidth, font: font)
+        }
+        return column
+    }
+
+    private func cellAdvance(for text: String, column: Int, tabWidth: Int, font: CTFont) -> Int {
+        if text == "\t" {
+            let width = max(1, tabWidth)
+            return width - column % width
+        }
+        if text.utf8.count == 1, let byte = text.utf8.first, (0x20...0x7E).contains(byte) {
+            return 1
+        }
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        )
+        let line = CTLineCreateWithAttributedString(attributed)
+        return metrics.advanceCells(
+            points: CTLineGetTypographicBounds(line, nil, nil, nil),
+            colorGlyph: FontMetrics.colorGlyphs(in: line)
+        )
     }
 
     private func snapToPixelGrid(_ value: CGFloat) -> CGFloat {
