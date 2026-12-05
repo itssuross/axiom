@@ -177,6 +177,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
+        editMenu.addItem(
+            withTitle: "Find…",
+            action: #selector(EditorWindowController.showFindInFile(_:)),
+            keyEquivalent: "f"
+        )
+        let replaceItem = NSMenuItem(
+            title: "Replace…",
+            action: #selector(EditorWindowController.showReplaceInFile(_:)),
+            keyEquivalent: "f"
+        )
+        replaceItem.keyEquivalentModifierMask = [.command, .option]
+        editMenu.addItem(replaceItem)
+        editMenu.addItem(
+            withTitle: "Find Next",
+            action: #selector(EditorWindowController.findNextInFile(_:)),
+            keyEquivalent: "g"
+        )
+        let findPreviousItem = NSMenuItem(
+            title: "Find Previous",
+            action: #selector(EditorWindowController.findPreviousInFile(_:)),
+            keyEquivalent: "G"
+        )
+        findPreviousItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(findPreviousItem)
         let findInProjectItem = NSMenuItem(
             title: "Find in Project…",
             action: #selector(EditorWindowController.showProjectSearch(_:)),
