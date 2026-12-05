@@ -30,14 +30,14 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             }
         }
     }
-    public var searchMatchRanges: [TextRange] = [] {
+    public var searchMatchRanges: [AxiomCore.TextRange] = [] {
         didSet {
             if oldValue != searchMatchRanges {
                 requestRender()
             }
         }
     }
-    public var activeSearchMatchRange: TextRange? = nil {
+    public var activeSearchMatchRange: AxiomCore.TextRange? = nil {
         didSet {
             if oldValue != activeSearchMatchRange {
                 requestRender()
