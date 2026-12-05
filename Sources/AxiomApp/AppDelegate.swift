@@ -151,7 +151,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "New Tab", action: #selector(EditorWindowController.newTab(_:)), keyEquivalent: "t")
+        fileMenu.addItem(withTitle: "New Tab", action: #selector(EditorWindowController.newTab(_:)), keyEquivalent: "n")
         let newWindowItem = NSMenuItem(
             title: "New Window",
             action: #selector(newWindow(_:)),
@@ -274,6 +274,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         completeItem.keyEquivalentModifierMask = [.control]
         editMenu.addItem(completeItem)
+        let quickFixItem = NSMenuItem(
+            title: "Quick Fix / Code Actions…",
+            action: #selector(EditorWindowController.showCodeActions(_:)),
+            keyEquivalent: "."
+        )
+        quickFixItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(quickFixItem)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -293,6 +300,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         goToDefinitionItem.keyEquivalentModifierMask = []
         navigateMenu.addItem(goToDefinitionItem)
+        navigateMenu.addItem(.separator())
+        let goToDocumentSymbolItem = NSMenuItem(
+            title: "Go to Symbol in Editor…",
+            action: #selector(EditorWindowController.showDocumentSymbols(_:)),
+            keyEquivalent: "O"
+        )
+        goToDocumentSymbolItem.keyEquivalentModifierMask = [.command, .shift]
+        navigateMenu.addItem(goToDocumentSymbolItem)
+        let goToWorkspaceSymbolItem = NSMenuItem(
+            title: "Go to Symbol in Workspace…",
+            action: #selector(EditorWindowController.showWorkspaceSymbols(_:)),
+            keyEquivalent: "t"
+        )
+        goToWorkspaceSymbolItem.keyEquivalentModifierMask = [.command]
+        navigateMenu.addItem(goToWorkspaceSymbolItem)
         navigateMenu.addItem(.separator())
         let nextDiagnosticItem = NSMenuItem(
             title: "Next Diagnostic",
