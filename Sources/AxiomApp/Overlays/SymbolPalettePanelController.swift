@@ -117,7 +117,7 @@ public final class SymbolPalettePanelController: NSViewController,
             self?.handlePanelDismissed()
         }
         panel.delegate = self
-        panel.contentViewController = self
+        panel.contentView = view
         applyTheme(currentTheme)
     }
 
@@ -334,16 +334,16 @@ public final class SymbolPalettePanelController: NSViewController,
 
         let indent = item.depth > 0 ? String(repeating: "  ", count: min(item.depth, 8)) : ""
         badgeLabel?.stringValue = "\(indent)\(item.badge)"
-        badgeLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        badgeLabel?.textColor = .secondaryLabelColor
 
         nameLabel?.stringValue = item.name
         nameLabel?.textColor = Self.nsColor(currentTheme.foreground)
 
         detailLabel?.stringValue = item.detail
-        detailLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        detailLabel?.textColor = .secondaryLabelColor
 
         lineLabel?.stringValue = ":\(item.lineNumber)"
-        lineLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        lineLabel?.textColor = .secondaryLabelColor
 
         return cell
     }
@@ -578,8 +578,9 @@ public final class SymbolPalettePanelController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
+        glassView.tintColor = Self.nsColor(theme.background)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        emptyLabel.textColor = Self.nsColor(theme.lineNumber)
+        emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
 
