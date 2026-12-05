@@ -7,6 +7,7 @@ public struct AxiomConfig: Sendable, Equatable {
     public var tabWidth: Int
     public var insertSpaces: Bool
     public var autoIndent: Bool
+    public var autoCloseBrackets: Bool
     public var showLineNumbers: Bool
     public var highlightCurrentLine: Bool
     public var theme: String
@@ -28,6 +29,7 @@ public struct AxiomConfig: Sendable, Equatable {
         tabWidth: Int = 4,
         insertSpaces: Bool = true,
         autoIndent: Bool = true,
+        autoCloseBrackets: Bool = true,
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
         theme: String = "axiom-dark",
@@ -41,6 +43,7 @@ public struct AxiomConfig: Sendable, Equatable {
         self.tabWidth = Self.clamp(tabWidth, to: 1...16)
         self.insertSpaces = insertSpaces
         self.autoIndent = autoIndent
+        self.autoCloseBrackets = autoCloseBrackets
         self.showLineNumbers = showLineNumbers
         self.highlightCurrentLine = highlightCurrentLine
         self.theme = theme
@@ -77,6 +80,9 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = editor["auto_indent"]?.boolValue {
                 config.autoIndent = value
+            }
+            if let value = editor["auto_close_brackets"]?.boolValue {
+                config.autoCloseBrackets = value
             }
             if let value = editor["show_line_numbers"]?.boolValue {
                 config.showLineNumbers = value
