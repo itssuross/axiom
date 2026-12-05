@@ -11,6 +11,8 @@ public struct AxiomConfig: Sendable, Equatable {
     public var highlightCurrentLine: Bool
     public var theme: String
     public var lspServers: [String: [String]]
+    public var terminalShell: String?
+    public var terminalFontSize: Double?
 
     public static let `default` = AxiomConfig()
 
@@ -29,7 +31,9 @@ public struct AxiomConfig: Sendable, Equatable {
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
         theme: String = "axiom-dark",
-        lspServers: [String: [String]] = [:]
+        lspServers: [String: [String]] = [:],
+        terminalShell: String? = nil,
+        terminalFontSize: Double? = nil
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -41,6 +45,8 @@ public struct AxiomConfig: Sendable, Equatable {
         self.highlightCurrentLine = highlightCurrentLine
         self.theme = theme
         self.lspServers = lspServers
+        self.terminalShell = terminalShell
+        self.terminalFontSize = terminalFontSize.map { Self.clamp($0, to: 8.0...48.0) }
     }
 
     public static func load(fromTOML source: String) throws -> AxiomConfig {
@@ -96,6 +102,15 @@ public struct AxiomConfig: Sendable, Equatable {
                 }
             }
             config.lspServers = servers
+        }
+
+        if let terminal = root["terminal"]?.tableValue {
+            if let value = terminal["shell"]?.stringValue, !value.isEmpty {
+                config.terminalShell = value
+            }
+            if let value = numericDouble(terminal["font_size"]) {
+                config.terminalFontSize = clamp(value, to: 8.0...48.0)
+            }
         }
 
         return config
