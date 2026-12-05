@@ -181,3 +181,17 @@ public struct LSPCodeAction: Sendable, Equatable, Identifiable {
         self.commandArgumentsJSON = commandArgumentsJSON
     }
 }
+
+extension LSPLocation: Identifiable {
+    public var id: String { "\(uri):\(range.start.line):\(range.start.character)" }
+}
+
+public struct LSPPrepareRenameResult: Sendable, Equatable {
+    public let range: LSPRange
+    public let placeholder: String?
+
+    public init(range: LSPRange, placeholder: String? = nil) {
+        self.range = range
+        self.placeholder = placeholder
+    }
+}
