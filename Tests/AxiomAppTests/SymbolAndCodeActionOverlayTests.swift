@@ -223,4 +223,199 @@ final class SymbolAndCodeActionOverlayTests: XCTestCase {
         XCTAssertEqual(dismissCount, priorDismissCount + 1)
         XCTAssertFalse(controller.isShown)
     }
+
+    func testWorkspaceEditRejectsStaleDocumentVersionAndAppliesMatchingVersion() async throws {
+        let root = try makeTempDirectory(prefix: "axiom-versioned-edit")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seenMarker = root.appendingPathComponent("rename-seen")
+        let releaseMarker = root.appendingPathComponent("rename-release")
+        let serverURL = try writeMockVersionedRenameServer(
+            in: root,
+            seenMarker: seenMarker,
+            releaseMarker: releaseMarker
+        )
+
+        let fileURL = root.appendingPathComponent("rename.swift")
+        try "let oldName = 1\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let config = AxiomConfig(lspServers: ["swift": [serverURL.path]])
+        let workspace = WorkspaceController(config: config)
+        try workspace.openDirectory(url: root)
+        try workspace.openFile(url: fileURL)
+
+        XCTAssertEqual(workspace.documentVersion(for: fileURL), 1)
+        for _ in 0..<50 {
+            if await workspace.lspManager.documentVersion(for: fileURL) == 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let staleRenameTask = Task {
+            await workspace.lspManager.rename(for: fileURL, line: 0, character: 4, newName: "staleRename")
+        }
+
+        var sawRequest = false
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: seenMarker.path) {
+                sawRequest = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(sawRequest)
+
+        workspace.activeEditor.document.selections = .caret(at: 0)
+        workspace.activeEditor.document.insertText("/*x*/  ")
+        let editedText = workspace.activeEditor.document.rope.toString()
+        XCTAssertEqual(editedText, "/*x*/  let oldName = 1\n")
+        workspace.notifyDocumentChanged(url: fileURL, text: editedText)
+        XCTAssertEqual(workspace.documentVersion(for: fileURL), 2)
+
+        try Data("go".utf8).write(to: releaseMarker)
+
+        let rawStaleEdit = await staleRenameTask.value
+        let staleEdit = try XCTUnwrap(rawStaleEdit)
+        XCTAssertEqual(staleEdit.documentChanges.count, 1)
+        XCTAssertEqual(staleEdit.documentChanges[0].version, 1)
+
+        XCTAssertFalse(workspace.applyWorkspaceEdit(staleEdit))
+        XCTAssertEqual(workspace.activeEditor.document.rope.toString(), editedText)
+        XCTAssertEqual(workspace.documentVersion(for: fileURL), 2)
+
+        let rawFreshEdit = await workspace.lspManager.rename(
+            for: fileURL,
+            line: 0,
+            character: 11,
+            newName: "freshRename"
+        )
+        let freshEdit = try XCTUnwrap(rawFreshEdit)
+        XCTAssertEqual(freshEdit.documentChanges.count, 1)
+        XCTAssertEqual(freshEdit.documentChanges[0].version, 2)
+
+        XCTAssertTrue(workspace.applyWorkspaceEdit(freshEdit))
+        XCTAssertEqual(workspace.activeEditor.document.rope.toString(), "/*x*/  let freshRename = 1\n")
+        XCTAssertEqual(workspace.documentVersion(for: fileURL), 3)
+
+        await workspace.lspManager.shutdownAll()
+    }
+
+    private func writeMockVersionedRenameServer(
+        in directory: URL,
+        seenMarker: URL,
+        releaseMarker: URL
+    ) throws -> URL {
+        let scriptURL = directory.appendingPathComponent("mock-versioned-rename-lsp.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json
+        import os
+        import sys
+        import time
+
+        SEEN = \(String(reflecting: seenMarker.path))
+        RELEASE = \(String(reflecting: releaseMarker.path))
+
+        def read_message():
+            headers = {}
+            while True:
+                line = sys.stdin.buffer.readline()
+                if not line:
+                    return None
+                if line in (b"\\r\\n", b"\\n"):
+                    break
+                decoded = line.decode("utf-8", errors="replace").strip()
+                if ":" in decoded:
+                    k, v = decoded.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            length = int(headers.get("content-length", "0"))
+            if length <= 0:
+                return None
+            body = sys.stdin.buffer.read(length)
+            return json.loads(body.decode("utf-8"))
+
+        def send_message(payload):
+            data = json.dumps(payload).encode("utf-8")
+            header = f"Content-Length: {len(data)}\\r\\n\\r\\n".encode("utf-8")
+            sys.stdout.buffer.write(header + data)
+            sys.stdout.buffer.flush()
+
+        while True:
+            msg = read_message()
+            if msg is None:
+                break
+            method = msg.get("method")
+            msg_id = msg.get("id")
+            params = msg.get("params") or {}
+            if method == "initialize":
+                send_message({
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "capabilities": {
+                            "textDocumentSync": 1,
+                            "renameProvider": True
+                        }
+                    }
+                })
+            elif method == "textDocument/rename":
+                uri = params.get("textDocument", {}).get("uri", "")
+                new_name = params.get("newName", "")
+                if new_name == "staleRename":
+                    with open(SEEN, "w", encoding="utf-8") as handle:
+                        handle.write("seen")
+                    deadline = time.monotonic() + 5.0
+                    while not os.path.exists(RELEASE) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    send_message({
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "documentChanges": [
+                                {
+                                    "textDocument": {"uri": uri, "version": 1},
+                                    "edits": [
+                                        {
+                                            "range": {
+                                                "start": {"line": 0, "character": 4},
+                                                "end": {"line": 0, "character": 11}
+                                            },
+                                            "newText": new_name
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    })
+                else:
+                    send_message({
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "documentChanges": [
+                                {
+                                    "textDocument": {"uri": uri, "version": 2},
+                                    "edits": [
+                                        {
+                                            "range": {
+                                                "start": {"line": 0, "character": 11},
+                                                "end": {"line": 0, "character": 18}
+                                            },
+                                            "newText": new_name
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    })
+            elif method == "shutdown":
+                send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
+            elif method == "exit":
+                break
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
 }
