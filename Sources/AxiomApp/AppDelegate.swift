@@ -33,7 +33,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
-        buildMainMenu()
+        NSApp.mainMenu = makeMainMenu()
         startConfigWatcherIfNeeded()
 
         if let initialDirectoryURL {
@@ -251,7 +251,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
-    private func buildMainMenu() {
+    func makeMainMenu() -> NSMenu {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
@@ -290,6 +290,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(makeCommandMenuItem(title: "Save As…", action: #selector(EditorWindowController.saveDocumentAs(_:)), commandID: "file.saveAs"))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeCommandMenuItem(title: "Close Tab", action: #selector(EditorWindowController.closeCurrentTab(_:)), commandID: "file.closeTab"))
+        fileMenu.addItem(makeCommandMenuItem(title: "Reopen Closed Tab", action: #selector(EditorWindowController.reopenLastClosedTab(_:)), commandID: "file.reopenClosedTab"))
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -326,6 +327,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let navigateMenuItem = NSMenuItem()
         let navigateMenu = NSMenu(title: "Navigate")
+        navigateMenu.addItem(makeCommandMenuItem(title: "Go to Line…", action: #selector(EditorWindowController.showGoToLine(_:)), commandID: "navigation.goToLine"))
+        navigateMenu.addItem(.separator())
         navigateMenu.addItem(makeCommandMenuItem(title: "Show Hover", action: #selector(EditorWindowController.showHover(_:)), commandID: "lsp.showHover"))
         navigateMenu.addItem(makeCommandMenuItem(title: "Go to Definition", action: #selector(EditorWindowController.goToDefinition(_:)), commandID: "lsp.goToDefinition"))
         navigateMenu.addItem(makeCommandMenuItem(title: "Find All References", action: #selector(EditorWindowController.findReferencesAtCaret(_:)), commandID: "lsp.findReferences"))
@@ -356,6 +359,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeCommandMenuItem(title: "Next Tab", action: #selector(EditorWindowController.selectNextTab(_:)), commandID: "view.nextTab"))
         viewMenu.addItem(makeCommandMenuItem(title: "Previous Tab", action: #selector(EditorWindowController.selectPreviousTab(_:)), commandID: "view.previousTab"))
+        for index in 1...9 {
+            let item = makeCommandMenuItem(
+                title: "Select Tab \(index)",
+                action: #selector(EditorWindowController.selectNumberedTab(_:)),
+                commandID: "view.selectTab\(index)"
+            )
+            item.tag = index
+            viewMenu.addItem(item)
+        }
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeCommandMenuItem(title: "Toggle Theme", action: #selector(EditorWindowController.toggleTheme(_:)), commandID: "view.toggleTheme"))
         viewMenu.addItem(.separator())
@@ -394,6 +406,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(terminalMenuItem)
 
         commandRegistry.applyBindings(to: mainMenu)
-        NSApp.mainMenu = mainMenu
+        return mainMenu
     }
 }
