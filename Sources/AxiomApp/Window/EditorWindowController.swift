@@ -15,6 +15,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     public let terminalPanelController: TerminalPanelViewController
     public var workspaceSessionID: String
     public var sessionStore: WorkspaceSessionStore
+    public var recentWorkspacesStore = RecentWorkspacesStore() {
+        didSet { welcomeViewController?.recentWorkspacesStore = recentWorkspacesStore }
+    }
+    public var suppressWelcomeView = false {
+        didSet { updateWelcomeVisibility() }
+    }
+    public var onWorkspaceOpened: ((URL) -> Void)?
+    var onRequestShowAbout: (() -> Void)?
+    var onRequestClearRecentWorkspaces: (() -> Void)?
+    private(set) var welcomeViewController: WelcomeViewController?
+
+    var isPristineEmpty: Bool {
+        let editor = workspace.activeEditor
+        return workspace.rootURL == nil && workspace.panes.count == 1 && workspace.tabs.count == 1
+            && editor.fileURL == nil && !editor.document.isDirty && editor.document.rope.isEmpty
+    }
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
     public var onRequestShowSettings: (() -> Void)?
     public var onRequestNewWindow: (() -> Void)?
@@ -79,6 +95,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
     private let editorTerminalSplitViewController: NSSplitViewController
+    private let editorAreaController: NSViewController
     private let terminalSplitItem: NSSplitViewItem
     private let fallbackPaneViewController: EditorPaneViewController
     private lazy var quickOpenController: QuickOpenPanelController = {
@@ -158,7 +175,16 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         rightSplitVC.splitView.isVertical = false
         rightSplitVC.splitView.dividerStyle = .thin
 
-        let editorTopItem = NSSplitViewItem(viewController: splitContainerViewController)
+        let editorArea = NSViewController()
+        editorArea.view = NSView(frame: NSRect(origin: .zero, size: Self.defaultWindowSize))
+        editorArea.addChild(splitContainerViewController)
+        let splitContainerView = splitContainerViewController.view
+        splitContainerView.frame = editorArea.view.bounds
+        splitContainerView.autoresizingMask = [.width, .height]
+        editorArea.view.addSubview(splitContainerView)
+        self.editorAreaController = editorArea
+
+        let editorTopItem = NSSplitViewItem(viewController: editorArea)
         editorTopItem.minimumThickness = 180
 
         let terminalItem = NSSplitViewItem(viewController: terminalPanelController)
@@ -266,11 +292,17 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func openDirectory(at url: URL) {
+        openWorkspaceFolder(at: url)
+    }
+
+    public func openWorkspaceFolder(at url: URL) {
         do {
             try workspace.openDirectory(url: url)
             if sidebarSplitItem.isCollapsed {
                 sidebarSplitItem.isCollapsed = false
             }
+            try? recentWorkspacesStore.recordWorkspace(at: url)
+            onWorkspaceOpened?(url)
         } catch {
             presentErrorAlert(title: "Unable to Open Folder", error: error)
         }
@@ -624,6 +656,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             }
         case "file.open":
             openDocument(nil)
+        case "file.clearRecentWorkspaces":
+            clearRecentWorkspaces()
         case "file.save":
             saveDocument(nil)
         case "file.saveAs":
@@ -744,6 +778,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             terminalPanelController.terminalView.clearTerminal()
         case "terminal.clearScrollback":
             clearTerminalScrollback()
+        case "app.about":
+            guard let onRequestShowAbout else { return false }
+            onRequestShowAbout()
         case "app.settings":
             if let onRequestShowSettings {
                 onRequestShowSettings()
@@ -993,8 +1030,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     @objc public func openDocument(_ sender: Any?) {
+        chooseDocument(canChooseFiles: true)
+    }
+
+    private func chooseDocument(canChooseFiles: Bool) {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = true
+        panel.canChooseFiles = canChooseFiles
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         if let currentDir = workspace.activeEditor.fileURL?.deletingLastPathComponent() ?? workspace.rootURL {
@@ -1835,12 +1876,54 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
     }
 
+    private func updateWelcomeVisibility() {
+        if !suppressWelcomeView && isPristineEmpty {
+            guard welcomeViewController == nil else { return }
+            let welcome = WelcomeViewController(recentWorkspacesStore: recentWorkspacesStore)
+            welcome.onOpenFolder = { [weak self] in self?.chooseDocument(canChooseFiles: false) }
+            welcome.onNewFile = { [weak self] in
+                self?.suppressWelcomeView = true
+                self?.activePaneViewController?.focusEditor()
+            }
+            welcome.onOpenSettings = { [weak self] in self?.executeCommand(id: "app.settings") }
+            welcome.onOpenRecentWorkspace = { [weak self] in self?.openWorkspaceFolder(at: $0) }
+            welcome.onClearRecent = { [weak self] in self?.clearRecentWorkspaces() }
+            welcomeViewController = welcome
+            editorAreaController.addChild(welcome)
+            welcome.view.frame = editorAreaController.view.bounds
+            welcome.view.autoresizingMask = [.width, .height]
+            editorAreaController.view.addSubview(welcome.view)
+        } else if let welcome = welcomeViewController {
+            let restoreEditorFocus = (window?.firstResponder as? NSView)?.isDescendant(of: welcome.view) == true
+            welcome.view.removeFromSuperview()
+            welcome.removeFromParent()
+            welcomeViewController = nil
+            if restoreEditorFocus {
+                activePaneViewController?.focusEditor()
+            }
+        }
+    }
+
+    private func clearRecentWorkspaces() {
+        if let onRequestClearRecentWorkspaces {
+            onRequestClearRecentWorkspaces()
+        } else {
+            do {
+                try recentWorkspacesStore.clear()
+                welcomeViewController?.reloadRecentWorkspaces()
+            } catch {
+                presentErrorAlert(title: "Unable to Clear Recent Workspaces", error: error)
+            }
+        }
+    }
+
     private func syncWindowMetadata() {
+        updateWelcomeVisibility()
         let active = workspace.activeEditor
         guard let window else { return }
 
         if let folderName = workspace.rootURL?.lastPathComponent {
-            window.title = "\(active.displayTitle) — \(folderName)"
+            window.title = "\(active.displayTitle) · \(folderName)"
         } else {
             window.title = active.displayTitle
         }
