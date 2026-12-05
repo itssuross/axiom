@@ -8,6 +8,21 @@
 
 Axiom uses Apple system frameworks and has zero third-party dependencies.
 
+## Homebrew
+
+Homebrew builds Axiom from source using Xcode 27 or later. With Homebrew 7 or
+later, run `brew trust --formula itssuross/tap/axiom` before installing.
+
+```sh
+brew install itssuross/tap/axiom
+```
+
+Run `axiom` from the terminal, or open the installed app bundle.
+
+```sh
+open "$(brew --prefix axiom)/Axiom.app"
+```
+
 ## Build, Test, and Bundle
 
 From the repository root, run these commands to build and test Axiom, then package the release build.
