@@ -7,6 +7,23 @@ import simd
 
 final class SearchAndBracketRenderTests: XCTestCase {
     @MainActor
+    func testCurrentLineHighlightCanBeDisabled() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics()
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let document = TextDocument(text: "first\nsecond")
+        let theme = EditorTheme.axiomDark
+        var viewport = EditorViewport(viewportSize: CGSize(width: 320, height: 200), metrics: metrics)
+
+        let enabled = FrameInstanceBuilder.build(document: document, viewport: viewport, theme: theme, atlas: atlas)
+        XCTAssertEqual(enabled.rects.filter { $0.color == theme.currentLineHighlight.simd }.count, 1)
+
+        viewport.highlightCurrentLine = false
+        let disabled = FrameInstanceBuilder.build(document: document, viewport: viewport, theme: theme, atlas: atlas)
+        XCTAssertFalse(disabled.rects.contains { $0.color == theme.currentLineHighlight.simd })
+    }
+
+    @MainActor
     func testSearchMatchAndActiveMatchHighlightsCoordinatesAndClamping() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw XCTSkip("No Metal device available")
