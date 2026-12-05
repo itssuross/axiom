@@ -309,13 +309,26 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
 
 public enum LSPURI: Sendable {
     public static func fromFileURL(_ url: URL) -> String {
-        url.standardizedFileURL.absoluteString
+        guard url.isFileURL else {
+            return url.standardizedFileURL.absoluteString
+        }
+        return URL(fileURLWithPath: url.path, isDirectory: url.hasDirectoryPath)
+            .standardizedFileURL
+            .absoluteString
     }
 
     public static func toFileURL(_ uri: String) -> URL? {
         guard let url = URL(string: uri), url.isFileURL else {
             return nil
         }
-        return url.standardizedFileURL
+        return URL(fileURLWithPath: url.path, isDirectory: url.hasDirectoryPath)
+            .standardizedFileURL
+    }
+
+    public static func normalize(_ uri: String) -> String {
+        guard let fileURL = toFileURL(uri) else {
+            return uri
+        }
+        return fromFileURL(fileURL)
     }
 }
