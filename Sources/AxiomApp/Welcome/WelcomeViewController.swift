@@ -15,6 +15,7 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
     public private(set) var recentEntries: [RecentWorkspaceEntry] = []
     public var recentTableView: NSTableView { tableView }
     private let tableView = RecentWorkspacesTableView()
+    private let recentPlaceholder = NSTextField(labelWithString: "No Recent Workspaces")
     private let clearButton = NSButton(title: "Clear Recent", target: nil, action: nil)
 
     public init(recentWorkspacesStore: RecentWorkspacesStore = RecentWorkspacesStore()) {
@@ -99,6 +100,8 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
 
     public func reloadRecentWorkspaces() {
         recentEntries = recentWorkspacesStore.loadEntries()
+        recentPlaceholder.isHidden = !recentEntries.isEmpty
+        recentTableView.isHidden = recentEntries.isEmpty
         recentTableView.reloadData()
         clearButton.isEnabled = !recentWorkspacesStore.loadEntries(pruningMissing: false).isEmpty
     }
@@ -136,6 +139,13 @@ public final class WelcomeViewController: NSViewController, NSTableViewDataSourc
         scroller.hasVerticalScroller = true
         scroller.autohidesScrollers = true
         scroller.documentView = recentTableView
+        recentPlaceholder.textColor = .secondaryLabelColor
+        recentPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        scroller.addSubview(recentPlaceholder)
+        NSLayoutConstraint.activate([
+            recentPlaceholder.centerXAnchor.constraint(equalTo: scroller.centerXAnchor),
+            recentPlaceholder.centerYAnchor.constraint(equalTo: scroller.centerYAnchor),
+        ])
         return scroller
     }
 
