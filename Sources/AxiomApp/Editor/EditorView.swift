@@ -196,6 +196,24 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         requestRender()
     }
 
+    public func reveal(line: Int, character: Int) {
+        let rope = controller.document.rope
+        let lineCount = max(1, rope.lineCount)
+        let clampedLine = max(0, min(lineCount - 1, line))
+        let lineText = rope.line(at: clampedLine)
+        let targetUTF16 = max(0, character)
+        var utf16Count = 0
+        var utf8Offset = 0
+        for scalar in lineText.unicodeScalars {
+            if utf16Count >= targetUTF16 {
+                break
+            }
+            utf16Count += scalar.utf16.count
+            utf8Offset += scalar.utf8.count
+        }
+        reveal(point: TextPoint(line: clampedLine, utf8Column: utf8Offset), in: rope)
+    }
+
     public func reveal(byteRange: Range<Int>, select: Bool = false) {
         let rope = controller.document.rope
         let lower = min(max(byteRange.lowerBound, 0), rope.byteCount)
@@ -229,9 +247,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             columnRange: visualCol..<(visualCol + 1),
             lineCount: rope.lineCount
         )
+        let y = isFlipped ? vpRect.y : bounds.height - (vpRect.y + vpRect.height)
         return NSRect(
             x: vpRect.x,
-            y: bounds.height - (vpRect.y + vpRect.height),
+            y: y,
             width: max(2.0, vpRect.width),
             height: vpRect.height
         )
