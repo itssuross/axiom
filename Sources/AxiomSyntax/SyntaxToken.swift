@@ -97,17 +97,20 @@ public struct LineLexerState: Sendable, Equatable, Hashable {
     public var inMultilineString: Bool
     public var delimiterTag: UInt8
     public var rawHashCount: UInt8
+    public var rawDelimiter: String
 
     public init(
         blockCommentDepth: Int = 0,
         inMultilineString: Bool = false,
         delimiterTag: UInt8 = 0,
-        rawHashCount: UInt8 = 0
+        rawHashCount: UInt8 = 0,
+        rawDelimiter: String = ""
     ) {
         self.blockCommentDepth = blockCommentDepth
         self.inMultilineString = inMultilineString
         self.delimiterTag = delimiterTag
         self.rawHashCount = rawHashCount
+        self.rawDelimiter = rawDelimiter
     }
 
     public static let initial = LineLexerState()
