@@ -67,6 +67,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let formatOnSaveCheckbox: NSButton
 
     public let terminalShellField: NSTextField
+    public let terminalShellArgsField: NSTextField
+    public let terminalFontFamilyField: NSTextField
     public let terminalFontSizeField: NSTextField
     public let terminalFontSizeStepper: NSStepper
 
@@ -106,6 +108,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.formatOnSaveCheckbox = NSButton(checkboxWithTitle: "Format on save", target: nil, action: nil)
 
         self.terminalShellField = NSTextField(string: "")
+        self.terminalShellArgsField = NSTextField(string: "")
+        self.terminalFontFamilyField = NSTextField(string: "")
         self.terminalFontSizeField = NSTextField(string: "")
         self.terminalFontSizeStepper = NSStepper()
 
@@ -312,9 +316,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         formatOnSaveCheckbox.action = #selector(checkboxChanged(_:))
 
         terminalShellField.placeholderString = "/bin/zsh"
-        terminalShellField.delegate = self
-        terminalShellField.target = self
-        terminalShellField.action = #selector(textFieldCommitted(_:))
+        terminalShellArgsField.placeholderString = "-l (default login shell)"
+        for field in [terminalShellField, terminalShellArgsField, terminalFontFamilyField] {
+            field.delegate = self
+            field.target = self
+            field.action = #selector(textFieldCommitted(_:))
+        }
 
         terminalFontSizeField.placeholderString = "Inherit"
         terminalFontSizeField.alignment = .right
@@ -436,7 +443,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     }
 
     private func makeTerminalPane() -> NSView {
-        terminalShellField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        for field in [terminalShellField, terminalShellArgsField, terminalFontFamilyField] {
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        }
         terminalFontSizeField.widthAnchor.constraint(equalToConstant: 72).isActive = true
 
         let fontSizeStack = NSStackView(views: [terminalFontSizeField, terminalFontSizeStepper])
@@ -446,6 +455,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
 
         return makeSettingsGrid(rows: [
             [makeLabel("Shell Executable:"), terminalShellField],
+            [makeLabel("Shell Arguments:"), terminalShellArgsField],
+            [makeLabel("Terminal Font Family:"), terminalFontFamilyField],
             [makeLabel("Terminal Font Size:"), fontSizeStack],
         ])
     }
@@ -534,6 +545,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         formatOnSaveCheckbox.state = config.formatOnSave ? .on : .off
 
         terminalShellField.stringValue = config.terminalShell ?? ""
+        terminalShellArgsField.stringValue = config.terminalShellArgs.joined(separator: " ")
+        terminalFontFamilyField.stringValue = config.terminalFontFamily ?? ""
+        terminalFontFamilyField.placeholderString = config.fontFamily
         if let termSize = config.terminalFontSize {
             let clampedTermSize = Self.clamp(termSize, to: Self.fontSizeRange)
             terminalFontSizeField.stringValue = Self.formatFontSize(clampedTermSize)
@@ -572,6 +586,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolved = trimmed.isEmpty ? AxiomConfig.default.fontFamily : trimmed
             field.stringValue = resolved
+            terminalFontFamilyField.placeholderString = resolved
             applyUserMutation { $0.fontFamily = resolved }
         } else if field === fontSizeField {
             let parsed = Double(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? currentConfig.fontSize
@@ -584,6 +599,15 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             let resolved: String? = trimmed.isEmpty ? nil : trimmed
             field.stringValue = resolved ?? ""
             applyUserMutation { $0.terminalShell = resolved }
+        } else if field === terminalShellArgsField {
+            guard field.stringValue != currentConfig.terminalShellArgs.joined(separator: " ") else { return }
+            let arguments = field.stringValue.split(whereSeparator: \.isWhitespace).map(String.init)
+            field.stringValue = arguments.joined(separator: " ")
+            applyUserMutation { $0.terminalShellArgs = arguments }
+        } else if field === terminalFontFamilyField {
+            let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            field.stringValue = trimmed
+            applyUserMutation { $0.terminalFontFamily = trimmed.isEmpty ? nil : trimmed }
         } else if field === terminalFontSizeField {
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
