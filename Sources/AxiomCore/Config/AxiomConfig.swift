@@ -17,10 +17,15 @@ public struct AxiomConfig: Sendable, Equatable {
     public var showLineNumbers: Bool
     public var highlightCurrentLine: Bool
     public var formatOnSave: Bool
+    public var trimTrailingWhitespace: Bool
+    public var insertFinalNewline: Bool
     public var theme: String
     public var lspServers: [String: [String]]
     public var terminalShell: String?
     public var terminalFontSize: Double?
+    public var terminalFontFamily: String?
+    public var terminalShellArgs: [String]
+    public var terminalEnv: [String: String]
     public var restoreSession: WorkspaceSessionMode
     public var buildCommand: String?
     public var testCommand: String?
@@ -43,10 +48,15 @@ public struct AxiomConfig: Sendable, Equatable {
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
         formatOnSave: Bool = false,
+        trimTrailingWhitespace: Bool = false,
+        insertFinalNewline: Bool = false,
         theme: String = "axiom-dark",
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
         terminalFontSize: Double? = nil,
+        terminalFontFamily: String? = nil,
+        terminalShellArgs: [String] = [],
+        terminalEnv: [String: String] = [:],
         restoreSession: WorkspaceSessionMode = .auto,
         buildCommand: String? = nil,
         testCommand: String? = nil
@@ -61,10 +71,15 @@ public struct AxiomConfig: Sendable, Equatable {
         self.showLineNumbers = showLineNumbers
         self.highlightCurrentLine = highlightCurrentLine
         self.formatOnSave = formatOnSave
+        self.trimTrailingWhitespace = trimTrailingWhitespace
+        self.insertFinalNewline = insertFinalNewline
         self.theme = theme
         self.lspServers = lspServers
         self.terminalShell = terminalShell
         self.terminalFontSize = terminalFontSize.map { Self.clamp($0, to: 8.0...48.0) }
+        self.terminalFontFamily = terminalFontFamily
+        self.terminalShellArgs = terminalShellArgs
+        self.terminalEnv = terminalEnv
         self.restoreSession = restoreSession
         self.buildCommand = buildCommand
         self.testCommand = testCommand
@@ -111,6 +126,12 @@ public struct AxiomConfig: Sendable, Equatable {
             if let value = editor["format_on_save"]?.boolValue {
                 config.formatOnSave = value
             }
+            if let value = editor["trim_trailing_whitespace"]?.boolValue {
+                config.trimTrailingWhitespace = value
+            }
+            if let value = editor["insert_final_newline"]?.boolValue {
+                config.insertFinalNewline = value
+            }
         }
 
         if let lsp = root["lsp"]?.tableValue {
@@ -137,6 +158,16 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = numericDouble(terminal["font_size"]) {
                 config.terminalFontSize = clamp(value, to: 8.0...48.0)
+            }
+            config.terminalFontFamily = terminal["font_family"]?.stringValue
+            if let array = terminal["shell_args"]?.arrayValue {
+                let args = array.compactMap(\.stringValue)
+                if args.count == array.count {
+                    config.terminalShellArgs = args
+                }
+            }
+            if let env = terminal["env"]?.tableValue {
+                config.terminalEnv = env.compactMapValues(\.stringValue)
             }
         }
 
@@ -185,6 +216,8 @@ public struct AxiomConfig: Sendable, Equatable {
             "show_line_numbers = \(showLineNumbers ? "true" : "false")",
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
             "format_on_save = \(formatOnSave ? "true" : "false")",
+            "trim_trailing_whitespace = \(trimTrailingWhitespace)",
+            "insert_final_newline = \(insertFinalNewline)",
         ]
         sections.append(editorLines.joined(separator: "\n"))
 
@@ -195,8 +228,21 @@ public struct AxiomConfig: Sendable, Equatable {
         if let terminalFontSize {
             terminalLines.append("font_size = \(terminalFontSize)")
         }
+        if let terminalFontFamily {
+            terminalLines.append("font_family = \(Self.escapeTOMLString(terminalFontFamily))")
+        }
+        if !terminalShellArgs.isEmpty {
+            let args = terminalShellArgs.map(Self.escapeTOMLString).joined(separator: ", ")
+            terminalLines.append("shell_args = [\(args)]")
+        }
         if !terminalLines.isEmpty {
             sections.append((["[terminal]"] + terminalLines).joined(separator: "\n"))
+        }
+        if !terminalEnv.isEmpty {
+            let envLines = terminalEnv.sorted { $0.key < $1.key }.map { key, value in
+                "\(Self.formatTOMLKey(key)) = \(Self.escapeTOMLString(value))"
+            }
+            sections.append((["[terminal.env]"] + envLines).joined(separator: "\n"))
         }
 
         var lspLines: [String] = []
