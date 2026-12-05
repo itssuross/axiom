@@ -336,6 +336,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         return item
     }
 
+    func findMenuShortcutCollisions(in menu: NSMenu) -> [(shortcut: String, titles: [String])] {
+        struct Shortcut: Hashable {
+            let key: String
+            let modifierMask: UInt
+
+            var displayName: String {
+                let flags = NSEvent.ModifierFlags(rawValue: modifierMask)
+                let modifiers: [(NSEvent.ModifierFlags, String)] = [
+                    (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
+                ]
+                let prefix = modifiers.filter { flags.contains($0.0) }.map(\.1).joined()
+                if key.unicodeScalars.count == 1,
+                   let scalar = key.unicodeScalars.first,
+                   (NSF1FunctionKey...NSF20FunctionKey).contains(Int(scalar.value)) {
+                    return prefix + "F\(Int(scalar.value) - NSF1FunctionKey + 1)"
+                }
+                return prefix + key
+            }
+        }
+
+        var titlesByShortcut: [Shortcut: [String]] = [:]
+        func collect(from menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu {
+                    collect(from: submenu)
+                }
+                guard !item.isSeparatorItem, !item.keyEquivalent.isEmpty,
+                      item.action != #selector(openRecentWorkspace(_:))
+                else { continue }
+                let shortcut = Shortcut(key: item.keyEquivalent, modifierMask: item.keyEquivalentModifierMask.rawValue)
+                titlesByShortcut[shortcut, default: []].append(item.title)
+            }
+        }
+
+        collect(from: menu)
+        return titlesByShortcut.compactMap { shortcut, titles in
+            titles.count > 1 ? (shortcut: shortcut.displayName, titles: titles.sorted()) : nil
+        }.sorted { $0.shortcut < $1.shortcut }
+    }
+
     func makeMainMenu() -> NSMenu {
         let mainMenu = NSMenu()
 
