@@ -271,6 +271,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         sidebarContainerViewController.showSearch(prefill: prefill)
     }
 
+    public func showFindInFile() {
+        activePaneViewController?.showFindBar(expandReplace: false)
+    }
+
+    public func showReplaceInFile() {
+        activePaneViewController?.showFindBar(expandReplace: true)
+    }
+
+    public func findNextInFile() {
+        activePaneViewController?.findNext()
+    }
+
+    public func findPreviousInFile() {
+        activePaneViewController?.findPrevious()
+    }
+
     public func showQuickOpen() {
         quickOpenController.present(
             relativeTo: window,
@@ -401,6 +417,22 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func showProjectSearch(_ sender: Any?) {
         showProjectSearch()
+    }
+
+    @objc public func showFindInFile(_ sender: Any?) {
+        showFindInFile()
+    }
+
+    @objc public func showReplaceInFile(_ sender: Any?) {
+        showReplaceInFile()
+    }
+
+    @objc public func findNextInFile(_ sender: Any?) {
+        findNextInFile()
+    }
+
+    @objc public func findPreviousInFile(_ sender: Any?) {
+        findPreviousInFile()
     }
 
     @objc public func splitRight(_ sender: Any?) {
@@ -645,8 +677,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             self.workspace.focusPane(id: requestingPane.paneID)
             self.requestDefinition()
         }
-        paneVC.onKeyEventInterceptor = { [weak self] _, event in
+        paneVC.onKeyEventInterceptor = { [weak self] pane, event in
             guard let self else { return false }
+            if event.keyCode == 53 && pane.isFindBarVisible {
+                pane.hideFindBar()
+                return true
+            }
             if self.completionPopupController.isVisible {
                 switch event.keyCode {
                 case 126:
