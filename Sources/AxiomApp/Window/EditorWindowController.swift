@@ -12,7 +12,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public let sidebarContainerViewController: SidebarContainerViewController
     public let splitContainerViewController: SplitContainerViewController
     public let terminalPanelController: TerminalPanelViewController
+    public var workspaceSessionID: String
+    public var sessionStore: WorkspaceSessionStore
     public var onWindowWillClose: ((EditorWindowController) -> Void)?
+
+    public var isSidebarVisible: Bool {
+        !sidebarSplitItem.isCollapsed
+    }
 
     public var isTerminalVisible: Bool {
         !terminalSplitItem.isCollapsed
@@ -71,9 +77,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     private var hoverGeneration: UInt64 = 0
     private var definitionGeneration: UInt64 = 0
     private var suppressCompletionDismissOnNextSelectionChange = false
+    private var pendingSessionSaveWorkItem: DispatchWorkItem?
+    private var isRestoringSession = false
+    private var isInitializing = true
 
-    public init(workspace: WorkspaceController = WorkspaceController()) {
+    public init(
+        workspace: WorkspaceController = WorkspaceController(),
+        workspaceSessionID: String = UUID().uuidString,
+        sessionStore: WorkspaceSessionStore = WorkspaceSessionStore()
+    ) {
         self.workspace = workspace
+        self.workspaceSessionID = workspaceSessionID
+        self.sessionStore = sessionStore
         let initialRect = NSRect(origin: .zero, size: Self.defaultWindowSize)
 
         self.sidebarContainerViewController = SidebarContainerViewController()
@@ -161,6 +176,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
         syncActiveTabUI()
         syncWorkspaceUI()
+        isInitializing = false
     }
 
     @available(*, unavailable)
@@ -202,6 +218,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     public func toggleSidebar() {
         sidebarSplitItem.isCollapsed.toggle()
+        scheduleDebouncedSessionSave()
     }
 
     public func toggleTerminal() {
@@ -228,6 +245,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
         }
         terminalPanelController.focusTerminal()
+        scheduleDebouncedSessionSave()
     }
 
     public func hideTerminal() {
@@ -235,6 +253,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             terminalSplitItem.isCollapsed = true
         }
         activePaneViewController?.focusEditor()
+        scheduleDebouncedSessionSave()
     }
 
     public func newTerminalTab() {
@@ -250,6 +269,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         }
         terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
         terminalPanelController.focusTerminal()
+        scheduleDebouncedSessionSave()
     }
 
     public func closeTerminalTab() {
@@ -261,6 +281,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             sidebarSplitItem.isCollapsed = false
         }
         sidebarContainerViewController.showExplorer()
+        scheduleDebouncedSessionSave()
     }
 
     public func showProjectSearch() {
@@ -269,6 +290,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         }
         let prefill = singleLineSelectionText()
         sidebarContainerViewController.showSearch(prefill: prefill)
+        scheduleDebouncedSessionSave()
     }
 
     public func showFindInFile() {
@@ -614,6 +636,99 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         activePaneViewController?.editorView.resetZoom()
     }
 
+    public func saveWorkspaceSessionNow() {
+        pendingSessionSaveWorkItem?.cancel()
+        pendingSessionSaveWorkItem = nil
+
+        for paneID in splitContainerViewController.orderedPaneIDs() {
+            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
+                  paneVC.isViewLoaded
+            else {
+                continue
+            }
+            let viewport = paneVC.editorView.viewport
+            let lineHeight = max(1.0, viewport.metrics.lineHeightPoints)
+            let topLine = max(0, Int(floor(max(0, viewport.scrollOffset.y - viewport.topPadding) / lineHeight)))
+            workspace.setScrollTopLine(topLine, for: paneVC.editorView.controller)
+        }
+
+        let sidebarFrameWidth = sidebarContainerViewController.isViewLoaded
+            ? sidebarContainerViewController.view.frame.width
+            : FileTreeSidebarViewController.defaultWidth
+        let sidebarWidth = Double(sidebarFrameWidth > 0 ? sidebarFrameWidth : FileTreeSidebarViewController.defaultWidth)
+
+        let terminalFrameHeight = terminalPanelController.isViewLoaded
+            ? terminalPanelController.view.frame.height
+            : TerminalPanelViewController.defaultHeight
+        let terminalHeight = Double(terminalFrameHeight > 0 ? terminalFrameHeight : TerminalPanelViewController.defaultHeight)
+
+        let snapshot = workspace.makeSessionSnapshot(
+            sessionID: workspaceSessionID,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth,
+            terminalVisible: isTerminalVisible,
+            terminalHeight: terminalHeight
+        )
+        try? sessionStore.save(snapshot)
+    }
+
+    public func applyRestoredSession(_ snapshot: WorkspaceSessionSnapshot) {
+        isRestoringSession = true
+        defer { isRestoringSession = false }
+
+        pendingSessionSaveWorkItem?.cancel()
+        pendingSessionSaveWorkItem = nil
+        workspaceSessionID = snapshot.sessionID
+
+        workspace.restore(from: snapshot)
+        rebuildSplitContainer(matching: workspace.splitTree)
+
+        sidebarSplitItem.isCollapsed = !snapshot.sidebarVisible
+        if snapshot.sidebarVisible {
+            let clampedWidth = min(
+                max(CGFloat(snapshot.sidebarWidth), FileTreeSidebarViewController.minimumWidth),
+                FileTreeSidebarViewController.maximumWidth
+            )
+            splitViewController.splitView.setPosition(clampedWidth, ofDividerAt: 0)
+        }
+
+        terminalSplitItem.isCollapsed = !snapshot.terminalVisible
+        if snapshot.terminalVisible {
+            let desiredHeight = max(CGFloat(snapshot.terminalHeight), TerminalPanelViewController.minimumHeight)
+            let totalHeight = editorTerminalSplitViewController.splitView.bounds.height
+            if totalHeight > desiredHeight + 120 {
+                editorTerminalSplitViewController.splitView.setPosition(
+                    totalHeight - desiredHeight,
+                    ofDividerAt: 0
+                )
+            }
+            if !terminalPanelController.hasActiveSessions {
+                terminalPanelController.createNewSession(workingDirectory: workspace.rootURL)
+            }
+        }
+
+        syncWorkspaceUI()
+        syncActiveTabUI()
+
+        for paneID in splitContainerViewController.orderedPaneIDs() {
+            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
+                  paneVC.isViewLoaded
+            else {
+                continue
+            }
+            let controller = paneVC.editorView.controller
+            let topLine = workspace.scrollTopLine(for: controller)
+            if topLine > 0 {
+                let rope = controller.document.rope
+                let clampedLine = min(topLine, max(0, rope.lineCount - 1))
+                let offset = rope.byteOffset(for: TextPoint(line: clampedLine, utf8Column: 0))
+                paneVC.editorView.reveal(byteRange: offset..<offset, select: false)
+            }
+        }
+
+        activePaneViewController?.focusEditor()
+    }
+
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         for pane in workspace.panes {
             for (index, tab) in pane.tabs.enumerated() where tab.document.isDirty {
@@ -627,6 +742,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     }
 
     public func windowWillClose(_ notification: Notification) {
+        saveWorkspaceSessionNow()
         dismissIntelligencePopups()
         quickOpenController.close()
         terminalPanelController.shutdownAllSessions()
@@ -637,7 +753,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     private func splitActivePane(orientation: NSUserInterfaceLayoutOrientation) {
         dismissIntelligencePopups()
         let sourcePaneID = workspace.activePaneID
-        let newPaneID = workspace.splitActivePane()
+        let newPaneID = workspace.splitActivePane(orientation: orientation)
         splitContainerViewController.splitLeaf(
             paneID: sourcePaneID,
             newPaneID: newPaneID,
@@ -645,6 +761,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
         activePaneViewController?.focusEditor()
         syncWindowMetadata()
+        scheduleDebouncedSessionSave()
     }
 
     private func openSearchMatch(_ match: SearchMatch) {
@@ -824,6 +941,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         dismissIntelligencePopups()
         splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
+        scheduleDebouncedSessionSave()
     }
 
     private func syncWorkspaceUI() {
@@ -836,6 +954,65 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
         splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
+        scheduleDebouncedSessionSave()
+    }
+
+    private func scheduleDebouncedSessionSave() {
+        guard !isInitializing, !isRestoringSession else { return }
+        pendingSessionSaveWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.saveWorkspaceSessionNow()
+        }
+        pendingSessionSaveWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+    }
+
+    private func rebuildSplitContainer(matching targetTree: EditorSplitNode) {
+        let existingIDs = splitContainerViewController.orderedPaneIDs()
+        guard let anchorID = existingIDs.first else { return }
+        for paneID in existingIDs.dropFirst() {
+            _ = splitContainerViewController.removeLeaf(paneID: paneID)
+        }
+
+        guard let firstTargetLeaf = leftmostLeafID(in: targetTree) else { return }
+        if firstTargetLeaf != anchorID {
+            splitContainerViewController.splitLeaf(
+                paneID: anchorID,
+                newPaneID: firstTargetLeaf,
+                orientation: .vertical
+            )
+            _ = splitContainerViewController.removeLeaf(paneID: anchorID)
+        }
+
+        replaySplits(of: targetTree)
+    }
+
+    private func leftmostLeafID(in node: EditorSplitNode) -> UUID? {
+        switch node {
+        case .leaf(let paneID):
+            return paneID
+        case .split(_, _, let first, _):
+            return leftmostLeafID(in: first)
+        }
+    }
+
+    private func replaySplits(of node: EditorSplitNode) {
+        switch node {
+        case .leaf:
+            return
+        case .split(_, let orientation, let first, let second):
+            if let leftLeaf = leftmostLeafID(in: first),
+               let rightLeaf = leftmostLeafID(in: second)
+            {
+                splitContainerViewController.splitLeaf(
+                    paneID: leftLeaf,
+                    newPaneID: rightLeaf,
+                    orientation: orientation
+                )
+                replaySplits(of: first)
+                replaySplits(of: second)
+            }
+        }
     }
 
     private func syncWindowMetadata() {
