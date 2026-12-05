@@ -176,6 +176,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
+        let findInProjectItem = NSMenuItem(
+            title: "Find in Project…",
+            action: #selector(EditorWindowController.showProjectSearch(_:)),
+            keyEquivalent: "F"
+        )
+        findInProjectItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(findInProjectItem)
+        editMenu.addItem(.separator())
         let completeItem = NSMenuItem(
             title: "Complete",
             action: #selector(EditorWindowController.triggerCompletion(_:)),
@@ -223,15 +231,54 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(
+            withTitle: "Explorer",
+            action: #selector(EditorWindowController.showExplorerSidebar(_:)),
+            keyEquivalent: "1"
+        )
+        viewMenu.addItem(
+            withTitle: "Search",
+            action: #selector(EditorWindowController.showProjectSearch(_:)),
+            keyEquivalent: ""
+        )
+        viewMenu.addItem(
             withTitle: "Toggle Sidebar",
             action: #selector(EditorWindowController.toggleSidebar(_:)),
             keyEquivalent: "b"
         )
+        viewMenu.addItem(.separator())
         viewMenu.addItem(
-            withTitle: "Toggle File Tree",
-            action: #selector(EditorWindowController.toggleSidebar(_:)),
-            keyEquivalent: "1"
+            withTitle: "Split Right",
+            action: #selector(EditorWindowController.splitRight(_:)),
+            keyEquivalent: "d"
         )
+        let splitDownItem = NSMenuItem(
+            title: "Split Down",
+            action: #selector(EditorWindowController.splitDown(_:)),
+            keyEquivalent: "D"
+        )
+        splitDownItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(splitDownItem)
+        let closePaneItem = NSMenuItem(
+            title: "Close Pane",
+            action: #selector(EditorWindowController.closeActivePane(_:)),
+            keyEquivalent: "W"
+        )
+        closePaneItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(closePaneItem)
+        let focusNextPaneItem = NSMenuItem(
+            title: "Focus Next Pane",
+            action: #selector(EditorWindowController.focusNextPane(_:)),
+            keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        )
+        focusNextPaneItem.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(focusNextPaneItem)
+        let focusPreviousPaneItem = NSMenuItem(
+            title: "Focus Previous Pane",
+            action: #selector(EditorWindowController.focusPreviousPane(_:)),
+            keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        )
+        focusPreviousPaneItem.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(focusPreviousPaneItem)
         viewMenu.addItem(.separator())
         let nextTabItem = NSMenuItem(
             title: "Next Tab",
