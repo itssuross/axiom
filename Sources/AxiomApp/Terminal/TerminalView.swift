@@ -7,17 +7,25 @@ import Metal
 import QuartzCore
 
 @MainActor
-public final class TerminalView: NSView {
+public final class TerminalView: NSView, NSUserInterfaceValidations {
+    private struct Selection {
+        let range: TerminalSelectionRange
+        let isAlternateScreen: Bool
+    }
+
+    private static let padding: CGFloat = 8.0
+
     public var session: PTYSession? {
         didSet {
             if oldValue === session {
                 return
             }
             oldValue?.onOutput = nil
-            scrollbackOffset = 0
+            clearSelection()
             scrollAccumulatorY = 0
             lastSyncedGridSize = nil
             if let session {
+                session.scrollToBottom()
                 session.onOutput = { [weak self] in
                     Task { @MainActor [weak self] in
                         self?.handleSessionOutput()
@@ -41,11 +49,15 @@ public final class TerminalView: NSView {
     public var onSessionOutput: (() -> Void)?
     public var onOpenFileLocation: ((FileLineLocation) -> Void)?
 
-    public private(set) var scrollbackOffset: Int = 0
+    public var scrollbackOffset: Int {
+        session?.viewportScrollOffset ?? 0
+    }
 
     private var renderer: MetalTerminalRenderer?
     private var needsRender: Bool = false
     private var scrollAccumulatorY: CGFloat = 0
+    private var selection: Selection?
+    private var selectionAnchor: Selection?
     private var lastSyncedGridSize: (columns: Int, rows: Int)?
 
     public init(
@@ -86,6 +98,10 @@ public final class TerminalView: NSView {
         layer as? CAMetalLayer
     }
 
+    private var lineHeight: CGFloat {
+        max(1.0, renderer?.metrics.lineHeightPoints ?? 16.0)
+    }
+
     private var currentBackingScale: CGFloat {
         window?.backingScaleFactor ?? renderer?.metrics.backingScaleFactor ?? 2.0
     }
@@ -116,18 +132,41 @@ public final class TerminalView: NSView {
             text,
             bracketedPasteEnabled: snapshot.bracketedPasteEnabled
         )
-        scrollbackOffset = 0
-        scrollAccumulatorY = 0
-        session.write(encoded)
-        requestRender()
+        sendInput(encoded, to: session)
     }
 
     public func clearTerminal() {
         guard let session else { return }
-        scrollbackOffset = 0
-        scrollAccumulatorY = 0
-        session.write(Data([0x0C]))
-        requestRender()
+        sendInput(Data([0x0C]), to: session)
+    }
+
+    public func selectedText() -> String? {
+        guard let session, let selection else { return nil }
+        let range = selection.range
+        guard let rows = session.selectionRows(
+            range.startRow...range.endRow,
+            isAlternateScreen: selection.isAlternateScreen
+        ) else { return nil }
+
+        let lines = rows.enumerated().map { index, cells in
+            let columns = range.columns(in: range.startRow + index, columnCount: cells.count)
+            var text = ""
+            for cell in cells[columns] where cell.width > 0 {
+                text.unicodeScalars.append(cell.scalar)
+            }
+            while text.last?.isWhitespace == true {
+                text.removeLast()
+            }
+            return text
+        }
+        let text = lines.joined(separator: "\n")
+        return text.isEmpty ? nil : text
+    }
+
+    @objc public func copy(_ sender: Any?) {
+        guard let text = selectedText() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     @objc public func paste(_ sender: Any?) {
@@ -136,6 +175,26 @@ public final class TerminalView: NSView {
 
     @objc public func clearTerminal(_ sender: Any?) {
         clearTerminal()
+    }
+
+    @objc public func clearScrollback() {
+        session?.clearScrollback()
+        scrollAccumulatorY = 0
+        clearSelection()
+        requestRender()
+    }
+
+    public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)):
+            return selectedText() != nil
+        case #selector(paste(_:)):
+            return session != nil && NSPasteboard.general.availableType(from: [.string]) != nil
+        case #selector(clearTerminal(_:)):
+            return session != nil
+        default:
+            return true
+        }
     }
 
     public func requestRender() {
@@ -186,25 +245,102 @@ public final class TerminalView: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        if event.modifierFlags.contains(.command) {
-            let localPoint = convert(event.locationInWindow, from: nil)
-            if let location = fileLineLocation(at: localPoint) {
-                onOpenFileLocation?(location)
-            }
+        clearSelection()
+        requestRender()
+
+        let point = convert(event.locationInWindow, from: nil)
+        if event.modifierFlags.contains(.command), let location = fileLineLocation(at: point) {
+            onOpenFileLocation?(location)
+            return
+        }
+
+        guard let snapshot = session?.viewportSnapshot(),
+              let target = selectionAt(point, clickCount: event.clickCount, snapshot: snapshot)
+        else { return }
+        selectionAnchor = target
+        if event.clickCount > 1 {
+            selection = target
         }
     }
 
-    public func fileLineLocation(at localPoint: NSPoint) -> FileLineLocation? {
-        guard let session else { return nil }
-        let lineHeight = max(1.0, renderer?.metrics.lineHeightPoints ?? 16.0)
-        let padding: CGFloat = 8.0
-        // NSView uses bottom-left origin while MetalTerminalRenderer lays out rows top-down from padding.
-        let topDownY = bounds.height - localPoint.y
-        let rowIndex = Int(floor((topDownY - padding) / lineHeight))
-        let snapshot = session.snapshot(scrollbackOffset: scrollbackOffset)
-        guard snapshot.cells.indices.contains(rowIndex) else {
-            return nil
+    public override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let anchor = selectionAnchor,
+              let snapshot = session?.viewportSnapshot(),
+              anchor.isAlternateScreen == snapshot.isAlternateScreen,
+              let target = selectionAt(point, clickCount: event.clickCount, snapshot: snapshot)
+        else { return }
+
+        let first = anchor.range
+        let last = target.range
+        let firstStart = (first.startRow, first.startCol)
+        let lastStart = (last.startRow, last.startCol)
+        let firstEnd = (first.endRow, first.endCol)
+        let lastEnd = (last.endRow, last.endCol)
+        let start = firstStart <= lastStart ? firstStart : lastStart
+        let end = firstEnd >= lastEnd ? firstEnd : lastEnd
+        selection = Selection(
+            range: TerminalSelectionRange(startRow: start.0, startCol: start.1, endRow: end.0, endCol: end.1),
+            isAlternateScreen: anchor.isAlternateScreen
+        )
+        requestRender()
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        selectionAnchor = nil
+    }
+
+    private func selectionAt(
+        _ point: NSPoint,
+        clickCount: Int,
+        snapshot: TerminalSnapshot
+    ) -> Selection? {
+        let row = max(0, min(snapshot.cells.count - 1, viewportRow(at: point)))
+        guard snapshot.cells.indices.contains(row) else { return nil }
+        let cells = snapshot.cells[row]
+        guard !cells.isEmpty else { return nil }
+
+        let cellWidth = max(1.0, renderer?.metrics.cellWidthPoints ?? 8.0)
+        let column = Int(floor((point.x - bounds.minX - Self.padding) / cellWidth))
+        var first = max(0, min(cells.count - 1, column))
+        if first > 0 && cells[first].width == 0 {
+            first -= 1
         }
+        var last = first
+
+        if clickCount >= 3 {
+            first = 0
+            last = cells.count - 1
+        } else if clickCount == 2 {
+            let isSpace = CharacterSet.whitespacesAndNewlines.contains(cells[first].scalar)
+            while first > 0 && Self.isPartOfWord(cells[first - 1], isSpace: isSpace) {
+                first -= 1
+            }
+            while last < cells.count - 1 && Self.isPartOfWord(cells[last + 1], isSpace: isSpace) {
+                last += 1
+            }
+        }
+
+        // Negative rows address history relative to the top row of the live grid.
+        let relativeRow = row - snapshot.viewportScrollOffset
+        return Selection(
+            range: TerminalSelectionRange(startRow: relativeRow, startCol: first, endRow: relativeRow, endCol: last),
+            isAlternateScreen: snapshot.isAlternateScreen
+        )
+    }
+
+    private static func isPartOfWord(_ cell: TerminalCell, isSpace: Bool) -> Bool {
+        cell.width == 0 || CharacterSet.whitespacesAndNewlines.contains(cell.scalar) == isSpace
+    }
+
+    private func viewportRow(at point: NSPoint) -> Int {
+        Int(floor((bounds.maxY - point.y - Self.padding) / lineHeight))
+    }
+
+    public func fileLineLocation(at localPoint: NSPoint) -> FileLineLocation? {
+        guard let snapshot = session?.viewportSnapshot() else { return nil }
+        let rowIndex = viewportRow(at: localPoint)
+        guard snapshot.cells.indices.contains(rowIndex) else { return nil }
 
         var rowText = ""
         rowText.reserveCapacity(snapshot.cells[rowIndex].count)
@@ -214,42 +350,7 @@ public final class TerminalView: NSView {
         return WorkspaceTaskResolver.extractFileLineLocation(from: rowText)
     }
 
-    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else {
-            return super.performKeyEquivalent(with: event)
-        }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // Intercept terminal-local Cmd shortcuts while letting all other menu shortcuts route normally.
-        if flags == .command {
-            let key = event.charactersIgnoringModifiers?.lowercased()
-            if key == "v" {
-                pasteFromClipboard()
-                return true
-            }
-            if key == "k" {
-                clearTerminal()
-                return true
-            }
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
     public override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command {
-            let key = event.charactersIgnoringModifiers?.lowercased()
-            if key == "v" {
-                pasteFromClipboard()
-                return
-            }
-            if key == "k" {
-                clearTerminal()
-                return
-            }
-            super.keyDown(with: event)
-            return
-        }
-
         guard let encoded = TerminalKeyEncoder.encodeKey(
             keyCode: event.keyCode,
             characters: event.characters,
@@ -260,46 +361,59 @@ public final class TerminalView: NSView {
             return
         }
 
-        scrollbackOffset = 0
-        scrollAccumulatorY = 0
-        session?.write(encoded)
+        if let session {
+            sendInput(encoded, to: session)
+        }
+    }
+
+    public override func insertText(_ insertString: Any) {
+        let text = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
+        guard let session, let text, !text.isEmpty else { return }
+        sendInput(Data(text.utf8), to: session)
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        guard let session else { return }
-        let lineHeight = max(1.0, renderer?.metrics.lineHeightPoints ?? 16.0)
+        guard let session, !session.isAlternateScreen else {
+            scrollAccumulatorY = 0
+            return
+        }
         let deltaLines: Int
 
         if event.hasPreciseScrollingDeltas {
-            scrollAccumulatorY += event.scrollingDeltaY
-            let wholeLines = Int(scrollAccumulatorY / lineHeight)
-            if wholeLines == 0 {
-                return
+            if event.phase == .began {
+                scrollAccumulatorY = 0
             }
-            scrollAccumulatorY -= CGFloat(wholeLines) * lineHeight
-            deltaLines = wholeLines
+            scrollAccumulatorY += event.scrollingDeltaY
+            deltaLines = Int(scrollAccumulatorY / lineHeight)
+            scrollAccumulatorY -= CGFloat(deltaLines) * lineHeight
         } else {
+            scrollAccumulatorY = 0
             let raw = event.scrollingDeltaY
             guard raw != 0 else { return }
             deltaLines = raw > 0 ? max(1, Int(round(raw))) : min(-1, Int(round(raw)))
         }
 
-        let maxScrollback = session.snapshot(scrollbackOffset: 0).scrollbackCount
-        let updated = max(0, min(maxScrollback, scrollbackOffset + deltaLines))
-        if updated != scrollbackOffset {
-            scrollbackOffset = updated
-            requestRender()
-        }
+        guard deltaLines != 0 else { return }
+        session.scrollViewport(byDeltaLines: deltaLines)
+        requestRender()
+    }
+
+    private func sendInput(_ data: Data, to session: PTYSession) {
+        session.scrollToBottom()
+        scrollAccumulatorY = 0
+        clearSelection()
+        session.write(data)
+        requestRender()
+    }
+
+    private func clearSelection() {
+        selection = nil
+        selectionAnchor = nil
     }
 
     private func handleSessionOutput() {
-        if let session {
-            if scrollbackOffset > 0 {
-                let maxScrollback = session.snapshot(scrollbackOffset: 0).scrollbackCount
-                scrollbackOffset = min(scrollbackOffset, maxScrollback)
-            }
-        } else {
-            scrollbackOffset = 0
+        if let selection = selection ?? selectionAnchor, selection.isAlternateScreen != session?.isAlternateScreen {
+            clearSelection()
         }
         onSessionOutput?()
         requestRender()
@@ -319,6 +433,7 @@ public final class TerminalView: NSView {
             return
         }
         lastSyncedGridSize = dims
+        clearSelection()
         session.resize(columns: dims.columns, rows: dims.rows)
     }
 
@@ -339,7 +454,7 @@ public final class TerminalView: NSView {
 
         let snapshot: TerminalSnapshot
         if let session {
-            snapshot = session.snapshot(scrollbackOffset: scrollbackOffset)
+            snapshot = session.viewportSnapshot()
         } else {
             let dims = currentGridDimensions()
             let emptyGrid = TerminalGrid(columns: dims.columns, rows: dims.rows)
@@ -354,14 +469,29 @@ public final class TerminalView: NSView {
             )
         }
 
+        let offset = snapshot.viewportScrollOffset
+        let visibleSelection: TerminalSelectionRange?
+        if let selection, selection.isAlternateScreen == snapshot.isAlternateScreen,
+           selection.range.startRow >= -snapshot.scrollbackCount {
+            let range = selection.range
+            visibleSelection = TerminalSelectionRange(
+                startRow: range.startRow + offset,
+                startCol: range.startCol,
+                endRow: range.endRow + offset,
+                endCol: range.endCol
+            )
+        } else {
+            visibleSelection = nil
+        }
         let isFocused = window?.firstResponder === self
         renderer.render(
             snapshot: snapshot,
-            scrollbackOffset: scrollbackOffset,
+            scrollbackOffset: offset,
             theme: theme,
             viewportSize: bounds.size,
             backingScaleFactor: currentBackingScale,
-            showCursor: isFocused && scrollbackOffset == 0,
+            showCursor: isFocused && offset == 0,
+            selection: visibleSelection,
             in: metalLayer
         )
     }
