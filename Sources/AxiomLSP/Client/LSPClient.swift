@@ -18,6 +18,55 @@ public actor LSPClient {
         let targetSelectionRange: LSPRange
     }
 
+    private struct WireDocumentSymbol: Decodable {
+        let name: String
+        let detail: String?
+        let kind: Int
+        let range: LSPRange
+        let selectionRange: LSPRange
+        let children: [WireDocumentSymbol]?
+    }
+
+    private struct WireSymbolLocation: Decodable {
+        let uri: String
+        let range: LSPRange?
+    }
+
+    private struct WireSymbolInformation: Decodable {
+        let name: String
+        let kind: Int
+        let location: WireSymbolLocation
+        let containerName: String?
+    }
+
+    private struct WireCommand: Decodable {
+        let title: String
+        let command: String
+        let arguments: [JSONValue]?
+    }
+
+    private struct WireVersionedTextDocumentIdentifier: Decodable {
+        let uri: String
+    }
+
+    private struct WireTextDocumentEdit: Decodable {
+        let textDocument: WireVersionedTextDocumentIdentifier
+        let edits: [LSPTextEdit]
+    }
+
+    private struct WireWorkspaceEdit: Decodable {
+        let changes: [String: [LSPTextEdit]]?
+        let documentChanges: [JSONValue]?
+    }
+
+    private struct WireCodeAction: Decodable {
+        let title: String
+        let kind: String?
+        let isPreferred: Bool?
+        let edit: WireWorkspaceEdit?
+        let command: WireCommand?
+    }
+
     public let spec: LSPServerSpec
     public private(set) var capabilities: LSPServerCapabilities?
 
@@ -98,6 +147,32 @@ public actor LSPClient {
                     ]),
                     "definition": .object([
                         "linkSupport": .bool(true),
+                    ]),
+                    "documentSymbol": .object([
+                        "hierarchicalDocumentSymbolSupport": .bool(true),
+                    ]),
+                    "codeAction": .object([
+                        "codeActionLiteralSupport": .object([
+                            "codeActionKind": .object([
+                                "valueSet": .array([
+                                    .string(""),
+                                    .string("quickfix"),
+                                    .string("refactor"),
+                                    .string("refactor.extract"),
+                                    .string("refactor.inline"),
+                                    .string("refactor.rewrite"),
+                                    .string("source"),
+                                    .string("source.organizeImports"),
+                                    .string("source.fixAll"),
+                                ]),
+                            ]),
+                        ]),
+                        "isPreferredSupport": .bool(true),
+                    ]),
+                ]),
+                "workspace": .object([
+                    "symbol": .object([
+                        "dynamicRegistration": .bool(false),
                     ]),
                 ]),
             ]),
@@ -255,6 +330,116 @@ public actor LSPClient {
             return links.map { LSPLocation(uri: $0.targetUri, range: $0.targetSelectionRange) }
         }
         throw LSPClientError.invalidResponse
+    }
+
+    public func documentSymbols(uri: String) async throws -> [LSPDocumentSymbol] {
+        let result = try await sendRequest(
+            method: "textDocument/documentSymbol",
+            params: .object([
+                "textDocument": .object(["uri": .string(uri)]),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return []
+        }
+        // Hierarchical DocumentSymbol items require selectionRange, whereas legacy
+        // SymbolInformation items carry a location object instead.
+        if let hierarchical = try? decodeValue([WireDocumentSymbol].self, from: result) {
+            var flattened: [LSPDocumentSymbol] = []
+            for symbol in hierarchical {
+                flattenDocumentSymbol(symbol, containerName: nil, depth: 0, into: &flattened)
+            }
+            return flattened
+        }
+        if let flat = try? decodeValue([WireSymbolInformation].self, from: result) {
+            let zeroRange = LSPRange(
+                start: LSPPosition(line: 0, character: 0),
+                end: LSPPosition(line: 0, character: 0)
+            )
+            return flat.map { item in
+                let symbolRange = item.location.range ?? zeroRange
+                return LSPDocumentSymbol(
+                    name: item.name,
+                    detail: nil,
+                    kind: LSPSymbolKind(rawValue: item.kind) ?? .variable,
+                    range: symbolRange,
+                    selectionRange: symbolRange,
+                    containerName: item.containerName,
+                    depth: 0
+                )
+            }
+        }
+        throw LSPClientError.invalidResponse
+    }
+
+    public func workspaceSymbols(query: String) async throws -> [LSPWorkspaceSymbol] {
+        let result = try await sendRequest(
+            method: "workspace/symbol",
+            params: .object([
+                "query": .string(query),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return []
+        }
+        guard let items = try? decodeValue([WireSymbolInformation].self, from: result) else {
+            throw LSPClientError.invalidResponse
+        }
+        let zeroRange = LSPRange(
+            start: LSPPosition(line: 0, character: 0),
+            end: LSPPosition(line: 0, character: 0)
+        )
+        return items.map { item in
+            LSPWorkspaceSymbol(
+                name: item.name,
+                kind: LSPSymbolKind(rawValue: item.kind) ?? .variable,
+                uri: item.location.uri,
+                range: item.location.range ?? zeroRange,
+                containerName: item.containerName
+            )
+        }
+    }
+
+    public func codeActions(
+        uri: String,
+        range: LSPRange,
+        diagnostics: [LSPDiagnostic] = []
+    ) async throws -> [LSPCodeAction] {
+        let encodedDiagnostics = try diagnostics.map(encodeValue)
+        let result = try await sendRequest(
+            method: "textDocument/codeAction",
+            params: .object([
+                "textDocument": .object(["uri": .string(uri)]),
+                "range": encodeRange(range),
+                "context": .object([
+                    "diagnostics": .array(encodedDiagnostics),
+                ]),
+            ]),
+            requireInitialized: true
+        )
+        if result.isNull {
+            return []
+        }
+        guard let entries = result.arrayValue else {
+            throw LSPClientError.invalidResponse
+        }
+        return try entries.map(parseCodeActionEntry)
+    }
+
+    public func executeCommand(command: String, argumentsJSON: [String]?) async throws {
+        var params: [String: JSONValue] = [
+            "command": .string(command),
+        ]
+        if let argumentsJSON {
+            params["arguments"] = .array(argumentsJSON.map(decodeArgumentJSON))
+        }
+        _ = try await sendRequest(
+            method: "workspace/executeCommand",
+            params: .object(params),
+            requireInitialized: true
+        )
     }
 
     private func sendShutdownWithTimeout(milliseconds: UInt64) async throws -> JSONValue {
@@ -430,5 +615,112 @@ public actor LSPClient {
     private func decodeValue<T: Decodable>(_ type: T.Type, from value: JSONValue) throws -> T {
         let data = try JSONEncoder().encode(value)
         return try JSONDecoder().decode(type, from: data)
+    }
+
+    private func encodeValue<T: Encodable>(_ value: T) throws -> JSONValue {
+        let data = try JSONEncoder().encode(value)
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    private func encodeRange(_ range: LSPRange) -> JSONValue {
+        .object([
+            "start": .object([
+                "line": .int(Int64(range.start.line)),
+                "character": .int(Int64(range.start.character)),
+            ]),
+            "end": .object([
+                "line": .int(Int64(range.end.line)),
+                "character": .int(Int64(range.end.character)),
+            ]),
+        ])
+    }
+
+    private func flattenDocumentSymbol(
+        _ symbol: WireDocumentSymbol,
+        containerName: String?,
+        depth: Int,
+        into output: inout [LSPDocumentSymbol]
+    ) {
+        output.append(
+            LSPDocumentSymbol(
+                name: symbol.name,
+                detail: symbol.detail,
+                kind: LSPSymbolKind(rawValue: symbol.kind) ?? .variable,
+                range: symbol.range,
+                selectionRange: symbol.selectionRange,
+                containerName: containerName,
+                depth: depth
+            )
+        )
+        if let children = symbol.children {
+            for child in children {
+                flattenDocumentSymbol(
+                    child,
+                    containerName: symbol.name,
+                    depth: depth + 1,
+                    into: &output
+                )
+            }
+        }
+    }
+
+    private func parseCodeActionEntry(_ entry: JSONValue) throws -> LSPCodeAction {
+        if entry["command"]?.stringValue != nil {
+            let command = try decodeValue(WireCommand.self, from: entry)
+            return LSPCodeAction(
+                title: command.title,
+                kind: nil,
+                isPreferred: false,
+                edit: nil,
+                commandIdentifier: command.command,
+                commandArgumentsJSON: encodeCommandArguments(command.arguments)
+            )
+        }
+
+        guard let action = try? decodeValue(WireCodeAction.self, from: entry) else {
+            throw LSPClientError.invalidResponse
+        }
+
+        let workspaceEdit = action.edit.flatMap(convertWorkspaceEdit)
+        return LSPCodeAction(
+            title: action.title,
+            kind: action.kind,
+            isPreferred: action.isPreferred ?? false,
+            edit: workspaceEdit,
+            commandIdentifier: action.command?.command,
+            commandArgumentsJSON: encodeCommandArguments(action.command?.arguments)
+        )
+    }
+
+    private func convertWorkspaceEdit(_ wireEdit: WireWorkspaceEdit) -> LSPWorkspaceEdit? {
+        var changesByURI: [String: [LSPTextEdit]] = wireEdit.changes ?? [:]
+        if let documentChanges = wireEdit.documentChanges {
+            for change in documentChanges {
+                if let textDocEdit = try? decodeValue(WireTextDocumentEdit.self, from: change) {
+                    changesByURI[textDocEdit.textDocument.uri, default: []].append(contentsOf: textDocEdit.edits)
+                }
+            }
+        }
+        guard !changesByURI.isEmpty else {
+            return nil
+        }
+        return LSPWorkspaceEdit(changesByURI: changesByURI)
+    }
+
+    private func encodeCommandArguments(_ arguments: [JSONValue]?) -> [String]? {
+        guard let arguments else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return arguments.compactMap { value in
+            guard let data = try? encoder.encode(value) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+    }
+
+    private func decodeArgumentJSON(_ raw: String) -> JSONValue {
+        if let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)) {
+            return decoded
+        }
+        return .string(raw)
     }
 }
