@@ -46,6 +46,7 @@ public struct TerminalFrameBuilder: Sendable {
         showCursor: Bool = true,
         selection: TerminalSelectionRange? = nil
     ) -> FrameInstanceData {
+        glyphAtlas.beginFrame()
         let cellWidth = metrics.cellWidthPoints
         let lineHeight = metrics.lineHeightPoints
         let scale = metrics.backingScaleFactor
@@ -159,7 +160,8 @@ public struct TerminalFrameBuilder: Sendable {
                     isBold: cell.attributes.contains(.bold),
                     isItalic: cell.attributes.contains(.italic)
                 )
-                let entry = glyphAtlas.glyph(for: key)
+                let (entry, page) = glyphAtlas.rasterizedGlyph(for: key)
+                let dimension = Float(glyphAtlas.textures[page].width)
                 guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else {
                     continue
                 }
@@ -168,16 +170,17 @@ public struct TerminalFrameBuilder: Sendable {
                 let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
                 let glyphW = CGFloat(entry.pixelWidth) / scale
                 let glyphH = CGFloat(entry.pixelHeight) / scale
-                let isColor: UInt32 = cell.scalar.properties.isEmojiPresentation ? 1 : 0
+                let isColor: UInt32 = entry.isColorGlyph ? 1 : 0
 
                 glyphs.append(
                     GlyphInstance(
                         origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                         size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                        uvMin: entry.uvMin,
-                        uvMax: entry.uvMax,
+                        uvMin: entry.uvMin * dimension,
+                        uvMax: entry.uvMax * dimension,
                         color: fg.simd,
-                        isColorGlyph: isColor
+                        isColorGlyph: isColor,
+                        atlasPage: UInt32(page)
                     )
                 )
             }
@@ -212,10 +215,11 @@ public struct TerminalFrameBuilder: Sendable {
 
         return FrameInstanceData(
             rects: rects,
-            glyphs: glyphs,
+            glyphs: glyphs.map { $0.normalized(in: glyphAtlas.textures) },
             backgroundRectCount: backgroundRects.count,
             gutterRectCount: 0,
-            textGlyphCount: glyphs.count
+            textGlyphCount: glyphs.count,
+            atlasTextures: glyphAtlas.textures
         )
     }
 
