@@ -210,6 +210,14 @@ final class SymbolAndCodeActionOverlayTests: XCTestCase {
         controller.confirmSelection()
         XCTAssertEqual(chosenAction, preferredAction)
 
+        let anchorWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+        anchorWindow.isReleasedWhenClosed = false
+        defer { anchorWindow.close() }
+        anchorWindow.makeKeyAndOrderFront(nil)
+        let anchor = anchorWindow.contentView!
+        controller.show(actions: [firstAction], relativeTo: anchor.bounds, of: anchor)
+        XCTAssertTrue(controller.isShown)
         let priorDismissCount = dismissCount
         controller.cancelOperation(nil)
         XCTAssertEqual(dismissCount, priorDismissCount + 1)
