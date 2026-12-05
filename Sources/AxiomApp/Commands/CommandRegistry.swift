@@ -225,7 +225,8 @@ public final class CommandRegistry {
         register(id: "terminal.toggle", title: "Toggle Terminal", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+J"))
         register(id: "terminal.newTab", title: "New Terminal", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Ctrl+Shift+`"))
         register(id: "terminal.closeTab", title: "Close Terminal", category: "Terminal", defaultBinding: nil)
-        register(id: "terminal.clear", title: "Clear Terminal", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+K"))
+        register(id: "terminal.clear", title: "Clear Terminal", category: "Terminal", defaultBinding: nil)
+        register(id: "terminal.clearScrollback", title: "Clear Scrollback", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+K"))
 
         register(id: "app.settings", title: "Settings…", category: "App", defaultBinding: KeystrokeBinding.parse("Cmd+,"))
     }
