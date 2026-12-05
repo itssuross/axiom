@@ -196,7 +196,9 @@ public struct FrameInstanceBuilder {
         }
 
         var backgroundRects: [RectInstance] = []
-        let sortedActiveLines = activeLines.filter { visibleRange.contains($0) }.sorted()
+        let sortedActiveLines = viewport.highlightCurrentLine
+            ? activeLines.filter { visibleRange.contains($0) }.sorted()
+            : []
         let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
         for line in sortedActiveLines where contentHighlightWidth > 0 {
             let y = CGFloat(line) * lineHeight - viewport.scrollOffset.y
