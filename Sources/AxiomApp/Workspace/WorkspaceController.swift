@@ -485,6 +485,11 @@ public final class WorkspaceController {
 
     private func restorePosition(_ cursorByteOffset: Int, scrollTopLine: Int, in editor: EditorController) {
         let rope = editor.document.rope
+        editor.document.selections = .caret(at: Self.restoredCaretOffset(cursorByteOffset, in: rope))
+        setScrollTopLine(min(scrollTopLine, rope.lineCount - 1), for: editor)
+    }
+
+    private static func restoredCaretOffset(_ cursorByteOffset: Int, in rope: Rope) -> Int {
         let bytes = rope.toString().utf8
         var offset = min(max(0, cursorByteOffset), bytes.count)
         var boundary = bytes.index(bytes.startIndex, offsetBy: offset)
@@ -492,8 +497,7 @@ public final class WorkspaceController {
             bytes.formIndex(before: &boundary)
             offset -= 1
         }
-        editor.document.selections = .caret(at: offset)
-        setScrollTopLine(min(scrollTopLine, rope.lineCount - 1), for: editor)
+        return offset
     }
 
     public func handleFileRenamed(from oldURL: URL, to newURL: URL) {
@@ -1361,7 +1365,7 @@ public final class WorkspaceController {
                     continue
                 }
 
-                let clampedOffset = min(max(savedTab.cursorByteOffset, 0), editor.document.rope.byteCount)
+                let clampedOffset = Self.restoredCaretOffset(savedTab.cursorByteOffset, in: editor.document.rope)
                 editor.document.selections = .caret(at: clampedOffset)
 
                 let maxLine = max(0, editor.document.rope.lineCount - 1)
