@@ -73,9 +73,21 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         }
     }()
     private let hoverPopoverController = HoverPopoverController()
+    private lazy var symbolPaletteController: SymbolPalettePanelController = {
+        SymbolPalettePanelController { [weak self] selection in
+            self?.handleSymbolSelection(selection)
+        }
+    }()
+    private lazy var codeActionPopoverController: CodeActionPopoverController = {
+        CodeActionPopoverController { [weak self] action in
+            self?.applyCodeAction(action)
+        }
+    }()
     private var completionGeneration: UInt64 = 0
     private var hoverGeneration: UInt64 = 0
     private var definitionGeneration: UInt64 = 0
+    private var symbolGeneration: UInt64 = 0
+    private var codeActionGeneration: UInt64 = 0
     private var suppressCompletionDismissOnNextSelectionChange = false
     private var pendingSessionSaveWorkItem: DispatchWorkItem?
     private var isRestoringSession = false
@@ -341,6 +353,94 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
         )
     }
 
+    public func showDocumentSymbols() {
+        dismissIntelligencePopups()
+        let active = workspace.activeEditor
+        guard let url = active.fileURL else {
+            symbolPaletteController.present(
+                mode: .documentSymbols([]),
+                relativeTo: window,
+                theme: workspace.theme
+            )
+            return
+        }
+
+        let manager = workspace.lspManager
+        symbolGeneration &+= 1
+        let generation = symbolGeneration
+
+        Task { [weak self] in
+            let symbols = await manager.documentSymbols(for: url)
+            await MainActor.run {
+                guard let self,
+                      self.symbolGeneration == generation,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
+                else {
+                    return
+                }
+                self.symbolPaletteController.present(
+                    mode: .documentSymbols(symbols),
+                    relativeTo: self.window,
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
+    public func showWorkspaceSymbols() {
+        dismissIntelligencePopups()
+        symbolPaletteController.present(
+            mode: .workspaceSymbols,
+            relativeTo: window,
+            workspaceManager: workspace.lspManager,
+            workspaceRootURL: workspace.rootURL,
+            theme: workspace.theme
+        )
+    }
+
+    public func showCodeActions() {
+        dismissIntelligencePopups()
+        guard let activePane = activePaneViewController else { return }
+        let active = workspace.activeEditor
+        guard let url = active.fileURL else {
+            codeActionPopoverController.show(
+                actions: [],
+                relativeTo: activePane.editorView.primaryCaretViewRect(),
+                of: activePane.editorView,
+                theme: workspace.theme
+            )
+            return
+        }
+
+        let targetPaneID = activePane.paneID
+        let range = workspace.currentLSPSelectionRange(in: activePane.editorView)
+        let diagnostics = workspace.diagnosticsAtPrimaryCaret(in: activePane.editorView)
+        let manager = workspace.lspManager
+
+        codeActionGeneration &+= 1
+        let generation = codeActionGeneration
+
+        Task { [weak self] in
+            let actions = await manager.codeActions(for: url, range: range, diagnostics: diagnostics)
+            await MainActor.run {
+                guard let self,
+                      self.codeActionGeneration == generation,
+                      self.workspace.activePaneID == targetPaneID,
+                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL,
+                      let pane = self.activePaneViewController
+                else {
+                    return
+                }
+                self.codeActionPopoverController.show(
+                    actions: actions,
+                    relativeTo: pane.editorView.primaryCaretViewRect(),
+                    of: pane.editorView,
+                    theme: self.workspace.theme
+                )
+            }
+        }
+    }
+
     public func splitRight() {
         splitActivePane(orientation: .vertical)
     }
@@ -455,6 +555,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
 
     @objc public func showQuickOpen(_ sender: Any?) {
         showQuickOpen()
+    }
+
+    @objc public func showDocumentSymbols(_ sender: Any?) {
+        showDocumentSymbols()
+    }
+
+    @objc public func showWorkspaceSymbols(_ sender: Any?) {
+        showWorkspaceSymbols()
+    }
+
+    @objc public func showCodeActions(_ sender: Any?) {
+        showCodeActions()
     }
 
     @objc public func showExplorerSidebar(_ sender: Any?) {
@@ -744,6 +856,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     public func windowWillClose(_ notification: Notification) {
         saveWorkspaceSessionNow()
         dismissIntelligencePopups()
+        symbolPaletteController.dismiss()
+        codeActionPopoverController.dismiss()
         quickOpenController.close()
         terminalPanelController.shutdownAllSessions()
         workspace.shutdownLSP()
@@ -807,6 +921,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             guard let self else { return }
             guard changedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
+            self.codeActionPopoverController.dismiss()
             if self.suppressCompletionDismissOnNextSelectionChange {
                 self.suppressCompletionDismissOnNextSelectionChange = false
             } else if self.completionPopupController.isVisible {
@@ -821,6 +936,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
             }
             guard editedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
+            self.codeActionPopoverController.dismiss()
             if self.completionPopupController.isVisible {
                 self.suppressCompletionDismissOnNextSelectionChange = true
                 let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
@@ -864,6 +980,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
                 default:
                     return false
                 }
+            }
+            if self.codeActionPopoverController.isShown {
+                switch event.keyCode {
+                case 126:
+                    self.codeActionPopoverController.moveSelection(delta: -1)
+                    return true
+                case 125:
+                    self.codeActionPopoverController.moveSelection(delta: 1)
+                    return true
+                case 36, 76:
+                    self.codeActionPopoverController.confirmSelection()
+                    return true
+                case 53:
+                    self.codeActionPopoverController.dismiss()
+                    return true
+                default:
+                    return false
+                }
+            }
+            if self.symbolPaletteController.isPresented && event.keyCode == 53 {
+                self.symbolPaletteController.dismiss()
+                return true
             }
             if self.hoverPopoverController.isShown && event.keyCode == 53 {
                 self.hoverPopoverController.dismiss()
@@ -1048,8 +1186,51 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate 
     private func dismissIntelligencePopups() {
         completionGeneration &+= 1
         hoverGeneration &+= 1
+        symbolGeneration &+= 1
+        codeActionGeneration &+= 1
         completionPopupController.dismiss()
         hoverPopoverController.dismiss()
+        codeActionPopoverController.dismiss()
+    }
+
+    private func handleSymbolSelection(_ selection: SymbolPalettePanelController.SelectionResult) {
+        switch selection {
+        case .documentSymbol(let symbol):
+            guard let pane = activePaneViewController else { return }
+            pane.editorView.reveal(
+                line: symbol.selectionRange.start.line,
+                character: symbol.selectionRange.start.character
+            )
+            pane.focusEditor()
+        case .workspaceSymbol(let symbol):
+            guard let targetURL = LSPURI.toFileURL(symbol.uri) else { return }
+            if workspace.activeEditor.fileURL?.standardizedFileURL != targetURL.standardizedFileURL {
+                openFile(at: targetURL)
+            }
+            guard let pane = activePaneViewController else { return }
+            pane.editorView.reveal(
+                line: symbol.range.start.line,
+                character: symbol.range.start.character
+            )
+            pane.focusEditor()
+        }
+    }
+
+    private func applyCodeAction(_ action: LSPCodeAction) {
+        let activeURL = workspace.activeEditor.fileURL
+        if let edit = action.edit {
+            workspace.applyWorkspaceEdit(edit)
+            splitContainerViewController.reloadAllPaneEditorViews()
+            syncWindowMetadata()
+        }
+        if let commandID = action.commandIdentifier, let url = activeURL {
+            let manager = workspace.lspManager
+            let args = action.commandArgumentsJSON
+            Task {
+                await manager.executeCommand(for: url, command: commandID, argumentsJSON: args)
+            }
+        }
+        activePaneViewController?.focusEditor()
     }
 
     private func requestCompletion() {
