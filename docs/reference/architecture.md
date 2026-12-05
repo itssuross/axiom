@@ -4,7 +4,7 @@
 
 Axiom is organized as a strict 7-module Directed Acyclic Graph (DAG). Dependencies flow strictly downward and cycles are forbidden.
 
-### Implemented Targets (v0.4.0)
+### Implemented Targets (v0.5.0)
 
 | Module | Role | Internal Dependencies |
 | :--- | :--- | :--- |
@@ -12,17 +12,17 @@ Axiom is organized as a strict 7-module Directed Acyclic Graph (DAG). Dependenci
 | `AxiomFS` | Directory scanning, workspace indexing, fuzzy path matching, FSEvents watching, parallel zero-copy `mmap` project search and replace, Git status and line-diff queries | `AxiomCore` |
 | `AxiomSyntax` | Language detection and token lexing for Swift, Rust, C, C++, ARM64 Assembly, TOML, JSON, Markdown | `AxiomCore` |
 | `AxiomLSP` | Language Server Protocol JSON-RPC 2.0 stdio transport, server discovery, document sync, diagnostics, completion, hover, definition | `AxiomCore`, `AxiomFS`, `AxiomSyntax` |
-| `AxiomRender` | CoreText font metrics, glyph atlas, viewport layout, diagnostic underlines, Git diff gutter bars, TOML theme loader, Metal renderer | `AxiomCore`, `AxiomSyntax` |
-| `AxiomApp` | AppKit shell, windows, multi-tab workspace, recursive split panes, Explorer and Project Search sidebar with Git badges, Quick Open, status bar with Git branch display, completion popup, hover popover, `NSTextInputClient` input dispatch, CLI entrypoint | `AxiomCore`, `AxiomFS`, `AxiomLSP`, `AxiomRender`, `AxiomSyntax` |
+| `AxiomTerminal` | Integrated PTY session (`forkpty`), VT100/xterm ANSI state machine, 16/256/24-bit SGR attributes, alternate screen buffer, terminal grid and scrollback | `AxiomCore` |
+| `AxiomRender` | CoreText font metrics, glyph atlas, viewport layout, diagnostic underlines, Git diff gutter bars, TOML theme loader, Metal editor and terminal renderers | `AxiomCore`, `AxiomSyntax`, `AxiomTerminal` |
+| `AxiomApp` | AppKit shell, windows, multi-tab workspace, recursive split panes, integrated bottom terminal drawer with multi-session tabs, Explorer and Project Search sidebar with Git badges, Quick Open, status bar with Git branch display, completion popup, hover popover, `NSTextInputClient` input dispatch, CLI entrypoint | `AxiomCore`, `AxiomFS`, `AxiomLSP`, `AxiomRender`, `AxiomSyntax`, `AxiomTerminal` |
 
-### Planned Roadmap (v0.5.0)
+### Upcoming Daily-Driver Milestones (Toward v1.0.0)
 
 | Area | Scope |
 | :--- | :--- |
-| `AxiomTerminal` | Integrated PTY terminal, VT/ANSI state machine, and terminal grid (depends on `AxiomCore`; rendered by `AxiomRender`) |
+| Editing Polish | In-file find and replace, `Cmd+D` multi-cursor occurrence selection, comment toggling, and bracket matching |
+| Navigation & Workspace | Symbol outline and session persistence across launches |
 | Debugging (`lldb-dap`) | Debug Adapter Protocol client integration for stepping, breakpoints, and variable inspection |
-
-As `AxiomTerminal` is added, `AxiomRender` will depend on it, and `AxiomApp` will depend on all library modules.
 
 ## Versioning Discipline
 
