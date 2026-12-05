@@ -30,6 +30,20 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             }
         }
     }
+    public var searchMatchRanges: [TextRange] = [] {
+        didSet {
+            if oldValue != searchMatchRanges {
+                requestRender()
+            }
+        }
+    }
+    public var activeSearchMatchRange: TextRange? = nil {
+        didSet {
+            if oldValue != activeSearchMatchRange {
+                requestRender()
+            }
+        }
+    }
     public var onDidBecomeFirstResponder: (() -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var onTextEdited: (() -> Void)?
@@ -182,6 +196,26 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         requestRender()
     }
 
+    public func reveal(byteRange: Range<Int>, select: Bool = false) {
+        let rope = controller.document.rope
+        let lower = min(max(byteRange.lowerBound, 0), rope.byteCount)
+        let upper = min(max(byteRange.upperBound, lower), rope.byteCount)
+        let startPoint = rope.point(forByteOffset: lower)
+        if select {
+            controller.document.selections = SelectionSet(
+                [Selection(anchor: lower, head: upper)],
+                primaryIndex: 0
+            )
+            onSelectionChanged?()
+        }
+        viewport.ensureVisible(
+            point: startPoint,
+            lineCount: rope.lineCount,
+            maxLineColumns: maxLineColumns()
+        )
+        requestRender()
+    }
+
     public func primaryCaretViewRect() -> NSRect {
         let rope = controller.document.rope
         let head = min(max(controller.document.selections.primary.head, 0), rope.byteCount)
@@ -299,6 +333,14 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             in: controller.document.rope,
             language: controller.language
         )
+        let primaryCaretByteOffset = min(
+            max(controller.document.selections.primary.head, 0),
+            controller.document.rope.byteCount
+        )
+        let bracketMatch = BracketMatcher.findMatchingBrackets(
+            in: controller.document.rope,
+            caretByteOffset: primaryCaretByteOffset
+        )
 
         renderer.render(
             document: controller.document,
@@ -308,6 +350,9 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             syntaxTokens: syntaxTokens,
             diagnostics: diagnostics,
             gitLineStatuses: gitLineStatuses,
+            searchMatchRanges: searchMatchRanges,
+            activeSearchMatchRange: activeSearchMatchRange,
+            bracketMatch: bracketMatch,
             to: drawable
         )
     }
