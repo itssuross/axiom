@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Complete macOS keyboard shortcut reference for Axiom.
+Complete macOS keyboard shortcut reference for Axiom. Default bindings can be overridden in `~/.config/axiom/keymap.toml` (see [Configuration](configuration.md#keymap-overrides-keymaptoml)).
 
 ## File
 
@@ -29,18 +29,22 @@ Complete macOS keyboard shortcut reference for Axiom.
 | Move Line Up | `Option+Up` |
 | Move Line Down | `Option+Down` |
 | Duplicate Line Down | `Option+Shift+Down` |
+| Format Document | `Option+Shift+F` |
 
 ## Navigation and Symbols
 
 | Action | Shortcut |
 | :--- | :--- |
+| Command Palette | `Cmd+Shift+P` |
 | Quick Open File | `Cmd+P` |
 | Go to Symbol in Document | `Cmd+Shift+O` |
 | Go to Symbol in Workspace | `Cmd+T` |
 | Quick Fix / Code Actions | `Cmd+.` |
 | Trigger Completion | `Ctrl+Space` (or `.`, `::`) |
 | Show Hover Documentation | `F1` |
+| Rename Symbol | `F2` |
 | Go to Definition | `F12` or `Cmd+Click` |
+| Find All References | `Shift+F12` |
 | Next Diagnostic | `F8` |
 | Previous Diagnostic | `Shift+F8` |
 
@@ -65,6 +69,7 @@ Complete macOS keyboard shortcut reference for Axiom.
 | Toggle Sidebar | `Cmd+B` |
 | Focus Explorer Sidebar | `Cmd+1` |
 | Focus Source Control Sidebar | `Ctrl+Shift+G` |
+| Toggle Problems | `Cmd+Shift+M` |
 | Split Pane Right | `Cmd+\` |
 | Split Pane Down | `Cmd+Shift+\` |
 | Close Active Split Pane | `Cmd+Shift+W` |
