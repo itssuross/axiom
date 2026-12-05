@@ -56,7 +56,7 @@ public final class CommandPaletteController: NSViewController,
             self?.onDismiss?()
         }
         panel.delegate = self
-        panel.contentViewController = self
+        panel.contentView = view
         applyTheme(currentTheme)
     }
 
@@ -244,13 +244,13 @@ public final class CommandPaletteController: NSViewController,
         let shortcutLabel = cell.viewWithTag(3) as? NSTextField
 
         categoryLabel?.stringValue = command.category
-        categoryLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        categoryLabel?.textColor = .secondaryLabelColor
 
         titleLabel?.stringValue = command.title
         titleLabel?.textColor = Self.nsColor(currentTheme.foreground)
 
         shortcutLabel?.stringValue = command.activeBinding?.displayString ?? ""
-        shortcutLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        shortcutLabel?.textColor = .secondaryLabelColor
 
         return cell
     }
@@ -376,8 +376,9 @@ public final class CommandPaletteController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
+        glassView.tintColor = Self.nsColor(theme.background)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        emptyLabel.textColor = Self.nsColor(theme.lineNumber)
+        emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
 
