@@ -18,6 +18,15 @@ Axiom is a native code editor for Apple Silicon Macs. It uses AppKit for the int
 - Apple Silicon (`arm64`)
 - Swift 6.4 or later
 
+## Install with Homebrew
+
+Homebrew builds Axiom from source using Xcode 27 or later. With Homebrew 7 or
+later, run `brew trust --formula itssuross/tap/axiom` before installing.
+
+```sh
+brew install itssuross/tap/axiom
+```
+
 ## Build, Test, and Bundle
 
 Build, test, and package Axiom from the repository root.
