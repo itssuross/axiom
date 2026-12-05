@@ -79,6 +79,12 @@ public final class EditorController {
         }
     }
 
+    public func updateFileURL(_ url: URL) {
+        fileURL = url.standardizedFileURL
+        language = SyntaxLanguage.detect(fileName: url.lastPathComponent)
+        notifyStateChanged()
+    }
+
     public func newUntitled() {
         document = TextDocument(
             tabWidth: config.tabWidth,
