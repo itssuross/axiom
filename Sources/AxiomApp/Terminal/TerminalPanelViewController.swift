@@ -32,7 +32,7 @@ public final class TerminalPanelViewController: NSViewController {
     public private(set) var activeSessionIndex: Int = 0
 
     private var theme: EditorTheme
-    private var config: AxiomConfig
+    private var currentConfig: AxiomConfig = .default
     private var sessions: [SessionEntry] = []
 
     private let topBorder = NSView()
@@ -124,7 +124,7 @@ public final class TerminalPanelViewController: NSViewController {
 
     public init(theme: EditorTheme = .axiomDark, config: AxiomConfig = .default) {
         self.theme = theme
-        self.config = config
+        self.currentConfig = config
         self.terminalView = TerminalView(theme: theme, config: config)
         super.init(nibName: nil, bundle: nil)
     }
@@ -264,7 +264,9 @@ public final class TerminalPanelViewController: NSViewController {
         let session = PTYSession(
             columns: dims.columns,
             rows: dims.rows,
-            workingDirectory: effectiveDir
+            workingDirectory: effectiveDir,
+            executable: currentConfig.terminalShell,
+            arguments: currentConfig.terminalShell != nil ? ["-l"] : nil
         )
         session.onExit = { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -312,9 +314,12 @@ public final class TerminalPanelViewController: NSViewController {
 
     public func updateAppearance(theme: EditorTheme, config: AxiomConfig) {
         self.theme = theme
-        self.config = config
+        self.currentConfig = config
         terminalView.theme = theme
-        terminalView.updateFont(name: config.fontFamily, size: CGFloat(config.fontSize))
+        terminalView.updateFont(
+            name: config.fontFamily,
+            size: CGFloat(config.terminalFontSize ?? config.fontSize)
+        )
         if isViewLoaded {
             applyThemeStyling()
             rebuildTabBar()
