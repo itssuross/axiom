@@ -74,6 +74,9 @@ public final class MetalEditorRenderer {
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
         gitLineStatuses: [Int: GitLineStatus] = [:],
+        searchMatchRanges: [TextRange] = [],
+        activeSearchMatchRange: TextRange? = nil,
+        bracketMatch: BracketPairMatch? = nil,
         to drawable: CAMetalDrawable
     ) {
         let frames = FrameInstanceBuilder.build(
@@ -84,7 +87,10 @@ public final class MetalEditorRenderer {
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
             diagnostics: diagnostics,
-            gitLineStatuses: gitLineStatuses
+            gitLineStatuses: gitLineStatuses,
+            searchMatchRanges: searchMatchRanges,
+            activeSearchMatchRange: activeSearchMatchRange,
+            bracketMatch: bracketMatch
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -110,7 +116,10 @@ public final class MetalEditorRenderer {
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
-        gitLineStatuses: [Int: GitLineStatus] = [:]
+        gitLineStatuses: [Int: GitLineStatus] = [:],
+        searchMatchRanges: [TextRange] = [],
+        activeSearchMatchRange: TextRange? = nil,
+        bracketMatch: BracketPairMatch? = nil
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
@@ -139,7 +148,10 @@ public final class MetalEditorRenderer {
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
             diagnostics: diagnostics,
-            gitLineStatuses: gitLineStatuses
+            gitLineStatuses: gitLineStatuses,
+            searchMatchRanges: searchMatchRanges,
+            activeSearchMatchRange: activeSearchMatchRange,
+            bracketMatch: bracketMatch
         )
 
         encodeFrame(
