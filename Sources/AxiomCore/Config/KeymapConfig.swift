@@ -205,7 +205,7 @@ public struct KeystrokeBinding: Sendable, Equatable, Hashable {
         case "pageup": return "PageUp"
         case "pagedown": return "PageDown"
         default:
-            return key.uppercased()
+            return key.utf8.allSatisfy { $0 < 128 } ? key.uppercased() : key
         }
     }
 }
