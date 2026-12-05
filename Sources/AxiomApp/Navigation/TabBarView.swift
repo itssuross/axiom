@@ -10,6 +10,7 @@ public final class TabBarView: NSView {
 
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
+    private let focusIndicatorBar = NSView()
     private let bottomBorder = NSView()
 
     private final class TabItemView: NSView {
@@ -150,12 +151,22 @@ public final class TabBarView: NSView {
         scrollView.documentView = clipContainer
         addSubview(scrollView)
 
+        focusIndicatorBar.translatesAutoresizingMaskIntoConstraints = false
+        focusIndicatorBar.wantsLayer = true
+        focusIndicatorBar.isHidden = true
+        addSubview(focusIndicatorBar)
+
         bottomBorder.translatesAutoresizingMaskIntoConstraints = false
         bottomBorder.wantsLayer = true
         addSubview(bottomBorder)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
+
+            focusIndicatorBar.topAnchor.constraint(equalTo: topAnchor),
+            focusIndicatorBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            focusIndicatorBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            focusIndicatorBar.heightAnchor.constraint(equalToConstant: 2),
 
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -184,9 +195,17 @@ public final class TabBarView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    public func update(tabs: [EditorController], activeIndex: Int, theme: EditorTheme) {
+    public func update(
+        tabs: [EditorController],
+        activeIndex: Int,
+        theme: EditorTheme,
+        isPaneFocused: Bool = true,
+        showPaneFocusIndicator: Bool = false
+    ) {
         layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
         bottomBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
+        focusIndicatorBar.layer?.backgroundColor = Self.nsColor(theme.cursor).cgColor
+        focusIndicatorBar.isHidden = !(showPaneFocusIndicator && isPaneFocused)
 
         for view in stackView.arrangedSubviews {
             stackView.removeArrangedSubview(view)
