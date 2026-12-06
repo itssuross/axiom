@@ -82,7 +82,7 @@ public enum WorkspaceTaskResolver: Sendable {
 
     // Matches `path:line` or `path:line:column` in compiler/test output while skipping URLs and timestamps.
     public static func extractFileLineLocation(from lineText: String) -> FileLineLocation? {
-        let pattern = #"(?:^|[\s(\[<"'`,;])([^\s:(\[<>\"'`,;?*=]+):([1-9][0-9]*)(?::([1-9][0-9]*))?(?=$|[\s:)\]>\"'`,;])"#
+        let pattern = #"(?:^|[\s(\[<"'`,;])(/(?!/)[^:\r\n(\[<>\"'`,;?*=]+|[^\s:(\[<>\"'`,;?*=]+):([1-9][0-9]*)(?::([1-9][0-9]*))?(?=$|[\s:)\]>\"'`,;])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             return nil
         }
