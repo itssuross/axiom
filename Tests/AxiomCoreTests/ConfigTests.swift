@@ -409,4 +409,40 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try TOMLParser.parse("x={a=1,b=2}")["x"], expected)
     }
 
+    func testTOMLMultilineBasicAndLiteralStrings() throws {
+        let source = #"""
+        single_line_basic = """Example theme"""
+        single_line_literal = '''C:\Users\axiom'''
+        trimmed_basic = """
+        line one
+        line two"""
+        trimmed_literal = '''
+        raw \n line one
+        line two'''
+        line_ending_backslash = """
+        hello \
+          world"""
+        embedded_quotes = """"quoted" and ""pair"""""
+        embedded_single_quotes = ''''one' and ''two'''''
+        empty_basic = """"""
+        empty_literal = ''''''
+        """#
+
+        let parsed = try TOMLParser.parse(source)
+        XCTAssertEqual(parsed["single_line_basic"]?.stringValue, "Example theme")
+        XCTAssertEqual(parsed["single_line_literal"]?.stringValue, #"C:\Users\axiom"#)
+        XCTAssertEqual(parsed["trimmed_basic"]?.stringValue, "line one\nline two")
+        XCTAssertEqual(parsed["trimmed_literal"]?.stringValue, "raw \\n line one\nline two")
+        XCTAssertEqual(parsed["line_ending_backslash"]?.stringValue, "hello world")
+        XCTAssertEqual(parsed["embedded_quotes"]?.stringValue, "\"quoted\" and \"\"pair\"\"")
+        XCTAssertEqual(parsed["embedded_single_quotes"]?.stringValue, "'one' and ''two''")
+        XCTAssertEqual(parsed["empty_basic"]?.stringValue, "")
+        XCTAssertEqual(parsed["empty_literal"]?.stringValue, "")
+
+        XCTAssertThrowsError(try TOMLParser.parse("bad = \"\"\"unterminated"))
+        XCTAssertThrowsError(try TOMLParser.parse("bad = '''unterminated"))
+        XCTAssertThrowsError(try TOMLParser.parse("bad = \"\"\"a\"\"\"\"\"\""))
+        XCTAssertThrowsError(try TOMLParser.parse("bad = '''a''''''"))
+    }
+
 }
