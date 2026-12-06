@@ -99,6 +99,8 @@ public final class MetalTerminalRenderer {
         showCursor: Bool = true,
         selection: TerminalSelectionRange? = nil,
         in layer: CAMetalLayer,
+        drawable explicitDrawable: CAMetalDrawable? = nil,
+        presentationTimestamp: CFTimeInterval? = nil,
         nextDrawable: ((CAMetalLayer) -> CAMetalDrawable?)? = nil
     ) -> Bool {
         let clampedScale = max(1.0, backingScaleFactor)
@@ -121,7 +123,14 @@ public final class MetalTerminalRenderer {
             layer.drawableSize = drawableSize
         }
 
-        let acquiredDrawable = nextDrawable != nil ? nextDrawable?(layer) : layer.nextDrawable()
+        let acquiredDrawable: CAMetalDrawable?
+        if let explicitDrawable {
+            acquiredDrawable = explicitDrawable
+        } else if let nextDrawable {
+            acquiredDrawable = nextDrawable(layer)
+        } else {
+            acquiredDrawable = layer.nextDrawable()
+        }
         guard let drawable = acquiredDrawable,
             let commandBuffer = commandQueue.makeCommandBuffer()
         else {
@@ -149,7 +158,11 @@ public final class MetalTerminalRenderer {
             commandBuffer: commandBuffer
         )
 
-        commandBuffer.present(drawable)
+        if let presentationTimestamp {
+            commandBuffer.present(drawable, atTime: presentationTimestamp)
+        } else {
+            commandBuffer.present(drawable)
+        }
         commandBuffer.commit()
         glyphAtlas.recordRead(commandBuffer)
         return true
