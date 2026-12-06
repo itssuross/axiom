@@ -200,7 +200,7 @@ final class SessionRestorationTests: XCTestCase {
         )
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
-        window.setContentSize(NSSize(width: 720, height: 300))
+        window.setContentSize(NSSize(width: window.frame.width, height: 480))
 
         controller.applyRestoredSession(snapshot)
 
