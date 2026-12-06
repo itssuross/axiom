@@ -95,6 +95,29 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspace.activeEditor
     }
 
+    private final class EditorAreaView: NSView {
+        private let contentView: NSView
+
+        init(frame: NSRect, contentView: NSView) {
+            self.contentView = contentView
+            super.init(frame: frame)
+            contentView.frame = bounds
+            addSubview(contentView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+
+        override func layout() {
+            super.layout()
+            var contentFrame = bounds
+            contentFrame.size.height = max(0, bounds.height - safeAreaInsets.top)
+            contentView.frame = contentFrame
+        }
+    }
+
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
     private let editorTerminalSplitViewController: NSSplitViewController
@@ -213,17 +236,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         rightSplitVC.splitView.dividerStyle = .thin
 
         let editorArea = NSViewController()
-        editorArea.view = NSView(frame: NSRect(origin: .zero, size: Self.defaultWindowSize))
         editorArea.addChild(splitContainerViewController)
-        let splitContainerView = splitContainerViewController.view
-        splitContainerView.translatesAutoresizingMaskIntoConstraints = false
-        editorArea.view.addSubview(splitContainerView)
-        NSLayoutConstraint.activate([
-            splitContainerView.topAnchor.constraint(equalTo: editorArea.view.safeAreaLayoutGuide.topAnchor),
-            splitContainerView.leadingAnchor.constraint(equalTo: editorArea.view.leadingAnchor),
-            splitContainerView.trailingAnchor.constraint(equalTo: editorArea.view.trailingAnchor),
-            splitContainerView.bottomAnchor.constraint(equalTo: editorArea.view.bottomAnchor),
-        ])
+        editorArea.view = EditorAreaView(
+            frame: NSRect(origin: .zero, size: Self.defaultWindowSize),
+            contentView: splitContainerViewController.view
+        )
         self.editorAreaController = editorArea
 
         let editorTopItem = NSSplitViewItem(viewController: editorArea)
