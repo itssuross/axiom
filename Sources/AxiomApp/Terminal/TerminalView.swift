@@ -55,10 +55,14 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     private var renderer: MetalTerminalRenderer?
     private var needsRender: Bool = false
+    private var retryRenderTask: Task<Void, Never>?
     private var scrollAccumulatorY: CGFloat = 0
     private var selection: Selection?
     private var selectionAnchor: Selection?
     private var lastSyncedGridSize: (columns: Int, rows: Int)?
+
+    internal var hasPendingRender: Bool { needsRender || retryRenderTask != nil }
+    internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
 
     public init(
         theme: EditorTheme = .axiomDark,
@@ -78,6 +82,10 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    isolated deinit {
+        cancelRenderRetry()
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -209,6 +217,13 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         Task { @MainActor [weak self] in
             self?.renderIfNeeded()
         }
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cancelRenderRetry()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     public override func viewDidMoveToWindow() {
@@ -458,11 +473,11 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     private func renderIfNeeded() {
         guard needsRender else { return }
-        needsRender = false
         renderNow()
     }
 
     private func renderNow() {
+        cancelRenderRetry()
         guard let renderer,
               let metalLayer,
               bounds.width > 0,
@@ -503,7 +518,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             visibleSelection = nil
         }
         let isFocused = window?.firstResponder === self
-        renderer.render(
+        let rendered = renderer.render(
             snapshot: snapshot,
             scrollbackOffset: offset,
             theme: theme,
@@ -511,7 +526,29 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             backingScaleFactor: currentBackingScale,
             showCursor: isFocused && offset == 0,
             selection: visibleSelection,
-            in: metalLayer
+            in: metalLayer,
+            nextDrawable: nextDrawableProvider
         )
+        if rendered {
+            needsRender = false
+        } else {
+            needsRender = true
+            scheduleRenderRetry()
+        }
+    }
+
+    private func scheduleRenderRetry() {
+        guard retryRenderTask == nil, window != nil else { return }
+        retryRenderTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard let self, !Task.isCancelled else { return }
+            self.retryRenderTask = nil
+            self.renderIfNeeded()
+        }
+    }
+
+    private func cancelRenderRetry() {
+        retryRenderTask?.cancel()
+        retryRenderTask = nil
     }
 }
