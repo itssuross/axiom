@@ -23,9 +23,11 @@ public final class EditorFrameCache {
     }
 
     private struct CachedLine {
+        let text: String
         let tokens: [SyntaxToken]
         let layout: FrameInstanceBuilder.LineLayout
         var glyphs: [GlyphInstance]
+        var needsTextCheck: Bool
     }
 
     private struct TextStyle: Equatable {
@@ -169,20 +171,31 @@ public final class EditorFrameCache {
             }
         }
 
-        var missingLines: [Int] = []
+        var missingLines: [(line: Int, text: String)] = []
         missingLines.reserveCapacity(visibleRange.count)
         for line in visibleRange {
             let lineTokens = syntaxTokens[line] ?? []
-            if let cached = lineCache[line], cached.tokens == lineTokens {
-                visibleLayouts[line] = cached.layout
-                reusedLines += 1
+            if var cached = lineCache[line], cached.tokens == lineTokens {
+                if !cached.needsTextCheck {
+                    visibleLayouts[line] = cached.layout
+                    reusedLines += 1
+                    continue
+                }
+                let lineText = rope.line(at: line)
+                if cached.text.utf8.elementsEqual(lineText.utf8) {
+                    cached.needsTextCheck = false
+                    lineCache[line] = cached
+                    visibleLayouts[line] = cached.layout
+                    reusedLines += 1
+                    continue
+                }
+                missingLines.append((line, lineText))
             } else {
-                missingLines.append(line)
+                missingLines.append((line, rope.line(at: line)))
             }
         }
 
-        for line in missingLines {
-            let lineText = rope.line(at: line)
+        for (line, lineText) in missingLines {
             let lineTokens = syntaxTokens[line] ?? []
             let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
             let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
@@ -339,7 +352,13 @@ public final class EditorFrameCache {
                 FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
             )
             let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column)
-            lineCache[line] = CachedLine(tokens: lineTokens, layout: layout, glyphs: lineGlyphs)
+            lineCache[line] = CachedLine(
+                text: lineText,
+                tokens: lineTokens,
+                layout: layout,
+                glyphs: lineGlyphs,
+                needsTextCheck: false
+            )
             visibleLayouts[line] = layout
             rebuiltLines += 1
         }
@@ -756,6 +775,9 @@ public final class EditorFrameCache {
                     }
                     remapped[newLine] = cached
                 }
+            } else if lineDelta == 0 && oldLine < newLineCount {
+                cached.needsTextCheck = true
+                remapped[oldLine] = cached
             }
         }
         lineCache = remapped
