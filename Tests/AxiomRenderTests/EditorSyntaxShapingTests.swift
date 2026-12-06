@@ -75,12 +75,12 @@ final class EditorSyntaxShapingTests: XCTestCase {
         XCTAssertEqual(split.textGlyphCount, 3)
         XCTAssertEqual(split.rects, regular.rects)
         let ligature = try XCTUnwrap(atlas.shapedGlyph(for: GlyphKey(text: "fi")))
-        let originalTextureWidth = atlas.textures[ligature.page].width
+        let originalTextureWidth = atlas.texture.width
         for scalar in (33...126).compactMap(Unicode.Scalar.init) {
             _ = atlas.glyph(for: GlyphKey(text: String(scalar)))
         }
         let cached = try XCTUnwrap(atlas.shapedGlyph(for: GlyphKey(text: "fi")))
-        let grownTextureWidth = atlas.textures[cached.page].width
+        let grownTextureWidth = atlas.texture.width
         XCTAssertGreaterThan(grownTextureWidth, originalTextureWidth)
         XCTAssertEqual(
             ligature.entry.uvMax * Float(originalTextureWidth),
