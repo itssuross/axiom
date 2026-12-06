@@ -6,6 +6,12 @@ public enum WorkspaceSessionMode: String, Sendable, Equatable, Codable {
     case never
 }
 
+public enum WordWrapMode: String, Sendable, Equatable, Codable, CaseIterable {
+    case off
+    case viewport
+    case column
+}
+
 public struct AxiomConfig: Sendable, Equatable {
     public var fontFamily: String
     public var fontSize: Double
@@ -21,6 +27,8 @@ public struct AxiomConfig: Sendable, Equatable {
     public var semanticHighlighting: Bool
     public var showInlineDiagnostics: Bool
     public var highlightCurrentLine: Bool
+    public var wordWrap: WordWrapMode
+    public var wordWrapColumn: Int
     public var formatOnSave: Bool
     public var trimTrailingWhitespace: Bool
     public var insertFinalNewline: Bool
@@ -73,7 +81,9 @@ public struct AxiomConfig: Sendable, Equatable {
         darkTheme: String = "axiom-dark",
         showInlayHints: Bool = true,
         semanticHighlighting: Bool = true,
-        showInlineDiagnostics: Bool = true
+        showInlineDiagnostics: Bool = true,
+        wordWrap: WordWrapMode = .off,
+        wordWrapColumn: Int = 80
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -89,6 +99,8 @@ public struct AxiomConfig: Sendable, Equatable {
         self.semanticHighlighting = semanticHighlighting
         self.showInlineDiagnostics = showInlineDiagnostics
         self.highlightCurrentLine = highlightCurrentLine
+        self.wordWrap = wordWrap
+        self.wordWrapColumn = Self.clamp(wordWrapColumn, to: 1...500)
         self.formatOnSave = formatOnSave
         self.trimTrailingWhitespace = trimTrailingWhitespace
         self.insertFinalNewline = insertFinalNewline
@@ -164,6 +176,20 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = editor["highlight_current_line"]?.boolValue {
                 config.highlightCurrentLine = value
+            }
+            if let rawWrap = editor["word_wrap"] {
+                if let boolValue = rawWrap.boolValue {
+                    config.wordWrap = boolValue ? .viewport : .off
+                } else if let stringValue = rawWrap.stringValue,
+                          let mode = WordWrapMode(rawValue: stringValue.lowercased())
+                {
+                    config.wordWrap = mode
+                }
+            } else if let softWrap = editor["soft_wrap"]?.boolValue {
+                config.wordWrap = softWrap ? .viewport : .off
+            }
+            if let value = editor["word_wrap_column"]?.intValue {
+                config.wordWrapColumn = clamp(Int(value), to: 1...500)
             }
             if let value = editor["format_on_save"]?.boolValue {
                 config.formatOnSave = value
@@ -264,6 +290,8 @@ public struct AxiomConfig: Sendable, Equatable {
             "semantic_highlighting = \(semanticHighlighting)",
             "show_inline_diagnostics = \(showInlineDiagnostics ? "true" : "false")",
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
+            "word_wrap = \(Self.escapeTOMLString(wordWrap.rawValue))",
+            "word_wrap_column = \(wordWrapColumn)",
             "format_on_save = \(formatOnSave ? "true" : "false")",
             "trim_trailing_whitespace = \(trimTrailingWhitespace)",
             "insert_final_newline = \(insertFinalNewline)",
