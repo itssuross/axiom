@@ -2,6 +2,19 @@ import XCTest
 @testable import AxiomCore
 
 final class ConfigTests: XCTestCase {
+    func testSyntaxFontPreferencesRoundTrip() throws {
+        let config = try AxiomConfig.load(fromTOML: """
+            [appearance]
+            font_ligatures = true
+            syntax_font_styles = false
+            """)
+        XCTAssertTrue(config.fontLigatures)
+        XCTAssertFalse(config.syntaxFontStyles)
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: config.serializedTOML()), config)
+        XCTAssertFalse(AxiomConfig.default.fontLigatures)
+        XCTAssertTrue(AxiomConfig.default.syntaxFontStyles)
+    }
+
     func testTOMLCommentsAndSections() throws {
         let source = """
         # Top-level comment
