@@ -101,7 +101,9 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private let verticalScroller = EditorScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
     private let horizontalScroller = EditorScroller(frame: NSRect(x: 0, y: 0, width: 100, height: 12))
-    private var widthCache: (rope: Rope, metrics: FontMetrics, tabWidth: Int, columns: Int)?
+    private var widthCache: (
+        rope: Rope, metrics: FontMetrics, tabWidth: Int, measurer: RopeLineWidthMeasurer, columns: Int
+    )?
 
     private var renderer: MetalEditorRenderer?
     private var highlighter = SyntaxHighlighter()
@@ -644,16 +646,17 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private func maxLineColumns() -> Int {
         let rope = controller.document.rope
         let tabWidth = controller.document.tabWidth
-        if let cache = widthCache, cache.rope.sharesStorage(with: rope),
-           cache.metrics == viewport.metrics, cache.tabWidth == tabWidth
-        {
-            return cache.columns
+        let metrics = viewport.metrics
+        let measurer: RopeLineWidthMeasurer
+        if let cache = widthCache, cache.metrics == metrics, cache.tabWidth == tabWidth {
+            if cache.rope.sharesStorage(with: rope) { return cache.columns }
+            measurer = cache.measurer
+        } else {
+            let viewport = viewport
+            measurer = RopeLineWidthMeasurer { viewport.visualColumn(in: $0, tabWidth: tabWidth) }
         }
-        var columns = 0
-        for line in 0..<rope.lineCount {
-            columns = max(columns, viewport.visualColumn(in: rope.line(at: line), tabWidth: tabWidth))
-        }
-        widthCache = (rope, viewport.metrics, tabWidth, columns)
+        let columns = measurer.maximum(in: rope)
+        widthCache = (rope, metrics, tabWidth, measurer, columns)
         return columns
     }
 
