@@ -12,39 +12,79 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let controller = EditorWindowController(workspace: workspace)
         controller.suppressWelcomeView = true
         let window = try XCTUnwrap(controller.window)
+        let splitVC = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         let root = try XCTUnwrap(window.contentView)
-        let container = try XCTUnwrap(root.subviews.compactMap { $0 as? NSGlassEffectContainerView }.first)
-        let content = try XCTUnwrap(container.contentView)
         let pane = try XCTUnwrap(controller.activePaneViewController)
         pane.showFindBar()
-        content.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
 
         XCTAssertTrue(window.titlebarAppearsTransparent)
         XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
         XCTAssertEqual(window.toolbarStyle, .unified)
-        let sidebarItem = try XCTUnwrap(window.toolbar?.items.first { $0.label == "Toggle Sidebar" })
-        let action = try XCTUnwrap(sidebarItem.action)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        XCTAssertEqual(toolbar.displayMode, .iconOnly)
+        let identifiers = toolbar.items.map(\.itemIdentifier)
+        XCTAssertTrue(identifiers.contains(.toggleSidebar))
+        XCTAssertTrue(identifiers.contains(.sidebarTrackingSeparator))
+
+        let sidebarItem = try XCTUnwrap(splitVC.splitViewItems.first)
+        XCTAssertEqual(sidebarItem.behavior, .sidebar)
+        XCTAssertTrue(sidebarItem.allowsFullHeightLayout)
+
+        let toggleItem = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == .toggleSidebar })
+        let action = try XCTUnwrap(toggleItem.action)
         let wasSidebarVisible = controller.isSidebarVisible
-        XCTAssertTrue(NSApplication.shared.sendAction(action, to: sidebarItem.target, from: sidebarItem))
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: toggleItem.target ?? splitVC, from: toggleItem))
         XCTAssertEqual(controller.isSidebarVisible, !wasSidebarVisible)
 
         let sidebar = try XCTUnwrap(controller.sidebarContainerViewController.view as? NSGlassEffectView)
-        XCTAssertTrue(sidebar.isDescendant(of: content))
+        XCTAssertTrue(sidebar.isDescendant(of: root))
         let buttons = descendants(of: sidebar).compactMap { $0 as? NSButton }
         for label in ["Explorer", "Search", "Git"] {
             let button = try XCTUnwrap(buttons.first { $0.toolTip == label })
             XCTAssertNotNil(button.image)
             XCTAssertEqual(button.accessibilityLabel(), label)
         }
+
+        let paneContainers = descendants(of: pane.view).compactMap { $0 as? NSGlassEffectContainerView }
+        XCTAssertEqual(paneContainers.count, 1)
+        let topContainer = try XCTUnwrap(paneContainers.first)
+        let tabGlass = try XCTUnwrap(pane.tabBarView.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        XCTAssertTrue(tabGlass.isDescendant(of: topContainer))
+
+        let allGlassContainers = descendants(of: root).compactMap { $0 as? NSGlassEffectContainerView }
+        for glassContainer in allGlassContainers {
+            XCTAssertFalse(pane.editorView.isDescendant(of: glassContainer))
+            XCTAssertFalse(controller.terminalPanelController.terminalView.isDescendant(of: glassContainer))
+        }
+
         for bar in [pane.tabBarView, pane.statusBarView, pane.findReplaceBarView] as [NSView] {
             let glass = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-            XCTAssertTrue(glass.isDescendant(of: content))
             XCTAssertNotNil(glass.contentView)
             XCTAssertTrue(descendants(of: glass).allSatisfy { !($0 is NSGlassEffectView) })
         }
+
+        let statusGlass = try XCTUnwrap(pane.statusBarView.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        XCTAssertLessThan(statusGlass.frame.width, pane.statusBarView.bounds.width)
+        XCTAssertLessThan(statusGlass.frame.height, pane.statusBarView.bounds.height)
+
+        let sourceControl = controller.sourceControlViewController
+        _ = sourceControl.view
+        let sourceScrollViews = descendants(of: sourceControl.view).compactMap { $0 as? NSScrollView }
+        XCTAssertTrue(sourceScrollViews.allSatisfy { !$0.drawsBackground })
         XCTAssertGreaterThan(pane.findReplaceBarView.frame.height, 0)
         XCTAssertTrue((pane.editorView.layer as? CAMetalLayer)?.isOpaque == true)
         XCTAssertTrue((controller.terminalPanelController.terminalView.layer as? CAMetalLayer)?.isOpaque == true)
+    }
+
+    func testDefaultGlassTintDifferentiatesLightAndDarkThemes() throws {
+        let darkGlass = NSGlassEffectView(chromeCornerRadius: 12)
+        darkGlass.applyChromeTheme(.axiomDark)
+        let lightGlass = NSGlassEffectView(chromeCornerRadius: 12)
+        lightGlass.applyChromeTheme(.axiomLight)
+        let darkTint = try XCTUnwrap(darkGlass.tintColor?.usingColorSpace(.sRGB))
+        let lightTint = try XCTUnwrap(lightGlass.tintColor?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(darkTint.alphaComponent, lightTint.alphaComponent)
     }
 
     func testSystemAppearanceRefreshesAutomaticThemesButKeepsExplicitThemes() async throws {
