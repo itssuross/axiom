@@ -8,6 +8,124 @@ import XCTest
 
 @MainActor
 final class BreadcrumbNavigationTests: XCTestCase {
+    func testSplitPaneBreadcrumbsAndPaletteShareOneDelayedSymbolRequest() async throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "axiom-shared-symbols-\(UUID().uuidString)")
+        let root = base.appending(path: "workspace", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let source = base.appending(path: "MockServer.swift")
+        let binary = base.appending(path: "mock-server")
+        let record = base.appending(path: "requests")
+        let release = base.appending(path: "release")
+        try Self.delayedSymbolServer.write(to: source, atomically: true, encoding: .utf8)
+        try Data().write(to: record)
+
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
+        compiler.arguments = ["-warnings-as-errors", source.path, "-o", binary.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        XCTAssertEqual(compiler.terminationStatus, 0)
+
+        let file = root.appending(path: "Shared.swift")
+        try "struct Shared {}\n".write(to: file, atomically: true, encoding: .utf8)
+        let config = try AxiomConfig.load(fromTOML: "[lsp]\nswift = \"\(binary.path)\"")
+        let workspace = WorkspaceController(config: config)
+        try workspace.openDirectory(url: root)
+        try workspace.openFile(url: file)
+
+        let windowController = EditorWindowController(workspace: workspace)
+        windowController.suppressWelcomeView = true
+        defer {
+            try? Data().write(to: release)
+            windowController.window?.close()
+            workspace.shutdownLSP()
+        }
+        let firstPane = try XCTUnwrap(windowController.activePaneViewController)
+        let version = try XCTUnwrap(workspace.documentVersion(for: file))
+        for _ in 0..<200 where (try Data(contentsOf: record)).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), "request\n")
+
+        windowController.splitRight()
+        try workspace.openFile(url: file)
+        let secondPane = try XCTUnwrap(windowController.activePaneViewController)
+        XCTAssertFalse(firstPane === secondPane)
+        XCTAssertEqual(workspace.documentVersion(for: file), version)
+        let existingPanels = Set(NSApp.windows.filter { $0 is SymbolPalettePanel }.map(ObjectIdentifier.init))
+        windowController.showDocumentSymbols()
+        XCTAssertTrue(firstPane.documentSymbols.isEmpty)
+        XCTAssertTrue(secondPane.documentSymbols.isEmpty)
+        try Data().write(to: release)
+
+        func paletteAppeared() -> Bool {
+            NSApp.windows.contains { $0 is SymbolPalettePanel && $0.isVisible && !existingPanels.contains(ObjectIdentifier($0)) }
+        }
+        for _ in 0..<200 {
+            if !firstPane.documentSymbols.isEmpty && !secondPane.documentSymbols.isEmpty && paletteAppeared() { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(firstPane.documentSymbols.map(\.name), ["Shared"])
+        XCTAssertEqual(secondPane.documentSymbols.map(\.name), ["Shared"])
+        XCTAssertTrue(paletteAppeared())
+        XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), "request\n")
+        await workspace.lspManager.shutdownAll()
+    }
+
+    private static let delayedSymbolServer = #"""
+    import Foundation
+
+    let input = FileHandle.standardInput
+    let output = FileHandle.standardOutput
+    let directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+    let record = try FileHandle(forWritingTo: directory.appending(path: "requests"))
+    let release = directory.appending(path: "release")
+
+    func readMessage() throws -> [String: Any]? {
+        var header = Data()
+        let terminator = Data([13, 10, 13, 10])
+        while header.suffix(4) != terminator {
+            guard let byte = try input.read(upToCount: 1), !byte.isEmpty else { return nil }
+            header.append(byte)
+        }
+        let text = String(decoding: header, as: UTF8.self)
+        guard let length = Int(text.dropFirst("Content-Length: ".count).trimmingCharacters(in: .whitespacesAndNewlines))
+        else { return nil }
+        return try JSONSerialization.jsonObject(with: input.readData(ofLength: length)) as? [String: Any]
+    }
+
+    func send(_ result: Any, to id: Any) throws {
+        let payload = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "result": result])
+        try output.write(contentsOf: Data("Content-Length: \(payload.count)\r\n\r\n".utf8) + payload)
+    }
+
+    while let message = try readMessage() {
+        let method = message["method"] as? String
+        let id = message["id"] ?? 0
+        switch method {
+        case "initialize":
+            try send(["capabilities": ["textDocumentSync": 1, "documentSymbolProvider": true]], to: id)
+        case "textDocument/documentSymbol":
+            try record.write(contentsOf: Data("request\n".utf8))
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: release.path) {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            let position = ["line": 0, "character": 0]
+            let range = ["start": position, "end": position]
+            try send([["name": "Shared", "kind": 23, "range": range, "selectionRange": range]], to: id)
+        case "shutdown":
+            try send(NSNull(), to: id)
+        case "exit":
+            exit(0)
+        default:
+            break
+        }
+    }
+    """#
+
     func testBreadcrumbsShowNestedSymbolsAndUpdateOnCaretAndTabSwitch() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "axiom-breadcrumb-\(UUID().uuidString)")
         let srcDir = root.appending(path: "Sources")
