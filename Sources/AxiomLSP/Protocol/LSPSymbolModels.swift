@@ -184,21 +184,67 @@ public struct LSPDocumentSymbol: Sendable, Equatable, Identifiable {
             let nested = symbols.filter { candidate in
                 candidate != parent && isRange(candidate.range, strictlyInside: parent.range)
             }
-            return nested.filter { candidate in
-                !nested.contains { other in
-                    other != candidate && isRange(candidate.range, strictlyInside: other.range)
-                }
-            }
+            return filterTopLevelByRange(nested)
         }
 
         let minDepth = symbols.map(\.depth).min() ?? 0
         let shallow = symbols.filter { $0.depth == minDepth }
-        let topLevel = shallow.filter { candidate in
-            !shallow.contains { other in
-                other != candidate && isRange(candidate.range, strictlyInside: other.range)
+        let topLevel = filterTopLevelByRange(shallow)
+        return topLevel.isEmpty ? shallow : topLevel
+    }
+
+    private static func filterTopLevelByRange(_ candidates: [LSPDocumentSymbol]) -> [LSPDocumentSymbol] {
+        guard candidates.count > 1 else { return candidates }
+        let ordered = candidates.enumerated().sorted { lhs, rhs in
+            if lhs.element.range.start != rhs.element.range.start {
+                return isPosition(lhs.element.range.start, before: rhs.element.range.start)
+            }
+            if lhs.element.range.end != rhs.element.range.end {
+                return isPosition(rhs.element.range.end, before: lhs.element.range.end)
+            }
+            return lhs.offset < rhs.offset
+        }
+
+        var kept = [Bool](repeating: false, count: candidates.count)
+        var bestEnd: LSPPosition?
+        var earliestStartForBestEnd: LSPPosition?
+
+        for (index, symbol) in ordered {
+            let range = symbol.range
+            let isStrictlyContained: Bool
+            if let currentBestEnd = bestEnd, let currentBestStart = earliestStartForBestEnd {
+                if isPosition(range.end, before: currentBestEnd) {
+                    isStrictlyContained = true
+                } else if range.end == currentBestEnd {
+                    isStrictlyContained = isPosition(currentBestStart, before: range.start)
+                } else {
+                    isStrictlyContained = false
+                }
+            } else {
+                isStrictlyContained = false
+            }
+
+            if !isStrictlyContained {
+                kept[index] = true
+            }
+
+            if let currentBestEnd = bestEnd {
+                if isPosition(currentBestEnd, before: range.end) {
+                    bestEnd = range.end
+                    earliestStartForBestEnd = range.start
+                }
+            } else {
+                bestEnd = range.end
+                earliestStartForBestEnd = range.start
             }
         }
-        return topLevel.isEmpty ? shallow : topLevel
+
+        var result: [LSPDocumentSymbol] = []
+        result.reserveCapacity(candidates.count)
+        for (index, symbol) in candidates.enumerated() where kept[index] {
+            result.append(symbol)
+        }
+        return result
     }
 
     private static func contains(_ position: LSPPosition, in range: LSPRange) -> Bool {
