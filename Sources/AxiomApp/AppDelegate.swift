@@ -1,6 +1,7 @@
 import AppKit
 import AxiomCore
 import AxiomFS
+import Darwin
 import Foundation
 
 @MainActor
@@ -288,9 +289,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func startConfigWatcherIfNeeded() {
         guard configWatcher == nil else { return }
-        let configPath = configFileURL.standardizedFileURL.resolvingSymlinksInPath().path
-        let keymapPath = keymapFileURL.standardizedFileURL.resolvingSymlinksInPath().path
-        let themePath = themesDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        let configPath = Self.canonicalWatchPath(configFileURL)
+        let keymapPath = Self.canonicalWatchPath(keymapFileURL)
+        let themePath = Self.canonicalWatchPath(themesDirectory)
         var watchRoot = configFileURL.deletingLastPathComponent().deletingLastPathComponent()
         while !FileManager.default.fileExists(atPath: watchRoot.path), watchRoot.path != "/" {
             watchRoot.deleteLastPathComponent()
@@ -317,6 +318,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         watcher.start()
         configWatcher = watcher
+    }
+
+    private static func canonicalWatchPath(_ url: URL) -> String {
+        let standardized = url.standardizedFileURL
+        return standardized.withUnsafeFileSystemRepresentation { path in
+            if let path, let resolved = realpath(path, nil) {
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+            guard standardized.path != "/" else { return "/" }
+            let parent = canonicalWatchPath(standardized.deletingLastPathComponent())
+            return URL(fileURLWithPath: parent).appending(path: standardized.lastPathComponent).path
+        }
     }
 
     private func handleConfigFileChangedOnDisk() {
