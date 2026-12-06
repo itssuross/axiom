@@ -836,7 +836,7 @@ public final class GlyphAtlas {
 
         let bytesPerRow = width * 4
         let stripRows = Self.clearStripRows(bytesPerRow: bytesPerRow, height: height)
-        var zeros = [UInt8](repeating: 0, count: bytesPerRow * stripRows)
+        let zeros = [UInt8](repeating: 0, count: bytesPerRow * stripRows)
         zeros.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
             var row = 0
