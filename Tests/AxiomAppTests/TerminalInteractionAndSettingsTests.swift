@@ -17,14 +17,16 @@ final class TerminalInteractionAndSettingsTests: XCTestCase {
 
     func testBackingScaleChangeResizesSessionBeforeRendering() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let renderer = try MetalTerminalRenderer(device: device, metrics: metrics)
+        let config = AxiomConfig(lineHeightMultiplier: 1.2)
+        let scaledMetrics = FontMetrics(terminalConfig: config)
+        let renderer = try MetalTerminalRenderer(device: device, metrics: scaledMetrics)
         let size = CGSize(width: 800, height: 1_000)
         let retina = renderer.gridDimensions(for: size)
         renderer.syncBackingScaleFactor(1)
         let standard = renderer.gridDimensions(for: size)
         XCTAssertNotEqual(retina.rows, standard.rows)
 
-        let terminal = TerminalView(frame: CGRect(origin: .zero, size: size))
+        let terminal = TerminalView(config: config, frame: CGRect(origin: .zero, size: size))
         let window = BackingScaleWindow(
             contentRect: terminal.frame, styleMask: [.borderless], backing: .buffered, defer: false
         )
