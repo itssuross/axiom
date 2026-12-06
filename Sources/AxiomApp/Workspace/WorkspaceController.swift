@@ -83,6 +83,7 @@ public final class WorkspaceController {
     private var directoryScanGeneration: UInt64 = 0
     private var directoryScanCancellation: ProjectScanCancellation?
     private var pendingDirectoryScan: (@Sendable (ProjectScanCancellation) throws -> ProjectIndex)?
+    private var lspLifecycle: Task<Void, Never>?
     private var lspGeneration: UInt64 = 0
     private var diagnosticsTask: Task<Void, Never>?
     private var gitGeneration: UInt64 = 0
@@ -904,16 +905,7 @@ public final class WorkspaceController {
             }
             notifyDocumentOpened(url: url, language: editor.language, text: text)
         } else if editor.document.rope != beforeCleanup.rope {
-            if let current = documentVersionsByURL[url] {
-                documentVersionsByURL[url] = current + 1
-            }
-            let manager = lspManager
-            Task {
-                await manager.documentChanged(url: url, text: text)
-                await manager.documentSaved(url: url, text: text)
-            }
-            refreshGitState()
-            return true
+            notifyDocumentChanged(url: url, text: text)
         }
         notifyDocumentSaved(url: url, text: text)
         return true
@@ -1153,34 +1145,43 @@ public final class WorkspaceController {
         return url.path.hasPrefix(path.hasSuffix("/") ? path : path + "/")
     }
 
-    public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
+    private func enqueueLSP(_ operation: @escaping @Sendable (LSPWorkspaceManager) async -> Void) {
+        let previous = lspLifecycle
         let manager = lspManager
+        lspLifecycle = Task {
+            await previous?.value
+            await operation(manager)
+        }
+    }
+
+    func synchronizedLSP(for url: URL, version: Int?) async -> LSPWorkspaceManager? {
+        let manager = lspManager
+        guard let version, documentVersion(for: url) == version else { return nil }
+        await lspLifecycle?.value
+        guard !Task.isCancelled, lspManager === manager, documentVersion(for: url) == version else {
+            return nil
+        }
+        return manager
+    }
+
+    public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
         let standardized = url.standardizedFileURL
         guard documentVersionsByURL[standardized] == nil else { return }
         let previous = closedDocumentVersionsByURL.removeValue(forKey: standardized)
         documentVersionsByURL[standardized] = (previous ?? 0) + 1
-        Task {
-            await manager.documentOpened(url: standardized, language: language, text: text)
-        }
+        enqueueLSP { await $0.documentOpened(url: standardized, language: language, text: text) }
     }
 
     public func notifyDocumentChanged(url: URL, text: String) {
-        let manager = lspManager
         let standardized = url.standardizedFileURL
-        if let current = documentVersionsByURL[standardized] {
-            documentVersionsByURL[standardized] = current + 1
-        }
-        Task {
-            await manager.documentChanged(url: standardized, text: text)
-        }
+        guard let current = documentVersionsByURL[standardized] else { return }
+        documentVersionsByURL[standardized] = current + 1
+        enqueueLSP { await $0.documentChanged(url: standardized, text: text) }
     }
 
     public func notifyDocumentSaved(url: URL, text: String?) {
-        let manager = lspManager
         let standardized = url.standardizedFileURL
-        Task {
-            await manager.documentSaved(url: standardized, text: text)
-        }
+        enqueueLSP { await $0.documentSaved(url: standardized, text: text) }
         refreshGitState()
     }
 
@@ -1190,19 +1191,13 @@ public final class WorkspaceController {
             closedDocumentVersionsByURL[standardized] = version
         }
         diagnosticIndicesByURL.removeValue(forKey: standardized)
-        let manager = lspManager
-        Task {
-            await manager.documentClosed(url: standardized)
-        }
+        enqueueLSP { await $0.documentClosed(url: standardized) }
     }
 
     public func shutdownLSP() {
         documentVersionsByURL.removeAll()
         closedDocumentVersionsByURL.removeAll()
-        let manager = lspManager
-        Task {
-            await manager.shutdownAll()
-        }
+        enqueueLSP { await $0.shutdownAll() }
     }
 
     public func reloadConfiguration(
@@ -1237,10 +1232,7 @@ public final class WorkspaceController {
         config = updatedConfig
         theme = updatedTheme
         if configChanged {
-            let manager = lspManager
-            Task {
-                await manager.updateConfig(updatedConfig)
-            }
+            enqueueLSP { await $0.updateConfig(updatedConfig) }
         }
         let editors = allEditors
         for tab in editors {
@@ -1267,10 +1259,8 @@ public final class WorkspaceController {
     }
 
     private func replaceLSPManager(rootURL: URL) {
-        let previousManager = lspManager
-        Task {
-            await previousManager.shutdownAll()
-        }
+        enqueueLSP { await $0.shutdownAll() }
+        lspLifecycle = nil
 
         lspGeneration &+= 1
         let generation = lspGeneration
