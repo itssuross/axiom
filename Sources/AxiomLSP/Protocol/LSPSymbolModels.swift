@@ -113,6 +113,123 @@ public struct LSPDocumentSymbol: Sendable, Equatable, Identifiable {
         self.containerName = containerName
         self.depth = depth
     }
+
+    public static func enclosingChain(
+        for position: LSPPosition,
+        in symbols: [LSPDocumentSymbol]
+    ) -> [LSPDocumentSymbol] {
+        let containing = symbols.enumerated().filter { _, symbol in
+            contains(position, in: symbol.range)
+        }
+        guard !containing.isEmpty else { return [] }
+
+        let sorted = containing.sorted { lhs, rhs in
+            if lhs.element.depth != rhs.element.depth {
+                return lhs.element.depth < rhs.element.depth
+            }
+            if lhs.element.range.start != rhs.element.range.start {
+                return isPosition(lhs.element.range.start, before: rhs.element.range.start)
+            }
+            if lhs.element.range.end != rhs.element.range.end {
+                return isPosition(rhs.element.range.end, before: lhs.element.range.end)
+            }
+            return lhs.offset < rhs.offset
+        }
+
+        var chain: [LSPDocumentSymbol] = []
+        for entry in sorted {
+            let symbol = entry.element
+            if let last = chain.last {
+                if symbol.depth == last.depth {
+                    if isRange(symbol.range, strictlyInside: last.range) {
+                        chain.append(symbol)
+                    } else if isRange(symbol.range, narrowerOrEqualTo: last.range) {
+                        chain[chain.count - 1] = symbol
+                    }
+                } else {
+                    chain.append(symbol)
+                }
+            } else {
+                chain.append(symbol)
+            }
+        }
+        return chain
+    }
+
+    public static func childSymbols(
+        of parent: LSPDocumentSymbol?,
+        in symbols: [LSPDocumentSymbol]
+    ) -> [LSPDocumentSymbol] {
+        guard !symbols.isEmpty else { return [] }
+
+        if let parent {
+            let hierarchicalChildren = symbols.filter { candidate in
+                candidate != parent
+                    && candidate.depth == parent.depth + 1
+                    && isRange(candidate.range, insideOrEqualTo: parent.range)
+            }
+            if !hierarchicalChildren.isEmpty {
+                return hierarchicalChildren
+            }
+
+            let namedChildren = symbols.filter { candidate in
+                candidate != parent
+                    && candidate.containerName == parent.name
+                    && candidate.depth >= parent.depth
+            }
+            if !namedChildren.isEmpty {
+                return namedChildren
+            }
+
+            let nested = symbols.filter { candidate in
+                candidate != parent && isRange(candidate.range, strictlyInside: parent.range)
+            }
+            return nested.filter { candidate in
+                !nested.contains { other in
+                    other != candidate && isRange(candidate.range, strictlyInside: other.range)
+                }
+            }
+        }
+
+        let minDepth = symbols.map(\.depth).min() ?? 0
+        let shallow = symbols.filter { $0.depth == minDepth }
+        let topLevel = shallow.filter { candidate in
+            !shallow.contains { other in
+                other != candidate && isRange(candidate.range, strictlyInside: other.range)
+            }
+        }
+        return topLevel.isEmpty ? shallow : topLevel
+    }
+
+    private static func contains(_ position: LSPPosition, in range: LSPRange) -> Bool {
+        !isPosition(position, before: range.start) && !isPosition(range.end, before: position)
+    }
+
+    private static func isPosition(_ lhs: LSPPosition, before rhs: LSPPosition) -> Bool {
+        if lhs.line != rhs.line {
+            return lhs.line < rhs.line
+        }
+        return lhs.character < rhs.character
+    }
+
+    private static func isRange(_ inner: LSPRange, insideOrEqualTo outer: LSPRange) -> Bool {
+        !isPosition(inner.start, before: outer.start) && !isPosition(outer.end, before: inner.end)
+    }
+
+    private static func isRange(_ inner: LSPRange, strictlyInside outer: LSPRange) -> Bool {
+        isRange(inner, insideOrEqualTo: outer) && inner != outer
+    }
+
+    private static func isRange(_ lhs: LSPRange, narrowerOrEqualTo rhs: LSPRange) -> Bool {
+        let lhsLines = lhs.end.line - lhs.start.line
+        let rhsLines = rhs.end.line - rhs.start.line
+        if lhsLines != rhsLines {
+            return lhsLines < rhsLines
+        }
+        let lhsChars = lhs.end.character - lhs.start.character
+        let rhsChars = rhs.end.character - rhs.start.character
+        return lhsChars <= rhsChars
+    }
 }
 
 public struct LSPWorkspaceSymbol: Sendable, Equatable, Identifiable {
