@@ -258,6 +258,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     public override func viewDidUnhide() {
         super.viewDidUnhide()
         guard canRender else { return }
+        updateDrawableSize()
         syncSessionSize()
         if needsRender {
             ensureDisplayLink()?.requestFrame()
@@ -280,6 +281,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             return
         }
         syncBackingScale()
+        updateDrawableSize()
         syncSessionSize()
         _ = ensureDisplayLink()
         if needsRender && canRender {
@@ -292,12 +294,14 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         syncBackingScale()
+        updateDrawableSize()
         syncSessionSize()
         requestRender()
     }
 
     public override func layout() {
         super.layout()
+        updateDrawableSize()
         syncSessionSize()
         requestRender()
     }
@@ -511,6 +515,17 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         let scale = currentBackingScale
         metalLayer?.contentsScale = scale
         renderer?.syncBackingScaleFactor(scale)
+        updateDrawableSize()
+    }
+
+    private func updateDrawableSize() {
+        guard let metalLayer else { return }
+        let scale = currentBackingScale
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(
+            width: max(1.0, round(bounds.width * scale)),
+            height: max(1.0, round(bounds.height * scale))
+        )
     }
 
     private func syncSessionSize() {
@@ -619,6 +634,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             needsRender = false
             preferImmediatePresentation = false
         } else {
+            updateDrawableSize()
             needsRender = true
         }
         return rendered
