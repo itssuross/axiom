@@ -13,6 +13,27 @@ final class AxiomSyntaxTests: XCTestCase {
         return tokens.map { (slice(line, $0), $0.kind) }
     }
 
+    func testDeepViewportReusesShiftedSuffixAfterMultilineCommentConverges() {
+        var rope = Rope((0..<100_000).map { "let item = \($0)\n" }.joined())
+        let viewport = 99_960..<100_000
+        let comment = "/* inserted\nstill in comment\n*/\n"
+        var highlighter = SyntaxHighlighter()
+        let original = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+
+        rope.insert(comment, atByteOffset: 0)
+        let shiftedViewport = (viewport.lowerBound + 3)..<(viewport.upperBound + 3)
+        let inserted = highlighter.tokens(forVisibleLines: shiftedViewport, in: rope, language: .swift)
+        XCTAssertLessThan(highlighter.lastReadLineCount, 300)
+        XCTAssertLessThan(highlighter.lastLexedLineCount, 300)
+        var cold = SyntaxHighlighter()
+        XCTAssertEqual(inserted, cold.tokens(forVisibleLines: shiftedViewport, in: rope, language: .swift))
+
+        rope.delete(byteRange: 0..<comment.utf8.count)
+        XCTAssertEqual(highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift), original)
+        XCTAssertLessThan(highlighter.lastReadLineCount, 300)
+        XCTAssertLessThan(highlighter.lastLexedLineCount, 300)
+    }
+
     func testDeepViewportSkipsCachedLineReadsAndRevalidatesAfterEdit() {
         var rope = Rope(String(repeating: "let value = 1\n", count: 100_000))
         let viewport = 99_960..<100_000
@@ -27,6 +48,8 @@ final class AxiomSyntaxTests: XCTestCase {
         var fresh = SyntaxHighlighter()
         XCTAssertEqual(edited, fresh.tokens(forVisibleLines: viewport, in: rope, language: .swift))
         XCTAssertNotEqual(edited, original)
+        XCTAssertEqual(highlighter.lastReadLineCount, 100_000)
+        XCTAssertEqual(highlighter.lastLexedLineCount, 100_000)
     }
 
     func testEditsNearEOFRereadOnlyTheChangedSuffix() {
