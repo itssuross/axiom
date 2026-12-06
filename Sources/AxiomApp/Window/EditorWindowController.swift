@@ -866,6 +866,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             jumpToPreviousGitHunk(nil)
         case "lsp.showHover":
             requestHover()
+        case "lsp.showLineDiagnostics":
+            showLineDiagnosticsAtCaret()
         case "lsp.goToDefinition":
             requestDefinition()
         case "lsp.findReferences":
@@ -1717,6 +1719,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             self.workspace.focusPane(id: requestingPane.paneID)
             self.requestDefinition()
         }
+        paneVC.onInspectLineDiagnostics = { [weak self] requestingPane, line in
+            guard let self else { return }
+            self.workspace.focusPane(id: requestingPane.paneID)
+            self.showLineDiagnostics(in: requestingPane, line: line)
+        }
         paneVC.onKeyEventInterceptor = { [weak self] pane, event in
             guard let self else { return false }
             pane.editorView.commandRegistry = self.commandRegistry
@@ -2343,6 +2350,47 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         return TextPoint(line: line, utf8Column: utf8Offset)
     }
 
+    public func showLineDiagnosticsAtCaret() {
+        guard let pane = activePaneViewController else { return }
+        let rope = pane.editorView.controller.document.rope
+        let head = min(max(pane.editorView.controller.document.selections.primary.head, 0), rope.byteCount)
+        let line = rope.point(forByteOffset: head).line
+        showLineDiagnostics(in: pane, line: line)
+    }
+
+    public func showLineDiagnostics(in pane: EditorPaneViewController, line: Int) {
+        let lineDiagnostics = pane.editorView.diagnostics(onLine: line)
+        guard !lineDiagnostics.isEmpty else { return }
+        let formatted = Self.formatLineDiagnostics(lineDiagnostics)
+        let anchorRect = pane.editorView.inlineDiagnosticRect(forLine: line) ?? pane.editorView.primaryCaretViewRect()
+        let hover = LSPHover(
+            contents: LSPMarkupContent(kind: "plaintext", value: formatted),
+            range: lineDiagnostics.first?.range
+        )
+        hoverPopoverController.show(
+            hover: hover,
+            relativeTo: anchorRect,
+            of: pane.editorView,
+            theme: workspace.theme
+        )
+    }
+
+    static func formatLineDiagnostics(_ diagnostics: [LSPDiagnostic]) -> String {
+        diagnostics.map { diag in
+            let severityLabel: String
+            switch diag.severity ?? .warning {
+            case .error: severityLabel = "Error"
+            case .warning: severityLabel = "Warning"
+            case .information: severityLabel = "Info"
+            case .hint: severityLabel = "Hint"
+            }
+            if let source = diag.source, !source.isEmpty {
+                return "[\(severityLabel) (\(source))] \(diag.message)"
+            }
+            return "[\(severityLabel)] \(diag.message)"
+        }.joined(separator: "\n\n")
+    }
+
     private func jumpToDiagnostic(forward: Bool) {
         guard let pane = activePaneViewController,
               let target = workspace.jumpToDiagnostic(in: pane.editorView, forward: forward)
@@ -2350,8 +2398,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         dismissIntelligencePopups()
         pane.focusEditor()
 
+        let lineDiagnostics = pane.editorView.diagnostics(onLine: target.range.start.line)
+        let messageText = lineDiagnostics.isEmpty
+            ? target.message
+            : Self.formatLineDiagnostics(lineDiagnostics)
         let hover = LSPHover(
-            contents: LSPMarkupContent(kind: "plaintext", value: target.message),
+            contents: LSPMarkupContent(kind: "plaintext", value: messageText),
             range: target.range
         )
         hoverPopoverController.show(
