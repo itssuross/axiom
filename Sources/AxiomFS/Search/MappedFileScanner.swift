@@ -5,73 +5,85 @@ struct MappedScanOutcome: Sendable {
     let matches: [SearchMatch]
     let wasSearched: Bool
     let isTruncated: Bool
+    var snapshot: SearchSnapshot?
 }
 
 struct MappedFileScanner: Sendable {
     static let defaultMaxFileBytes = 16 * 1024 * 1024
     private static let binaryProbeLimit = 8192
+    private static let skipped = MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
+    private struct MatchLimitReached: Error {}
+
+    typealias ReadChunk = (Int32, UnsafeMutableRawBufferPointer, Int) throws -> Int
+
+    static func readChunk(fd: Int32, buffer: UnsafeMutableRawBufferPointer, offset: Int) throws -> Int {
+        while true {
+            let count = pread(fd, buffer.baseAddress, buffer.count, off_t(offset))
+            if count >= 0 { return count }
+            if errno != EINTR { throw POSIXError(.EIO) }
+        }
+    }
 
     static func scan(
         file: FileNode,
         query: ProjectSearchQuery,
         maxFileBytes: Int = defaultMaxFileBytes,
-        maxMatches: Int? = nil
+        maxMatches: Int? = nil,
+        read: ReadChunk = readChunk
     ) -> MappedScanOutcome {
-        guard !query.pattern.isEmpty else {
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
         let matchLimit = min(query.maxMatchesPerFile, maxMatches ?? query.maxMatchesPerFile)
-        guard matchLimit > 0 else {
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
+        guard !query.pattern.isEmpty, matchLimit > 0,
+              let data = readSnapshot(at: file.url, maxFileBytes: maxFileBytes, read: read)
+        else { return skipped }
 
-        let fd = open(file.url.path, O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else {
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
-        var st = stat()
-        guard fstat(fd, &st) == 0 else {
-            close(fd)
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            close(fd)
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
-        if st.st_size <= 0 {
-            close(fd)
-            return MappedScanOutcome(matches: [], wasSearched: true, isTruncated: false)
-        }
-
-        guard st.st_size <= Int64(maxFileBytes) else {
-            close(fd)
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
-        let size = Int(st.st_size)
-        // fd may be closed immediately after mmap; the mapping remains valid until munmap.
-        let mapped = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
-        close(fd)
-
-        guard let mapped, mapped != MAP_FAILED else {
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-        defer { munmap(mapped, size) }
-
-        let rawBuffer = UnsafeRawBufferPointer(start: mapped, count: size)
-        if containsBinaryNull(rawBuffer) {
-            return MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
-        }
-
-        let bytes = rawBuffer.bindMemory(to: UInt8.self)
-        if query.isRegex {
-            return scanRegex(file: file, bytes: bytes, query: query, matchLimit: matchLimit)
-        } else {
+        var outcome = data.withUnsafeBytes { rawBuffer in
+            guard !containsBinaryNull(rawBuffer) else { return skipped }
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            if query.isRegex {
+                return scanRegex(file: file, bytes: bytes, query: query, matchLimit: matchLimit)
+            }
             return scanLiteral(file: file, bytes: bytes, query: query, matchLimit: matchLimit)
+        }
+        if !outcome.matches.isEmpty {
+            outcome.snapshot = SearchSnapshot(data)
+        }
+        return outcome
+    }
+
+    static func readSnapshot(
+        at url: URL,
+        maxFileBytes: Int,
+        read: ReadChunk = readChunk
+    ) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size >= 0, info.st_size <= maxFileBytes
+        else { return nil }
+
+        let size = Int(info.st_size)
+        guard size > 0 else { return Data() }
+
+        var data = Data(count: size)
+        do {
+            let bytesRead = try data.withUnsafeMutableBytes { buffer in
+                var offset = 0
+                while offset < buffer.count {
+                    let remaining = UnsafeMutableRawBufferPointer(rebasing: buffer[offset...])
+                    let count = try read(fd, remaining, offset)
+                    guard count >= 0, count <= remaining.count else { throw POSIXError(.EIO) }
+                    if count == 0 { break }
+                    offset += count
+                }
+                return offset
+            }
+            data.count = bytesRead
+            return data
+        } catch {
+            return nil
         }
     }
 
@@ -90,7 +102,7 @@ struct MappedFileScanner: Sendable {
         let patternBytes = Array(query.pattern.utf8)
         let isASCIIPattern = patternBytes.allSatisfy { $0 < 0x80 }
 
-        if isASCIIPattern || query.isCaseSensitive {
+        if query.isCaseSensitive || (isASCIIPattern && bytes.allSatisfy { $0 < 0x80 }) {
             return scanLiteralBytes(
                 file: file,
                 bytes: bytes,
@@ -213,7 +225,7 @@ struct MappedFileScanner: Sendable {
         while searchStart < content.endIndex,
               let range = content.range(
                   of: query.pattern,
-                  options: [.caseInsensitive, .literal],
+                  options: [.caseInsensitive],
                   range: searchStart..<content.endIndex
               ) {
             let matchStart = content.utf8.distance(from: content.startIndex, to: range.lowerBound)
@@ -255,39 +267,37 @@ struct MappedFileScanner: Sendable {
 
         var matches: [SearchMatch] = []
         var lineTracker = LineTracker(bytes: bytes)
-        var searchStart = content.startIndex
         var truncated = false
+        var previousIndex = content.utf8.startIndex
+        var previousOffset = 0
 
-        while searchStart <= content.endIndex,
-              let match = content[searchStart...].firstMatch(of: regex) {
-            let range = match.range
-            let matchStart = content.utf8.distance(from: content.startIndex, to: range.lowerBound)
-            let matchEnd = content.utf8.distance(from: content.startIndex, to: range.upperBound)
+        // The replacement callback iterates the original subject and lets us stop at the match cap.
+        do {
+            _ = try content.replacing(regex) { match -> String in
+                let range = match.range
+                let matchStart = previousOffset + content.utf8.distance(from: previousIndex, to: range.lowerBound)
+                let matchEnd = matchStart + content.utf8.distance(from: range.lowerBound, to: range.upperBound)
+                previousIndex = range.upperBound
+                previousOffset = matchEnd
 
-            if !query.isWholeWord || isWholeWordBoundary(bytes, start: matchStart, end: matchEnd) {
-                if matches.count >= matchLimit {
-                    truncated = true
-                    break
+                guard !query.isWholeWord || isWholeWordBoundary(bytes, start: matchStart, end: matchEnd) else {
+                    return ""
                 }
-                matches.append(
-                    lineTracker.makeMatch(
-                        file: file,
-                        matchStart: matchStart,
-                        matchEnd: matchEnd
-                    )
-                )
-                if range.upperBound > range.lowerBound {
-                    searchStart = range.upperBound
-                } else if range.lowerBound < content.endIndex {
-                    searchStart = content.unicodeScalars.index(after: range.lowerBound)
-                } else {
-                    break
+                guard matches.count < matchLimit else { throw MatchLimitReached() }
+                var result = lineTracker.makeMatch(file: file, matchStart: matchStart, matchEnd: matchEnd)
+                result.captures = match.output.map { capture in
+                    let byteRange = capture.range.map { range in
+                        let start = matchStart + content.utf8.distance(from: match.range.lowerBound, to: range.lowerBound)
+                        let end = start + content.utf8.distance(from: range.lowerBound, to: range.upperBound)
+                        return start..<end
+                    }
+                    return SearchCapture(name: capture.name, byteRange: byteRange)
                 }
-            } else if range.lowerBound < content.endIndex {
-                searchStart = content.unicodeScalars.index(after: range.lowerBound)
-            } else {
-                break
+                matches.append(result)
+                return ""
             }
+        } catch {
+            truncated = true
         }
 
         return MappedScanOutcome(matches: matches, wasSearched: true, isTruncated: truncated)
