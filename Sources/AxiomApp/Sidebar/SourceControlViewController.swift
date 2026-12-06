@@ -727,14 +727,11 @@ public final class SourceControlViewController: NSViewController,
     }
 
     private func applyTheme(_ theme: EditorTheme) {
-        let bg = Self.nsColor(theme.gutterBackground)
         let editorBg = Self.nsColor(theme.background)
         let fg = Self.nsColor(theme.foreground)
         let muted = Self.nsColor(theme.lineNumber)
         let separator = Self.nsColor(theme.gutterSeparator)
 
-        view.layer?.backgroundColor = bg.cgColor
-        headerContainer.layer?.backgroundColor = bg.cgColor
         headerSeparator.layer?.backgroundColor = separator.cgColor
         diffSeparator.layer?.backgroundColor = separator.cgColor
         rightBorder.layer?.backgroundColor = separator.cgColor
