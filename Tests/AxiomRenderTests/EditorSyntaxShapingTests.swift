@@ -49,7 +49,7 @@ final class EditorSyntaxShapingTests: XCTestCase {
 
     func testLigaturesKeepTheGridAndStopAtSyntaxStyleBoundaries() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let metrics = FontMetrics(fontFamily: "Times New Roman")
+        let metrics = FontMetrics(fontFamily: "Menlo")
         let atlas = GlyphAtlas(device: device, metrics: metrics, initialDimension: 64)
         let theme = try EditorTheme.load(fromTOML: """
             [syntax]
