@@ -1,5 +1,5 @@
 import AppKit
-import AxiomApp
+@testable import AxiomApp
 import AxiomCore
 import AxiomRender
 import AxiomTerminal
@@ -243,6 +243,51 @@ final class TerminalInteractionAndSettingsTests: XCTestCase {
         XCTAssertEqual(matches.map(\.id), ["terminal.clearScrollback"])
         XCTAssertEqual(matches.first?.title, "Clear Scrollback")
         XCTAssertEqual(matches.first?.category, "Terminal")
+    }
+
+    func testTerminalPausesRenderingWhileHiddenAndResumesWhenUnhidden() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        let host = NSView(frame: frame)
+        let terminal = TerminalView(theme: .axiomDark, config: .default, frame: frame)
+        host.addSubview(terminal)
+
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+
+        terminal.layout()
+        XCTAssertEqual(terminal.renderedFrameCount, 1)
+
+        terminal.isHidden = true
+        terminal.requestRender()
+        terminal.layout()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(terminal.renderedFrameCount, 1)
+        XCTAssertTrue(terminal.hasPendingRender)
+
+        terminal.isHidden = false
+        let deadline = ContinuousClock.now + .seconds(2)
+        while terminal.renderedFrameCount < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(terminal.renderedFrameCount, 2)
+
+        let beforeAncestorHide = terminal.renderedFrameCount
+        host.isHidden = true
+        terminal.requestRender()
+        terminal.layout()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(terminal.renderedFrameCount, beforeAncestorHide)
+
+        host.isHidden = false
+        let resumeDeadline = ContinuousClock.now + .seconds(2)
+        while terminal.renderedFrameCount <= beforeAncestorHide && ContinuousClock.now < resumeDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(terminal.renderedFrameCount, beforeAncestorHide)
     }
 
     private func makeTerminal(suffix: String = "") throws -> TerminalView {
