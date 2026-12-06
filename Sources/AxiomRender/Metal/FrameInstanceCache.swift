@@ -21,6 +21,9 @@ public final class EditorFrameCache {
         let viewportWidth: CGFloat
         let wordWrap: WordWrapMode
         let wrapLimit: Int?
+        let showIndentGuides: Bool
+        let renderWhitespace: RenderWhitespaceMode
+        let rulerColumn: Int?
         let atlasGeneration: UInt64
     }
 
@@ -91,7 +94,10 @@ public final class EditorFrameCache {
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
-        showInlineDiagnostics: Bool = true
+        showInlineDiagnostics: Bool = true,
+        showIndentGuides: Bool = true,
+        renderWhitespace: RenderWhitespaceMode = .none,
+        rulerColumn: Int? = nil
     ) -> FrameInstances {
         atlas.beginFrame()
         let rope = document.rope
@@ -121,6 +127,9 @@ public final class EditorFrameCache {
             viewportWidth: viewport.viewportSize.width,
             wordWrap: viewport.wordWrap,
             wrapLimit: wrapLimit,
+            showIndentGuides: showIndentGuides,
+            renderWhitespace: renderWhitespace,
+            rulerColumn: rulerColumn,
             atlasGeneration: atlas.atlasGeneration
         )
         if header != nextHeader {
@@ -209,6 +218,9 @@ public final class EditorFrameCache {
                     viewportWidth: current.viewportWidth,
                     wordWrap: current.wordWrap,
                     wrapLimit: current.wrapLimit,
+                    showIndentGuides: current.showIndentGuides,
+                    renderWhitespace: current.renderWhitespace,
+                    rulerColumn: current.rulerColumn,
                     atlasGeneration: atlas.atlasGeneration
                 )
             }
@@ -558,6 +570,33 @@ public final class EditorFrameCache {
             )
         }
 
+        if let rulerRect = FrameInstanceBuilder.columnRulerRect(
+            rulerColumn: rulerColumn,
+            viewport: viewport,
+            lineCount: lineCount,
+            theme: theme
+        ) {
+            backgroundRectsScratch.append(rulerRect)
+        }
+
+        if showIndentGuides && !visibleRange.isEmpty {
+            let primaryHeadByte = min(max(document.selections.primary.head, 0), rope.byteCount)
+            let primaryCaretLine = rope.point(forByteOffset: primaryHeadByte).line
+            backgroundRectsScratch.append(contentsOf: FrameInstanceBuilder.indentGuideRects(
+                visibleRange: visibleRange,
+                visualRowStarts: visualRowStarts,
+                layouts: visibleLayouts,
+                rope: rope,
+                tabWidth: tabWidth,
+                primaryCaretLine: primaryCaretLine,
+                viewport: viewport,
+                lineCount: lineCount,
+                theme: theme,
+                flags: scrollFlag,
+                applyVerticalScroll: false
+            ))
+        }
+
         if let bracketMatch, !visibleRange.isEmpty {
             let points = [bracketMatch.openPoint, bracketMatch.closePoint]
             for point in points where visibleRange.contains(point.line) {
@@ -649,6 +688,22 @@ public final class EditorFrameCache {
                     )
                 }
             }
+        }
+
+        if renderWhitespace != .none && !visibleRange.isEmpty {
+            backgroundRectsScratch.append(contentsOf: FrameInstanceBuilder.whitespaceIndicatorRects(
+                visibleRange: visibleRange,
+                visualRowStarts: visualRowStarts,
+                layouts: visibleLayouts,
+                rope: rope,
+                selections: clampedSelections,
+                mode: renderWhitespace,
+                viewport: viewport,
+                lineCount: lineCount,
+                theme: theme,
+                flags: scrollFlag,
+                applyVerticalScroll: false
+            ))
         }
 
         let index = diagnosticIndex ?? (diagnostics.isEmpty ? .empty : LSPDiagnosticIndex(diagnostics))
