@@ -90,11 +90,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
 
     public init(
         configFileURL: URL = AxiomConfig.defaultConfigURL,
-        themesDirectory: URL = EditorTheme.defaultThemesDirectory
+        themesDirectory: URL = EditorTheme.defaultThemesDirectory,
+        fallbackConfig: AxiomConfig = .default
     ) {
         self.configFileURL = configFileURL
         self.themesDirectory = themesDirectory
-        self.currentConfig = EditorController.loadDefaultConfig(from: configFileURL)
+        self.currentConfig = EditorController.loadConfigIfValid(from: configFileURL) ?? fallbackConfig
 
         self.themePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         self.restoreSessionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -198,7 +199,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     }
 
     public func reloadFromDisk() {
-        let loaded = EditorController.loadDefaultConfig(from: configFileURL)
+        guard let loaded = EditorController.loadConfigIfValid(from: configFileURL) else { return }
         applyExternalConfig(loaded)
     }
 
