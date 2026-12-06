@@ -94,10 +94,10 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
             statusLabel.textColor = nsColor(theme.diagnosticError)
         } else if searchField.stringValue.isEmpty {
             statusLabel.stringValue = ""
-            statusLabel.textColor = nsColor(theme.lineNumber)
+            statusLabel.textColor = .secondaryLabelColor
         } else if totalMatches == 0 {
             statusLabel.stringValue = "No results"
-            statusLabel.textColor = nsColor(theme.lineNumber)
+            statusLabel.textColor = .secondaryLabelColor
         } else {
             let displayIndex = (matchIndex ?? 0) + 1
             statusLabel.stringValue = "\(displayIndex) of \(totalMatches)"
