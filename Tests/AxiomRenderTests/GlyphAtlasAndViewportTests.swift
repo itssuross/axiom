@@ -1,6 +1,7 @@
 import AxiomCore
 import AxiomRender
 import CoreGraphics
+import CoreText
 import Metal
 import XCTest
 
@@ -62,6 +63,27 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
         XCTAssertGreaterThan(fallback.lineHeightPoints, fallback.ascentPoints + fallback.descentPoints)
         XCTAssertEqual(fromConfig.pointSize, 14.0)
         XCTAssertEqual(fromConfig.backingScaleFactor, 2.0)
+    }
+
+    func testDefaultSFMonoResolvesSystemMonospacedAndPartialBoldItalicPreservesBold() {
+        let sfMono = FontMetrics()
+        let regularName = CTFontCopyPostScriptName(sfMono.makeCTFont()) as String
+        XCTAssertTrue(
+            regularName.contains("AppleSystemUIFontMonospaced") || regularName.contains("SFMono"),
+            "Expected SF Mono resolution, got \(regularName)"
+        )
+        XCTAssertNotEqual(regularName, "Menlo-Regular")
+
+        let sfMonoBoldItalic = sfMono.makeCTFont(isBold: true, isItalic: true)
+        let sfTraits = CTFontGetSymbolicTraits(sfMonoBoldItalic)
+        XCTAssertTrue(sfTraits.contains(.boldTrait))
+        XCTAssertTrue(sfTraits.contains(.italicTrait))
+
+        let ptMono = FontMetrics(fontFamily: "PT Mono")
+        let ptBoldItalic = ptMono.makeCTFont(isBold: true, isItalic: true)
+        let ptName = CTFontCopyPostScriptName(ptBoldItalic) as String
+        XCTAssertEqual(ptName, "PTMono-Bold")
+        XCTAssertTrue(CTFontGetSymbolicTraits(ptBoldItalic).contains(.boldTrait))
     }
 
     @MainActor
