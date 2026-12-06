@@ -233,4 +233,44 @@ final class EditorErgonomicsIntegrationTests: XCTestCase {
         XCTAssertEqual(view.controller.document.selections.selections.count, 3)
         XCTAssertTrue(statusBar.cursorLabel.stringValue.contains("3 selections"))
     }
+
+    func testToggleWordWrapCommandAndVisualRowCursorNavigation() throws {
+        let registry = CommandRegistry()
+        let descriptor = try XCTUnwrap(registry.command(withID: "view.toggleWordWrap"))
+        XCTAssertEqual(descriptor.defaultBinding, KeystrokeBinding.parse("Option+Z"))
+
+        let view = try makeEditorView(
+            text: "hello world swift\nsecond",
+            config: AxiomConfig(wordWrap: .off, wordWrapColumn: 8)
+        )
+        XCTAssertFalse(view.viewport.isSoftWrapEnabled)
+
+        view.toggleWordWrap()
+        XCTAssertTrue(view.viewport.isSoftWrapEnabled)
+        XCTAssertEqual(view.viewport.wordWrap, .viewport)
+
+        let columnView = try makeEditorView(
+            text: "hello world swift\nsecond",
+            config: AxiomConfig(wordWrap: .column, wordWrapColumn: 8)
+        )
+        columnView.controller.document.selections = .caret(at: 2)
+        columnView.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(columnView.controller.document.selections.primary.head, 8)
+        columnView.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        XCTAssertEqual(columnView.controller.document.selections.primary.head, 2)
+
+        view.toggleWordWrap()
+        XCTAssertFalse(view.viewport.isSoftWrapEnabled)
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let configURL = tempDir.appending(path: "config.toml")
+        let settings = SettingsWindowController(configFileURL: configURL, fallbackConfig: .default)
+        settings.wordWrapPopUp.selectItem(at: 2)
+        settings.wordWrapPopUp.sendAction(settings.wordWrapPopUp.action, to: settings.wordWrapPopUp.target)
+        XCTAssertEqual(settings.currentConfig.wordWrap, .column)
+        let saved = try AxiomConfig.load(fromTOML: try String(contentsOf: configURL, encoding: .utf8))
+        XCTAssertEqual(saved.wordWrap, .column)
+    }
 }
