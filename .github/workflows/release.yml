@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: macos-26
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Swift 6.4
+        uses: SwiftyLab/setup-swift@v1
+        with:
+          swift-version: "6.4"
+          check-latest: true
+
+      - name: Build with SwiftPM
+        run: swift build
+
+      - name: Run test suite
+        run: swift test
+
+      - name: Build and verify release bundle
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ./scripts/bundle.sh
+          VERSION="${TAG#v}"
+          contents=build/Axiom.app/Contents
+          plist="$contents/Info.plist"
+
+          actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          if [[ "$actual_version" != "$VERSION" ]]; then
+            echo "::error::Bundle version $actual_version does not match release version $VERSION."
+            exit 1
+          fi
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$plist")" = AppIcon
+
+          for resource in Assets.car AppIcon.icns AxiomShaders.metallib; do
+            if [[ ! -s "$contents/Resources/$resource" ]]; then
+              echo "::error::Missing or empty bundle resource $resource."
+              exit 1
+            fi
+          done
+
+      - name: Package app and write SHA-256 checksum
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          ditto -c -k --sequesterRsrc --keepParent build/Axiom.app "build/Axiom-${VERSION}-arm64.zip"
+          cd build
+          archive="Axiom-${VERSION}-arm64.zip"
+          shasum -a 256 "$archive" > "$archive.sha256"
+
+      - name: Publish GitHub release and assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          archive="build/Axiom-${TAG#v}-arm64.zip"
+          title="Axiom $TAG"
+
+          if gh release view "$TAG" --json id >/dev/null 2>&1; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" --jq .body |
+              gh release edit "$TAG" --verify-tag --title "$title" --notes-file -
+            gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+            gh release edit "$TAG" --verify-tag --draft=false
+          else
+            gh release create "$TAG" "$archive" "$archive.sha256" \
+              --verify-tag --title "$title" --generate-notes
+          fi
