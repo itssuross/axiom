@@ -24,6 +24,7 @@ public final class EditorFrameCache {
 
     private struct CachedLine {
         let text: String
+        let hints: [LSPInlayHint]
         let tokens: [SyntaxToken]
         let layout: FrameInstanceBuilder.LineLayout
         var glyphs: [GlyphInstance]
@@ -78,6 +79,7 @@ public final class EditorFrameCache {
         atlas: GlyphAtlas,
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
+        semanticTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
         diagnosticIndex: LSPDiagnosticIndex? = nil,
         gitLineStatuses: [Int: GitLineStatus] = [:],
@@ -173,8 +175,8 @@ public final class EditorFrameCache {
         var missingLines: [(line: Int, text: String)] = []
         missingLines.reserveCapacity(visibleRange.count)
         for line in visibleRange {
-            let lineTokens = syntaxTokens[line] ?? []
-            if var cached = lineCache[line], cached.tokens == lineTokens {
+            let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
+            if var cached = lineCache[line], cached.tokens == lineTokens, cached.hints == viewport.inlayHints[line, default: []] {
                 if !cached.needsTextCheck {
                     visibleLayouts[line] = cached.layout
                     reusedLines += 1
@@ -195,7 +197,7 @@ public final class EditorFrameCache {
         }
 
         for (line, lineText) in missingLines {
-            let lineTokens = syntaxTokens[line] ?? []
+            let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
             let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
             let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
 
@@ -302,7 +304,27 @@ public final class EditorFrameCache {
                 run.removeAll(keepingCapacity: true)
             }
 
+            var hints = viewport.inlayHints[line, default: []][...]
+            var virtualColumns = 0
+            func appendHints() {
+                while let hint = hints.first, hint.position.character <= utf16Offset {
+                    hints.removeFirst()
+                    flushRun()
+                    for character in EditorViewport.inlayText(hint) {
+                        let text = String(character)
+                        let growthBefore = atlas.growthGeneration
+                        let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: text))
+                        syncLocalAtlasGrowth(from: growthBefore)
+                        appendLineGlyph(entry, page: page, at: column, color: theme.lineNumber.simd)
+                        let advance = viewport.visualColumn(in: text)
+                        virtualColumns += advance
+                        column += advance
+                    }
+                }
+            }
+
             for character in lineText {
+                appendHints()
                 let text = String(character)
                 columnOffsets.append(
                     FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
@@ -319,7 +341,7 @@ public final class EditorFrameCache {
                 let ascii = text.utf8.count == 1 && text.utf8.first.map { (0x20...0x7E).contains($0) } == true
                 if character == "\t" {
                     flushRun()
-                    column = ((column / tabWidth) + 1) * tabWidth
+                    column = (((column - virtualColumns) / tabWidth) + 1) * tabWidth + virtualColumns
                 } else if fontLigatures && ascii && character != " " {
                     if runStyle != style || run.utf8.count >= 64 { flushRun() }
                     if run.isEmpty {
@@ -345,6 +367,7 @@ public final class EditorFrameCache {
                 utf8Offset += text.utf8.count
                 utf16Offset += text.utf16.count
             }
+            appendHints()
             flushRun()
             columnOffsets.append(
                 FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
@@ -352,6 +375,7 @@ public final class EditorFrameCache {
             let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column)
             lineCache[line] = CachedLine(
                 text: lineText,
+                hints: viewport.inlayHints[line, default: []],
                 tokens: lineTokens,
                 layout: layout,
                 glyphs: lineGlyphs,
