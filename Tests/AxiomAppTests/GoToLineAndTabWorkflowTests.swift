@@ -51,6 +51,22 @@ final class GoToLineAndTabWorkflowTests: XCTestCase {
         XCTAssertFalse(editor.document.isDirty)
     }
 
+
+    func testFinalNewlinePreservesCRLF() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("crlf.txt")
+        try Data("a\r\nb".utf8).write(to: url)
+        let workspace = WorkspaceController(config: AxiomConfig(insertFinalNewline: true))
+        try workspace.openFile(url: url)
+
+        let saved = try await workspace.saveActiveDocument()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try Data(contentsOf: url), Data("a\r\nb\r\n".utf8))
+        XCTAssertTrue(workspace.activeEditor.document.undo())
+        XCTAssertEqual(workspace.activeEditor.document.rope.toString(), "a\r\nb")
+    }
+
     func testSaveOptionsApplyIndependentlyAndLeaveEmptyFilesEmpty() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
