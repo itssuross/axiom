@@ -173,6 +173,67 @@ final class DiagnosticAndHunkNavigationTests: XCTestCase {
         XCTAssertEqual(editor.controller.document.rope.toString(), "b\na")
     }
 
+    func testInlineDiagnosticsRevealAllLineDiagnosticsAndRespectSettingsToggle() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "axiom-inline-diag-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appending(path: "config.toml")
+
+        let settings = SettingsWindowController(configFileURL: configURL, fallbackConfig: .default)
+        defer { settings.window?.close() }
+        XCTAssertEqual(settings.showInlineDiagnosticsCheckbox.state, .on)
+        settings.showInlineDiagnosticsCheckbox.state = .off
+        _ = settings.showInlineDiagnosticsCheckbox.sendAction(
+            settings.showInlineDiagnosticsCheckbox.action,
+            to: settings.showInlineDiagnosticsCheckbox.target
+        )
+        XCTAssertFalse(settings.currentConfig.showInlineDiagnostics)
+
+        let workspace = WorkspaceController(config: .default)
+        let windowController = EditorWindowController(workspace: workspace)
+        windowController.suppressWelcomeView = true
+        defer { windowController.window?.close() }
+        let pane = try XCTUnwrap(windowController.activePaneViewController)
+        pane.editorView.controller.document.insertText("let value = brokenCall()")
+        pane.editorView.controller.document.selections = .caret(at: 4)
+
+        let longError = String(repeating: "cannot convert value of type Int to expected argument type String ", count: 3)
+        let secondaryWarning = "result of call to brokenCall is unused"
+        let lineDiagnostics = [
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 12), end: LSPPosition(line: 0, character: 22)),
+                severity: .warning,
+                source: "swiftc",
+                message: secondaryWarning
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 4), end: LSPPosition(line: 0, character: 9)),
+                severity: .error,
+                source: "sourcekit",
+                message: longError
+            ),
+        ]
+        pane.editorView.diagnostics = lineDiagnostics
+
+        let ordered = pane.editorView.diagnostics(onLine: 0)
+        XCTAssertEqual(ordered.map(\.severity), [.error, .warning])
+        let formatted = EditorWindowController.formatLineDiagnostics(ordered)
+        XCTAssertTrue(formatted.contains("[Error (sourcekit)] \(longError)"))
+        XCTAssertTrue(formatted.contains("[Warning (swiftc)] \(secondaryWarning)"))
+        XCTAssertNotNil(pane.editorView.inlineDiagnosticRect(forLine: 0))
+
+        // Editable text and selection remain untouched.
+        XCTAssertEqual(pane.editorView.controller.document.rope.toString(), "let value = brokenCall()")
+        XCTAssertEqual(pane.editorView.controller.document.selections, .caret(at: 4))
+        XCTAssertTrue(windowController.executeCommand(id: "lsp.showLineDiagnostics"))
+        XCTAssertEqual(pane.editorView.controller.document.selections, .caret(at: 4))
+
+        // Disabling inline diagnostics clears inline rect while keeping Problems/navigation data intact.
+        pane.editorView.controller.config.showInlineDiagnostics = false
+        XCTAssertNil(pane.editorView.inlineDiagnosticRect(forLine: 0))
+        XCTAssertEqual(pane.editorView.diagnostics(onLine: 0).count, 2)
+    }
+
     private func press(
         _ key: String,
         characters: String? = nil,
