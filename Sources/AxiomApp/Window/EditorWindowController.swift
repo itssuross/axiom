@@ -878,6 +878,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             workspace.selectPreviousTab()
         case "view.toggleTheme":
             toggleTheme(nil)
+        case "view.toggleWordWrap":
+            toggleWordWrap(nil)
         case "view.zoomIn":
             zoomIn(nil)
         case "view.zoomOut":
@@ -1519,6 +1521,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         if menuItem.action == #selector(clearTerminalScrollback(_:)) {
             return terminalPanelController.hasActiveSessions
         }
+        if menuItem.action == #selector(toggleWordWrap(_:)) {
+            menuItem.state = (activePaneViewController?.editorView.viewport.isSoftWrapEnabled == true) ? .on : .off
+            return activePaneViewController != nil
+        }
         return true
     }
 
@@ -1541,6 +1547,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     @objc public func toggleTheme(_ sender: Any?) {
         workspace.toggleTheme()
+    }
+
+    @objc public func toggleWordWrap(_ sender: Any?) {
+        activePaneViewController?.editorView.toggleWordWrap()
     }
 
     @objc public func zoomIn(_ sender: Any?) {
