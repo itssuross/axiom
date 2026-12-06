@@ -12,6 +12,71 @@ final class AxiomTerminalTests: XCTestCase {
         return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: CharacterSet(charactersIn: " "))
     }
 
+    func testResizePreservesPromptAndPullsHistoryFromAWrappedBuffer() {
+        var grid = TerminalGrid(columns: 8, rows: 4, maxScrollbackLines: 3)
+        var parser = ANSIVTParser()
+        parser.feed(Data("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8".utf8), into: &grid)
+        grid.saveCursor()
+        grid.scrollViewport(byDeltaLines: 1)
+        grid.resize(columns: 8, rows: 2)
+        XCTAssertEqual(grid.visibleRows().map(rowText), ["7", "8"])
+        XCTAssertEqual(grid.cursor.row, 1)
+        XCTAssertEqual(grid.scrollbackCount, 3)
+        XCTAssertEqual(grid.viewportScrollOffset, 3)
+        XCTAssertEqual(rowText(grid.visibleRow(at: 0)), "4")
+
+        grid.resize(columns: 8, rows: 4)
+        XCTAssertEqual(grid.visibleRows().map(rowText), ["5", "6", "7", "8"])
+        XCTAssertEqual(grid.viewportScrollOffset, 1)
+        XCTAssertEqual(rowText(grid.visibleRow(at: 0)), "4")
+        XCTAssertEqual(grid.scrollbackCount, 1)
+        grid.moveCursor(row: 0, column: 0)
+        grid.restoreCursor()
+        XCTAssertEqual(grid.cursor.row, 3)
+        XCTAssertEqual(grid.cursor.column, 1)
+    }
+
+    func testAlternateScreenResizePreservesPrimaryPromptAndHistory() {
+        var grid = TerminalGrid(columns: 12, rows: 3)
+        var parser = ANSIVTParser()
+        parser.feed(Data("one\r\ntwo\r\nprompt\u{1B}[?1049hTUI".utf8), into: &grid)
+        grid.resize(columns: 10, rows: 1)
+        XCTAssertEqual(grid.scrollbackCount, 0)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "TUI")
+        parser.feed(Data("\u{1B}[?1049l".utf8), into: &grid)
+        XCTAssertEqual(rowText(grid.visibleRow(0)), "prompt")
+        XCTAssertEqual(grid.cursor.row, 0)
+        XCTAssertEqual(grid.cursor.column, 6)
+        XCTAssertEqual(grid.scrollbackCount, 2)
+    }
+
+    func testParserReturnsOrderedDeviceRepliesAcrossInputChunks() {
+        var grid = TerminalGrid(columns: 20, rows: 10)
+        var parser = ANSIVTParser()
+        XCTAssertTrue(parser.feed(Data("\u{1B}[4;7H\u{1B}[6".utf8), into: &grid).isEmpty)
+        let replies = parser.feed(Data("n\u{1B}[5n\u{1B}[c\u{1B}[0c\u{1B}[>c\u{1B}[>0c".utf8), into: &grid)
+        let expected = "\u{1B}[4;7R\u{1B}[0n\u{1B}[?1;2c\u{1B}[?1;2c\u{1B}[>0;0;0c\u{1B}[>0;0;0c"
+        XCTAssertEqual(String(decoding: replies, as: UTF8.self), expected)
+        XCTAssertTrue(parser.feed(Data("\u{1B}[3c\u{1B}[>1c\u{1B}[?5n".utf8), into: &grid).isEmpty)
+    }
+
+    func testPTYDeliversTerminalRepliesToForegroundProcess() throws {
+        let script = #"""
+        stty raw -echo || exit 1
+        printf '\033[3;5H\033[6n\033[5n\033[c\033[>c'
+        expected=$(printf '\033[3;5R\033[0n\033[?1;2c\033[>0;0;0c')
+        received=$(dd bs=1 count="${#expected}" 2>/dev/null)
+        [ "$received" = "$expected" ] && printf '\033[1;1Hreplies-ok'
+        """#
+        let session = PTYSession(executable: "/bin/sh", arguments: ["-c", script])
+        defer { session.terminate() }
+        let exited = expectation(description: "Foreground command receives terminal replies")
+        session.onExit = { _ in exited.fulfill() }
+        try session.start()
+        wait(for: [exited], timeout: 5)
+        XCTAssertEqual(rowText(session.snapshot().cells[0]), "replies-ok")
+    }
+
     func testGridASCIIAndWideScalars() {
         var grid = TerminalGrid(columns: 6, rows: 3)
         for scalar in "A界🚀".unicodeScalars {
