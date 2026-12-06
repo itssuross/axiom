@@ -16,8 +16,10 @@ public struct DirectoryScanner: Sendable {
 
     public static func scan(
         rootURL: URL,
-        additionalIgnoreRules: [String] = []
+        additionalIgnoreRules: [String] = [],
+        cancellation: ProjectScanCancellation? = nil
     ) throws -> ProjectIndex {
+        try cancellation?.check()
         let standardizedRoot = rootURL.standardizedFileURL
         var baseMatcher = GitignoreMatcher(includeDefaults: true)
         if !additionalIgnoreRules.isEmpty {
@@ -34,9 +36,11 @@ public struct DirectoryScanner: Sendable {
             matcher: baseMatcher,
             buffer: buffer,
             allFiles: &allFiles,
-            isRoot: true
+            isRoot: true,
+            cancellation: cancellation
         )
 
+        try cancellation?.check()
         allFiles.sort { lhs, rhs in
             switch lhs.relativePath.localizedStandardCompare(rhs.relativePath) {
             case .orderedAscending:
@@ -48,6 +52,7 @@ public struct DirectoryScanner: Sendable {
             }
         }
 
+        try cancellation?.check()
         let rootNode = FileNode(
             name: standardizedRoot.lastPathComponent,
             relativePath: "",
@@ -69,8 +74,10 @@ public struct DirectoryScanner: Sendable {
         matcher: GitignoreMatcher,
         buffer: UnsafeMutableRawPointer,
         allFiles: inout [FileNode],
-        isRoot: Bool
+        isRoot: Bool,
+        cancellation: ProjectScanCancellation?
     ) throws -> [FileNode] {
+        try cancellation?.check()
         let path = url.path
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if fd < 0 {
@@ -81,7 +88,7 @@ public struct DirectoryScanner: Sendable {
         }
         defer { close(fd) }
 
-        let entries = try readEntriesBulk(fd: fd, path: path, buffer: buffer)
+        let entries = try readEntriesBulk(fd: fd, path: path, buffer: buffer, cancellation: cancellation)
 
         var localMatcher = matcher
         if entries.contains(where: { $0.name == ".gitignore" && $0.kind != .directory }) {
@@ -95,6 +102,7 @@ public struct DirectoryScanner: Sendable {
         nodes.reserveCapacity(entries.count)
 
         for entry in entries {
+            try cancellation?.check()
             let entryRelPath = relativePath.isEmpty ? entry.name : "\(relativePath)/\(entry.name)"
             let isDir = entry.kind == .directory
             if localMatcher.isIgnored(relativePath: entryRelPath, isDirectory: isDir) {
@@ -109,7 +117,8 @@ public struct DirectoryScanner: Sendable {
                     matcher: localMatcher,
                     buffer: buffer,
                     allFiles: &allFiles,
-                    isRoot: false
+                    isRoot: false,
+                    cancellation: cancellation
                 )
                 nodes.append(
                     FileNode(
@@ -140,7 +149,8 @@ public struct DirectoryScanner: Sendable {
     private static func readEntriesBulk(
         fd: Int32,
         path: String,
-        buffer: UnsafeMutableRawPointer
+        buffer: UnsafeMutableRawPointer,
+        cancellation: ProjectScanCancellation?
     ) throws -> [RawEntry] {
         var attrList = attrlist()
         attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
@@ -151,6 +161,7 @@ public struct DirectoryScanner: Sendable {
         var entries: [RawEntry] = []
 
         while true {
+            try cancellation?.check()
             let count = getattrlistbulk(fd, &attrList, buffer, bulkBufferSize, 0)
             if count == 0 {
                 break
