@@ -270,6 +270,42 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
         XCTAssertTrue(LSPDocumentSymbol.childSymbols(of: sibling, in: symbols).isEmpty)
     }
 
+    func testChildSymbolsSweepLineHandlesLargeFlatHierarchiesAndSharedEndRanges() {
+        var flatSymbols: [LSPDocumentSymbol] = []
+        flatSymbols.reserveCapacity(2_400)
+        for group in 0..<400 {
+            let base = group * 10
+            let container = LSPDocumentSymbol(
+                name: "Type\(group)",
+                kind: .struct,
+                range: LSPRange(start: LSPPosition(line: base, character: 0), end: LSPPosition(line: base + 8, character: 1)),
+                selectionRange: LSPRange(start: LSPPosition(line: base, character: 7), end: LSPPosition(line: base, character: 12)),
+                depth: 0
+            )
+            flatSymbols.append(container)
+            for member in 0..<5 {
+                let startLine = base + 1 + member
+                let endLine = member == 4 ? base + 8 : startLine
+                let endChar = member == 4 ? 1 : 10
+                flatSymbols.append(LSPDocumentSymbol(
+                    name: "member\(group)_\(member)",
+                    kind: .method,
+                    range: LSPRange(start: LSPPosition(line: startLine, character: 4), end: LSPPosition(line: endLine, character: endChar)),
+                    selectionRange: LSPRange(start: LSPPosition(line: startLine, character: 9), end: LSPPosition(line: startLine, character: 15)),
+                    depth: 0
+                ))
+            }
+        }
+
+        let topLevel = LSPDocumentSymbol.childSymbols(of: nil, in: flatSymbols)
+        XCTAssertEqual(topLevel.count, 400)
+        XCTAssertEqual(topLevel.first?.name, "Type0")
+        XCTAssertEqual(topLevel.last?.name, "Type399")
+
+        let children = LSPDocumentSymbol.childSymbols(of: flatSymbols[0], in: flatSymbols)
+        XCTAssertEqual(children.map(\.name), ["member0_0", "member0_1", "member0_2", "member0_3", "member0_4"])
+    }
+
     private static func ensureCompiledMockServer() throws -> URL {
         if let existing = compiledBinaryLock.withLock({ $0 }),
            FileManager.default.isExecutableFile(atPath: existing.path)
