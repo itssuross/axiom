@@ -1,4 +1,4 @@
-# Getting Started with Axiom v1.4.0
+# Getting Started with Axiom v1.5.0
 
 ## Requirements
 
@@ -21,7 +21,7 @@ Homebrew installs the prebuilt app at `/Applications/Axiom.app` and links `axiom
 
 ```sh
 axiom --version
-# Axiom 1.4.0
+# Axiom 1.5.0
 ```
 
 ## Build, Test, and Bundle
@@ -35,7 +35,7 @@ swift test
 ./build/axiom --version
 ```
 
-The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.4.0` and exits with status `0`.
+The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.5.0` and exits with status `0`.
 
 ## Open Axiom
 
