@@ -80,6 +80,7 @@ public final class MetalEditorRenderer {
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
+        showInlineDiagnostics: Bool = true,
         to drawable: CAMetalDrawable
     ) {
         let frames = FrameInstanceBuilder.build(
@@ -95,7 +96,8 @@ public final class MetalEditorRenderer {
             activeSearchMatchRange: activeSearchMatchRange,
             bracketMatch: bracketMatch,
             fontLigatures: fontLigatures,
-            syntaxFontStyles: syntaxFontStyles
+            syntaxFontStyles: syntaxFontStyles,
+            showInlineDiagnostics: showInlineDiagnostics
         )
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -127,7 +129,8 @@ public final class MetalEditorRenderer {
         activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
-        syntaxFontStyles: Bool = true
+        syntaxFontStyles: Bool = true,
+        showInlineDiagnostics: Bool = true
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
@@ -161,7 +164,8 @@ public final class MetalEditorRenderer {
             activeSearchMatchRange: activeSearchMatchRange,
             bracketMatch: bracketMatch,
             fontLigatures: fontLigatures,
-            syntaxFontStyles: syntaxFontStyles
+            syntaxFontStyles: syntaxFontStyles,
+            showInlineDiagnostics: showInlineDiagnostics
         )
 
         encodeFrame(
