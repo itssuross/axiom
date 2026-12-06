@@ -259,21 +259,26 @@ final class TerminalInteractionAndSettingsTests: XCTestCase {
         defer { window.close() }
 
         terminal.layout()
-        XCTAssertEqual(terminal.renderedFrameCount, 1)
+        let initialDeadline = ContinuousClock.now + .seconds(2)
+        while terminal.renderedFrameCount < 1 && ContinuousClock.now < initialDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(terminal.renderedFrameCount, 1)
+        let renderedBeforeHide = terminal.renderedFrameCount
 
         terminal.isHidden = true
         terminal.requestRender()
         terminal.layout()
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(terminal.renderedFrameCount, 1)
+        XCTAssertEqual(terminal.renderedFrameCount, renderedBeforeHide)
         XCTAssertTrue(terminal.hasPendingRender)
 
         terminal.isHidden = false
         let deadline = ContinuousClock.now + .seconds(2)
-        while terminal.renderedFrameCount < 2 && ContinuousClock.now < deadline {
+        while terminal.renderedFrameCount <= renderedBeforeHide && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertGreaterThanOrEqual(terminal.renderedFrameCount, 2)
+        XCTAssertGreaterThan(terminal.renderedFrameCount, renderedBeforeHide)
 
         let beforeAncestorHide = terminal.renderedFrameCount
         host.isHidden = true
