@@ -139,6 +139,14 @@ xcrun actool "$XCASSETS" \
 
 iconutil -c icns "$ICONSET" -o "$RESOURCES_DIR/AppIcon.icns"
 
+xcrun -sdk macosx metal \
+    -mmacosx-version-min=26.0 \
+    -c "$ROOT_DIR/Sources/AxiomRender/Metal/EditorShaders.metal" \
+    -o "$STAGING_DIR/EditorShaders.air"
+xcrun -sdk macosx metallib \
+    "$STAGING_DIR/EditorShaders.air" \
+    -o "$RESOURCES_DIR/AxiomShaders.metallib"
+
 shopt -s nullglob
 for bundle in "$ROOT_DIR/.build/release"/*.bundle; do
     bundle_name="$(basename "$bundle")"
