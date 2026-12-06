@@ -10,8 +10,7 @@ public final class HoverPopoverController {
     private static let minHeight: CGFloat = 36
     private static let padding: CGFloat = 12
 
-    private let glassView = NSGlassEffectView(chromeCornerRadius: 12)
-    private let popover: NSPopover
+    internal let popover: NSPopover
     private let contentController: NSViewController
     private let scrollView: NSScrollView
     private let textView: NSTextView
@@ -82,9 +81,7 @@ public final class HoverPopoverController {
 
     private func setupUI() {
         let rootView = NSView(frame: NSRect(x: 0, y: 0, width: Self.maxWidth, height: Self.minHeight))
-        glassView.frame = rootView.frame
         rootView.autoresizingMask = [.width, .height]
-        glassView.contentView = rootView
 
         textView.isEditable = false
         textView.isSelectable = true
@@ -112,7 +109,7 @@ public final class HoverPopoverController {
             scrollView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
         ])
 
-        contentController.view = glassView
+        contentController.view = rootView
     }
 
     func applyTheme(_ theme: EditorTheme) {
@@ -120,7 +117,6 @@ public final class HoverPopoverController {
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         contentController.view.appearance = appearance
-        glassView.applyChromeTheme(theme)
         textView.textColor = Self.nsColor(theme.foreground)
     }
 
