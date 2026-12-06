@@ -1,0 +1,775 @@
+import AxiomCore
+import AxiomFS
+import AxiomLSP
+import AxiomSyntax
+import CoreGraphics
+import Foundation
+import Metal
+import simd
+
+@MainActor
+public final class EditorFrameCache {
+    private struct CacheHeader: Equatable {
+        let metrics: FontMetrics
+        let theme: EditorTheme
+        let tabWidth: Int
+        let fontLigatures: Bool
+        let syntaxFontStyles: Bool
+        let gutterWidth: CGFloat
+        let textOriginX: CGFloat
+        let scrollOffsetX: CGFloat
+        let viewportWidth: CGFloat
+        let atlasGeneration: UInt64
+    }
+
+    private struct CachedLine {
+        let tokens: [SyntaxToken]
+        let layout: FrameInstanceBuilder.LineLayout
+        var glyphs: [GlyphInstance]
+    }
+
+    private struct TextStyle: Equatable {
+        let color: SIMD4<Float>
+        let font: EditorTheme.SyntaxFontStyle
+
+        func glyphKey(for text: String) -> GlyphKey {
+            GlyphKey(text: text, isBold: font.isBold, isItalic: font.isItalic)
+        }
+    }
+
+    private static let caretWidthPoints: CGFloat = 2.0
+    private static let diagnosticUnderlineHeightPoints: CGFloat = 3.0
+    private static let gitDiffBarWidthPoints: CGFloat = 3.0
+    private static let gitDeletedMarkerHeightPoints: CGFloat = 4.0
+    private static let maxCachedLines = 512
+
+    private var header: CacheHeader?
+    private var cachedRope: Rope?
+    private var lineCache: [Int: CachedLine] = [:]
+
+    private var textGlyphsScratch: [GlyphInstance] = []
+    private var overlayBadgeGlyphsScratch: [GlyphInstance] = []
+    private var gutterGlyphsScratch: [GlyphInstance] = []
+    private var backgroundRectsScratch: [RectInstance] = []
+    private var overlayBadgeRectsScratch: [RectInstance] = []
+    private var gutterRectsScratch: [RectInstance] = []
+    private var caretRectsScratch: [RectInstance] = []
+    private var rectsScratch: [RectInstance] = []
+    private var glyphsScratch: [GlyphInstance] = []
+
+    public private(set) var lastReusedLineCount: Int = 0
+    public private(set) var lastRebuiltLineCount: Int = 0
+    public private(set) var lastCaretRects: [RectInstance] = []
+
+    public init() {}
+
+    public func invalidate() {
+        header = nil
+        cachedRope = nil
+        lineCache.removeAll(keepingCapacity: true)
+    }
+
+    public func build(
+        document: TextDocument,
+        viewport: EditorViewport,
+        theme: EditorTheme,
+        atlas: GlyphAtlas,
+        cursorVisible: Bool = true,
+        syntaxTokens: [Int: [SyntaxToken]] = [:],
+        diagnostics: [LSPDiagnostic] = [],
+        diagnosticIndex: LSPDiagnosticIndex? = nil,
+        gitLineStatuses: [Int: GitLineStatus] = [:],
+        searchMatchRanges: [AxiomCore.TextRange] = [],
+        activeSearchMatchRange: AxiomCore.TextRange? = nil,
+        bracketMatch: BracketPairMatch? = nil,
+        fontLigatures: Bool = false,
+        syntaxFontStyles: Bool = true,
+        showInlineDiagnostics: Bool = true
+    ) -> FrameInstances {
+        atlas.beginFrame()
+        let rope = document.rope
+        let lineCount = rope.lineCount
+        let visibleRange = viewport.visibleLineRange(lineCount: lineCount)
+        let metrics = viewport.metrics
+        let scale = metrics.backingScaleFactor
+        let cellWidth = metrics.cellWidthPoints
+        let lineHeight = metrics.lineHeightPoints
+        let tabWidth = max(1, document.tabWidth)
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let verticalPadding = max(0, (lineHeight - (metrics.ascentPoints + metrics.descentPoints)) * 0.5)
+
+        let nextHeader = CacheHeader(
+            metrics: metrics,
+            theme: theme,
+            tabWidth: tabWidth,
+            fontLigatures: fontLigatures,
+            syntaxFontStyles: syntaxFontStyles,
+            gutterWidth: gutterWidth,
+            textOriginX: textOriginX,
+            scrollOffsetX: viewport.scrollOffset.x,
+            viewportWidth: viewport.viewportSize.width,
+            atlasGeneration: atlas.atlasGeneration
+        )
+        if header != nextHeader {
+            lineCache.removeAll(keepingCapacity: true)
+            cachedRope = nil
+            header = nextHeader
+        } else if let previousRope = cachedRope, !previousRope.sharesStorage(with: rope) {
+            remapLineCache(from: previousRope, to: rope, lineHeight: Float(lineHeight))
+        }
+        cachedRope = rope
+
+        let clampedSelections = document.selections.clamped(to: rope.byteCount).selections
+        var activeLines: Set<Int> = []
+        var caretHeads: [(line: Int, utf8Column: Int)] = []
+        caretHeads.reserveCapacity(clampedSelections.count)
+        for selection in clampedSelections {
+            let headPoint = rope.point(forByteOffset: selection.head)
+            activeLines.insert(headPoint.line)
+            caretHeads.append((headPoint.line, headPoint.utf8Column))
+        }
+
+        textGlyphsScratch.removeAll(keepingCapacity: true)
+        overlayBadgeGlyphsScratch.removeAll(keepingCapacity: true)
+        gutterGlyphsScratch.removeAll(keepingCapacity: true)
+        backgroundRectsScratch.removeAll(keepingCapacity: true)
+        overlayBadgeRectsScratch.removeAll(keepingCapacity: true)
+        gutterRectsScratch.removeAll(keepingCapacity: true)
+        caretRectsScratch.removeAll(keepingCapacity: true)
+
+        var reusedLines = 0
+        var rebuiltLines = 0
+        var visibleLayouts: [Int: FrameInstanceBuilder.LineLayout] = [:]
+        visibleLayouts.reserveCapacity(visibleRange.count)
+
+        func syncAtlasGrowth(from previousGeneration: UInt64) {
+            guard atlas.growthGeneration != previousGeneration else { return }
+            let page = atlas.lastGrownPage
+            let uvScale = atlas.lastGrowthUVScale
+            textGlyphsScratch.rescalePage(page, by: uvScale)
+            overlayBadgeGlyphsScratch.rescalePage(page, by: uvScale)
+            gutterGlyphsScratch.rescalePage(page, by: uvScale)
+            for key in lineCache.keys {
+                lineCache[key]?.glyphs.rescalePage(page, by: uvScale)
+            }
+            if let current = header {
+                header = CacheHeader(
+                    metrics: current.metrics,
+                    theme: current.theme,
+                    tabWidth: current.tabWidth,
+                    fontLigatures: current.fontLigatures,
+                    syntaxFontStyles: current.syntaxFontStyles,
+                    gutterWidth: current.gutterWidth,
+                    textOriginX: current.textOriginX,
+                    scrollOffsetX: current.scrollOffsetX,
+                    viewportWidth: current.viewportWidth,
+                    atlasGeneration: atlas.atlasGeneration
+                )
+            }
+        }
+
+        var missingLines: [Int] = []
+        missingLines.reserveCapacity(visibleRange.count)
+        for line in visibleRange {
+            let lineTokens = syntaxTokens[line] ?? []
+            if let cached = lineCache[line], cached.tokens == lineTokens {
+                visibleLayouts[line] = cached.layout
+                reusedLines += 1
+            } else {
+                missingLines.append(line)
+            }
+        }
+
+        for line in missingLines {
+            let lineText = rope.line(at: line)
+            let lineTokens = syntaxTokens[line] ?? []
+            let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
+            let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
+
+            var tokenIndex = 0
+            var column = 0
+            var utf8Offset = 0
+            var utf16Offset = 0
+            var columnOffsets: [FrameInstanceBuilder.ColumnOffset] = []
+            columnOffsets.reserveCapacity(lineText.utf8.count + 1)
+            var lineGlyphs: [GlyphInstance] = []
+            lineGlyphs.reserveCapacity(lineText.utf8.count)
+
+            func appendLineGlyph(
+                _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
+            ) {
+                guard entry.pixelWidth > 0, entry.pixelHeight > 0 else { return }
+                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x + xOffset
+                let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                let glyphY = snapToPixelGrid(docBaselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                let glyphW = CGFloat(entry.pixelWidth) / scale
+                let glyphH = CGFloat(entry.pixelHeight) / scale
+                guard glyphX + glyphW >= gutterWidth, glyphX <= viewport.viewportSize.width else { return }
+
+                lineGlyphs.append(GlyphInstance(
+                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                    uvMin: entry.uvMin,
+                    uvMax: entry.uvMax,
+                    color: color,
+                    isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                    atlasPage: UInt32(page),
+                    flags: 1
+                ))
+            }
+
+            func syncLocalAtlasGrowth(from previousGeneration: UInt64) {
+                guard atlas.growthGeneration != previousGeneration else { return }
+                let page = atlas.lastGrownPage
+                let uvScale = atlas.lastGrowthUVScale
+                lineGlyphs.rescalePage(page, by: uvScale)
+                syncAtlasGrowth(from: previousGeneration)
+            }
+
+            var run = ""
+            var runColumn = 0
+            var runStyle = TextStyle(color: theme.foreground.simd, font: .init())
+
+            func flushRun() {
+                guard !run.isEmpty else { return }
+                if run.utf8.count > 1, let clusters = atlas.shapedClusters(for: runStyle.glyphKey(for: run)) {
+                    for cluster in clusters {
+                        if cluster.isLigature {
+                            let growthBefore = atlas.growthGeneration
+                            if let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: cluster.text)) {
+                                syncLocalAtlasGrowth(from: growthBefore)
+                                let slotWidth = CGFloat(cluster.cellCount) * cellWidth
+                                let xOffset = max(0, (slotWidth - shaped.advance) * 0.5)
+                                appendLineGlyph(
+                                    shaped.entry,
+                                    page: shaped.page,
+                                    at: runColumn + cluster.columnOffset,
+                                    color: runStyle.color,
+                                    xOffset: xOffset
+                                )
+                            } else {
+                                syncLocalAtlasGrowth(from: growthBefore)
+                                for (offset, character) in cluster.text.enumerated() {
+                                    let charGrowthBefore = atlas.growthGeneration
+                                    let (entry, page) = atlas.rasterizedGlyph(
+                                        for: runStyle.glyphKey(for: String(character))
+                                    )
+                                    syncLocalAtlasGrowth(from: charGrowthBefore)
+                                    appendLineGlyph(
+                                        entry,
+                                        page: page,
+                                        at: runColumn + cluster.columnOffset + offset,
+                                        color: runStyle.color
+                                    )
+                                }
+                            }
+                        } else {
+                            for (offset, character) in cluster.text.enumerated() {
+                                let growthBefore = atlas.growthGeneration
+                                let (entry, page) = atlas.rasterizedGlyph(
+                                    for: runStyle.glyphKey(for: String(character))
+                                )
+                                syncLocalAtlasGrowth(from: growthBefore)
+                                appendLineGlyph(
+                                    entry,
+                                    page: page,
+                                    at: runColumn + cluster.columnOffset + offset,
+                                    color: runStyle.color
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    for (offset, character) in run.enumerated() {
+                        let growthBefore = atlas.growthGeneration
+                        let (entry, page) = atlas.rasterizedGlyph(for: runStyle.glyphKey(for: String(character)))
+                        syncLocalAtlasGrowth(from: growthBefore)
+                        appendLineGlyph(entry, page: page, at: runColumn + offset, color: runStyle.color)
+                    }
+                }
+                run.removeAll(keepingCapacity: true)
+            }
+
+            for character in lineText {
+                let text = String(character)
+                columnOffsets.append(
+                    FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
+                )
+                while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
+                    tokenIndex += 1
+                }
+                let kind = tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.contains(utf8Offset)
+                    ? lineTokens[tokenIndex].kind : .plain
+                let style = TextStyle(
+                    color: theme.color(for: kind).simd,
+                    font: (syntaxFontStyles ? theme.syntaxFontStyles[kind] : nil) ?? .init()
+                )
+                let ascii = text.utf8.count == 1 && text.utf8.first.map { (0x20...0x7E).contains($0) } == true
+                if character == "\t" {
+                    flushRun()
+                    column = ((column / tabWidth) + 1) * tabWidth
+                } else if fontLigatures && ascii && character != " " {
+                    if runStyle != style || run.utf8.count >= 64 { flushRun() }
+                    if run.isEmpty {
+                        runColumn = column
+                        runStyle = style
+                    }
+                    run.append(character)
+                    column += 1
+                } else {
+                    flushRun()
+                    let growthBefore = atlas.growthGeneration
+                    let (entry, page) = atlas.rasterizedGlyph(for: style.glyphKey(for: text))
+                    syncLocalAtlasGrowth(from: growthBefore)
+                    appendLineGlyph(entry, page: page, at: column, color: style.color)
+                    if ascii {
+                        column += 1
+                    } else if style.font.isBold || style.font.isItalic {
+                        column += viewport.visualColumn(in: text)
+                    } else {
+                        column += entry.advanceCells
+                    }
+                }
+                utf8Offset += text.utf8.count
+                utf16Offset += text.utf16.count
+            }
+            flushRun()
+            columnOffsets.append(
+                FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
+            )
+            let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column)
+            lineCache[line] = CachedLine(tokens: lineTokens, layout: layout, glyphs: lineGlyphs)
+            visibleLayouts[line] = layout
+            rebuiltLines += 1
+        }
+
+        for line in visibleRange {
+            if let cached = lineCache[line] {
+                textGlyphsScratch.append(contentsOf: cached.glyphs)
+            }
+        }
+
+        pruneLineCache(around: visibleRange)
+        lastReusedLineCount = reusedLines
+        lastRebuiltLineCount = rebuiltLines
+
+        let scrollFlag = SIMD4<UInt32>(0, 1, 0, 0)
+        let wavyScrollFlag = SIMD4<UInt32>(1, 1, 0, 0)
+
+        let sortedActiveLines = viewport.highlightCurrentLine
+            ? activeLines.filter { visibleRange.contains($0) }.sorted()
+            : []
+        let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
+        for line in sortedActiveLines where contentHighlightWidth > 0 {
+            let docY = viewport.topPadding + CGFloat(line) * lineHeight
+            backgroundRectsScratch.append(
+                RectInstance(
+                    origin: SIMD2<Float>(Float(gutterWidth), Float(docY)),
+                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(lineHeight)),
+                    color: theme.currentLineHighlight.simd,
+                    flags: scrollFlag
+                )
+            )
+        }
+
+        if let bracketMatch, !visibleRange.isEmpty {
+            let points = [bracketMatch.openPoint, bracketMatch.closePoint]
+            for point in points where visibleRange.contains(point.line) {
+                guard let layout = visibleLayouts[point.line] else { continue }
+                let col = layout.visualColumn(forUTF8Offset: point.utf8Column)
+                let x = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                let docY = viewport.topPadding + CGFloat(point.line) * lineHeight
+                backgroundRectsScratch.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(docY)),
+                        size: SIMD2<Float>(Float(cellWidth), Float(lineHeight)),
+                        color: theme.bracketMatchHighlight.simd,
+                        flags: scrollFlag
+                    )
+                )
+            }
+        }
+
+        if !searchMatchRanges.isEmpty && !visibleRange.isEmpty {
+            for matchRange in searchMatchRanges {
+                let firstLine = max(visibleRange.lowerBound, matchRange.start.line)
+                let lastLine = min(visibleRange.upperBound - 1, matchRange.end.line)
+                guard firstLine <= lastLine else { continue }
+
+                let color = (activeSearchMatchRange == matchRange)
+                    ? theme.activeSearchMatchHighlight.simd
+                    : theme.searchMatchHighlight.simd
+
+                for line in firstLine...lastLine {
+                    guard let layout = visibleLayouts[line] else { continue }
+                    let startCol = line == matchRange.start.line
+                        ? layout.visualColumn(forUTF8Offset: matchRange.start.utf8Column)
+                        : 0
+                    let endCol = line == matchRange.end.line
+                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
+                        : layout.totalColumns + 1
+                    guard endCol > startCol else { continue }
+
+                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(endCol - startCol) * cellWidth
+                    let docY = viewport.topPadding + CGFloat(line) * lineHeight
+                    backgroundRectsScratch.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(docY)),
+                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                            color: color,
+                            flags: scrollFlag
+                        )
+                    )
+                }
+            }
+        }
+
+        for selection in clampedSelections where !selection.isCaret {
+            let startPoint = rope.point(forByteOffset: selection.start)
+            let endPoint = rope.point(forByteOffset: selection.end)
+            let firstLine = max(visibleRange.lowerBound, startPoint.line)
+            let lastLine = min(visibleRange.upperBound - 1, endPoint.line)
+            guard firstLine <= lastLine else { continue }
+
+            for line in firstLine...lastLine {
+                guard let layout = visibleLayouts[line] else { continue }
+                let startCol = line == startPoint.line
+                    ? layout.visualColumn(forUTF8Offset: startPoint.utf8Column)
+                    : 0
+                let endCol = line == endPoint.line
+                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
+                    : layout.totalColumns + 1
+                guard endCol > startCol else { continue }
+
+                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                let width = CGFloat(endCol - startCol) * cellWidth
+                let docY = viewport.topPadding + CGFloat(line) * lineHeight
+                backgroundRectsScratch.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(docY)),
+                        size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                        color: theme.selection.simd,
+                        flags: scrollFlag
+                    )
+                )
+            }
+        }
+
+        let index = diagnosticIndex ?? (diagnostics.isEmpty ? .empty : LSPDiagnosticIndex(diagnostics))
+        let underlineHeight = Self.diagnosticUnderlineHeightPoints
+        for diagnostic in index.intersecting(visibleRange) {
+            let startLine = max(0, diagnostic.range.start.line)
+            let endLine = max(startLine, diagnostic.range.end.line)
+            let firstLine = max(visibleRange.lowerBound, startLine)
+            let lastLine = min(visibleRange.upperBound - 1, endLine)
+            let color = diagnostic.severity == .error
+                ? theme.diagnosticError.simd
+                : theme.diagnosticWarning.simd
+
+            for line in firstLine...lastLine {
+                guard let layout = visibleLayouts[line] else { continue }
+                let startCol = line == startLine
+                    ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
+                    : 0
+                let rawEndCol = line == endLine
+                    ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character), roundUp: true)
+                    : layout.totalColumns
+                let endCol = max(startCol + 1, rawEndCol)
+
+                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                let width = CGFloat(endCol - startCol) * cellWidth
+                let docY = viewport.topPadding + CGFloat(line) * lineHeight + max(0, lineHeight - underlineHeight)
+                backgroundRectsScratch.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(docY)),
+                        size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                        color: color,
+                        flags: wavyScrollFlag
+                    )
+                )
+            }
+        }
+
+        if showInlineDiagnostics && !index.diagnostics.isEmpty {
+            for line in visibleRange {
+                let lineDiagnostics = index.starting(on: line)
+                guard let layout = visibleLayouts[line],
+                      let inlineLayout = FrameInstanceBuilder.inlineDiagnosticLayout(
+                          for: lineDiagnostics,
+                          line: line,
+                          lineColumns: layout.totalColumns,
+                          lineCount: lineCount,
+                          viewport: viewport
+                      )
+                else {
+                    continue
+                }
+
+                let summary = inlineLayout.summary
+                let severityColor = FrameInstanceBuilder.inlineDiagnosticColor(for: summary.severity, theme: theme)
+                let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
+                let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
+                let pillRect = inlineLayout.pillRect
+                let docPillY = docLineTopY + 1
+
+                if summary.isCompactBadge {
+                    let bg = theme.background
+                    let tint: Float = 0.22
+                    let badgeBg = SIMD4<Float>(
+                        bg.r * (1 - tint) + severityColor.r * tint,
+                        bg.g * (1 - tint) + severityColor.g * tint,
+                        bg.b * (1 - tint) + severityColor.b * tint,
+                        0.96
+                    )
+                    overlayBadgeRectsScratch.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
+                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
+                            color: badgeBg,
+                            flags: scrollFlag
+                        )
+                    )
+                } else {
+                    let pillColor = SIMD4<Float>(severityColor.r, severityColor.g, severityColor.b, 0.11)
+                    backgroundRectsScratch.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
+                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
+                            color: pillColor,
+                            flags: scrollFlag
+                        )
+                    )
+                }
+
+                var colOffset = 0
+                for character in summary.text {
+                    let text = String(character)
+                    let key = GlyphKey(
+                        text: text,
+                        isBold: summary.isCompactBadge,
+                        isItalic: !summary.isCompactBadge && syntaxFontStyles
+                    )
+                    let growthBefore = atlas.growthGeneration
+                    let (entry, page) = atlas.rasterizedGlyph(for: key)
+                    syncAtlasGrowth(from: growthBefore)
+                    if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
+                        let cellX = inlineLayout.textOriginX + CGFloat(colOffset) * cellWidth
+                        let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                        let glyphY = snapToPixelGrid(docBaselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                        let glyphW = CGFloat(entry.pixelWidth) / scale
+                        let glyphH = CGFloat(entry.pixelHeight) / scale
+                        if glyphX >= inlineLayout.clipMinX && glyphX + glyphW <= inlineLayout.clipMaxX {
+                            let instance = GlyphInstance(
+                                origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                                size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                                uvMin: entry.uvMin,
+                                uvMax: entry.uvMax,
+                                color: severityColor.simd,
+                                isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                                atlasPage: UInt32(page),
+                                flags: 1
+                            )
+                            if summary.isCompactBadge {
+                                overlayBadgeGlyphsScratch.append(instance)
+                            } else {
+                                textGlyphsScratch.append(instance)
+                            }
+                        }
+                    }
+                    colOffset += max(1, viewport.visualColumn(in: text))
+                }
+            }
+        }
+
+        if !overlayBadgeRectsScratch.isEmpty {
+            gutterRectsScratch.append(contentsOf: overlayBadgeRectsScratch)
+            gutterGlyphsScratch.append(contentsOf: overlayBadgeGlyphsScratch)
+        }
+        if viewport.showLineNumbers && gutterWidth > 0 {
+            gutterRectsScratch.append(
+                RectInstance(
+                    origin: SIMD2<Float>(0, 0),
+                    size: SIMD2<Float>(Float(gutterWidth), Float(viewport.viewportSize.height)),
+                    color: theme.gutterBackground.simd
+                )
+            )
+            let separatorWidth = 1.0 / scale
+            let separatorX = max(0, gutterWidth - separatorWidth)
+            gutterRectsScratch.append(
+                RectInstance(
+                    origin: SIMD2<Float>(Float(separatorX), 0),
+                    size: SIMD2<Float>(Float(separatorWidth), Float(viewport.viewportSize.height)),
+                    color: theme.gutterSeparator.simd
+                )
+            )
+
+            let diffBarX = max(0, gutterWidth - 4.0)
+            let diffBarWidth = Self.gitDiffBarWidthPoints
+            let deletedMarkerHeight = Self.gitDeletedMarkerHeightPoints
+
+            for line in visibleRange {
+                let label = String(line + 1)
+                let color = activeLines.contains(line)
+                    ? theme.activeLineNumber.simd
+                    : theme.lineNumber.simd
+                let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
+                let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
+                let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
+
+                if let lineStatus = gitLineStatuses[line] {
+                    switch lineStatus {
+                    case .added:
+                        gutterRectsScratch.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(docLineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                color: theme.gitAdded.simd,
+                                flags: scrollFlag
+                            )
+                        )
+                    case .modified:
+                        gutterRectsScratch.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(docLineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                color: theme.gitModified.simd,
+                                flags: scrollFlag
+                            )
+                        )
+                    case .deletedBelow:
+                        let markerY = docLineTopY + max(0, lineHeight - deletedMarkerHeight)
+                        gutterRectsScratch.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(markerY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(deletedMarkerHeight)),
+                                color: theme.gitDeleted.simd,
+                                flags: scrollFlag
+                            )
+                        )
+                    case .deletedAbove:
+                        gutterRectsScratch.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(diffBarX), Float(docLineTopY)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(deletedMarkerHeight)),
+                                color: theme.gitDeleted.simd,
+                                flags: scrollFlag
+                            )
+                        )
+                    }
+                }
+
+                for (index, character) in label.enumerated() {
+                    let growthBefore = atlas.growthGeneration
+                    let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: String(character)))
+                    syncAtlasGrowth(from: growthBefore)
+                    guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else { continue }
+                    let cellX = startX + CGFloat(index) * cellWidth
+                    let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                    let glyphY = snapToPixelGrid(docBaselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                    let glyphW = CGFloat(entry.pixelWidth) / scale
+                    let glyphH = CGFloat(entry.pixelHeight) / scale
+                    gutterGlyphsScratch.append(
+                        GlyphInstance(
+                            origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                            size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                            uvMin: entry.uvMin,
+                            uvMax: entry.uvMax,
+                            color: color,
+                            atlasPage: UInt32(page),
+                            flags: 1
+                        )
+                    )
+                }
+            }
+        }
+
+        for head in caretHeads where visibleRange.contains(head.line) {
+            guard let layout = visibleLayouts[head.line] else { continue }
+            let col = layout.visualColumn(forUTF8Offset: head.utf8Column)
+            let rawX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+            let x = snapToPixelGrid(rawX, scale: scale)
+            guard x + Self.caretWidthPoints > gutterWidth && x < viewport.viewportSize.width else {
+                continue
+            }
+            let docY = viewport.topPadding + CGFloat(head.line) * lineHeight
+            caretRectsScratch.append(
+                RectInstance(
+                    origin: SIMD2<Float>(Float(x), Float(docY)),
+                    size: SIMD2<Float>(Float(Self.caretWidthPoints), Float(lineHeight)),
+                    color: theme.cursor.simd,
+                    flags: scrollFlag
+                )
+            )
+        }
+        lastCaretRects = caretRectsScratch
+
+        rectsScratch.removeAll(keepingCapacity: true)
+        rectsScratch.reserveCapacity(
+            backgroundRectsScratch.count + gutterRectsScratch.count + (cursorVisible ? caretRectsScratch.count : 0)
+        )
+        rectsScratch.append(contentsOf: backgroundRectsScratch)
+        rectsScratch.append(contentsOf: gutterRectsScratch)
+        if cursorVisible {
+            rectsScratch.append(contentsOf: caretRectsScratch)
+        }
+
+        glyphsScratch.removeAll(keepingCapacity: true)
+        glyphsScratch.reserveCapacity(textGlyphsScratch.count + gutterGlyphsScratch.count)
+        glyphsScratch.append(contentsOf: textGlyphsScratch)
+        glyphsScratch.append(contentsOf: gutterGlyphsScratch)
+
+        return FrameInstances(
+            rects: rectsScratch,
+            glyphs: glyphsScratch,
+            backgroundRectCount: backgroundRectsScratch.count,
+            gutterRectCount: gutterRectsScratch.count,
+            textGlyphCount: textGlyphsScratch.count,
+            atlasTextures: atlas.textures,
+            scrollOffsetY: Float(viewport.scrollOffset.y)
+        )
+    }
+
+    private func remapLineCache(from previousRope: Rope, to rope: Rope, lineHeight: Float) {
+        guard !lineCache.isEmpty else { return }
+        let sharedPrefix = previousRope.sharedPrefixLineCount(with: rope)
+        let sharedSuffix = previousRope.sharedSuffixLineCount(with: rope)
+        let oldLineCount = previousRope.lineCount
+        let newLineCount = rope.lineCount
+        let lineDelta = newLineCount - oldLineCount
+        let oldSuffixStart = max(sharedPrefix, oldLineCount - sharedSuffix)
+        let deltaY = Float(lineDelta) * lineHeight
+
+        var remapped: [Int: CachedLine] = [:]
+        remapped.reserveCapacity(lineCache.count)
+        for (oldLine, var cached) in lineCache {
+            if oldLine < sharedPrefix {
+                remapped[oldLine] = cached
+            } else if oldLine >= oldSuffixStart {
+                let newLine = oldLine + lineDelta
+                if newLine >= sharedPrefix && newLine < newLineCount {
+                    if deltaY != 0 {
+                        for index in cached.glyphs.indices {
+                            cached.glyphs[index] = cached.glyphs[index].shiftedY(by: deltaY)
+                        }
+                    }
+                    remapped[newLine] = cached
+                }
+            }
+        }
+        lineCache = remapped
+    }
+
+    private func pruneLineCache(around visibleRange: Range<Int>) {
+        guard lineCache.count > Self.maxCachedLines else { return }
+        let margin = max(64, visibleRange.count * 2)
+        let keepLower = max(0, visibleRange.lowerBound - margin)
+        let keepUpper = visibleRange.upperBound + margin
+        lineCache = lineCache.filter { $0.key >= keepLower && $0.key < keepUpper }
+    }
+
+    private func snapToPixelGrid(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        round(value * scale) / scale
+    }
+}
