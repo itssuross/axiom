@@ -12,10 +12,44 @@ public struct GitignoreMatcher: Sendable, Equatable {
 
     private struct Rule: Sendable, Equatable {
         let baseDirectory: String
+        let scopedStart: Int
         let tokens: [GlobToken]
         let isNegated: Bool
         let directoryOnly: Bool
         let isAnchored: Bool
+    }
+
+    internal struct ScanScratch: Sendable {
+        fileprivate var path: [Unicode.Scalar] = []
+        fileprivate var rows = MatchRows()
+
+        var pathLength: Int { path.count }
+
+        mutating func appendComponent(_ name: String) -> Int {
+            if !path.isEmpty { path.append("/") }
+            let nameStart = path.count
+            path.append(contentsOf: name.unicodeScalars)
+            return nameStart
+        }
+
+        mutating func restorePath(to length: Int) {
+            path.removeLast(path.count - length)
+        }
+    }
+
+    fileprivate struct MatchRows: Sendable {
+        var current: [Bool] = []
+        var next: [Bool] = []
+
+        mutating func prepare(count: Int) {
+            let additional = count - current.count
+            if additional > 0 {
+                current.append(contentsOf: repeatElement(false, count: additional))
+                next.append(contentsOf: repeatElement(false, count: additional))
+            }
+            for i in 0..<count { current[i] = false }
+            current[0] = true
+        }
     }
 
     private var rules: [Rule]
@@ -40,8 +74,9 @@ public struct GitignoreMatcher: Sendable, Equatable {
     public func addingRules(_ lines: [String], baseDirectory: String = "") -> GitignoreMatcher {
         var copy = self
         let normalizedBase = Self.normalizePath(baseDirectory)
+        let scopedStart = normalizedBase.isEmpty ? 0 : normalizedBase.unicodeScalars.count + 1
         for line in lines {
-            if let rule = Self.parseRule(line, baseDirectory: normalizedBase) {
+            if let rule = Self.parseRule(line, baseDirectory: normalizedBase, scopedStart: scopedStart) {
                 copy.rules.append(rule)
             }
         }
@@ -52,40 +87,40 @@ public struct GitignoreMatcher: Sendable, Equatable {
         let normalized = Self.normalizePath(relativePath)
         guard !normalized.isEmpty else { return false }
 
+        var scratch = ScanScratch()
         var searchIndex = normalized.startIndex
         while let slashIndex = normalized[searchIndex...].firstIndex(of: "/") {
-            let ancestor = String(normalized[..<slashIndex])
-            if evaluateSinglePath(ancestor, isDirectory: true) {
+            if evaluateSinglePath(normalized[..<slashIndex], isDirectory: true, scratch: &scratch) {
                 return true
             }
             searchIndex = normalized.index(after: slashIndex)
         }
 
-        return evaluateSinglePath(normalized, isDirectory: isDirectory)
+        return evaluateSinglePath(normalized[...], isDirectory: isDirectory, scratch: &scratch)
     }
 
-    private func evaluateSinglePath(_ normalizedPath: String, isDirectory: Bool) -> Bool {
-        var ignored = false
-        for rule in rules {
-            if rule.directoryOnly && !isDirectory {
-                continue
-            }
-            guard let scopedPath = Self.scopedPath(normalizedPath, baseDirectory: rule.baseDirectory) else {
-                continue
-            }
-            let target: Substring
-            if rule.isAnchored {
-                target = scopedPath
-            } else if let lastSlash = scopedPath.lastIndex(of: "/") {
-                target = scopedPath[scopedPath.index(after: lastSlash)...]
-            } else {
-                target = scopedPath
-            }
-            if Self.matches(tokens: rule.tokens, scalars: Array(target.unicodeScalars)) {
-                ignored = !rule.isNegated
+    internal func isIgnoredInAdmittedDirectory(nameStart: Int, isDirectory: Bool, scratch: inout ScanScratch) -> Bool {
+        for rule in rules.reversed() where !rule.directoryOnly || isDirectory {
+            let start = rule.isAnchored ? rule.scopedStart : nameStart
+            if Self.matches(tokens: rule.tokens, scalars: scratch.path[start...], rows: &scratch.rows) {
+                return !rule.isNegated
             }
         }
-        return ignored
+        return false
+    }
+
+    private func evaluateSinglePath(_ path: Substring, isDirectory: Bool, scratch: inout ScanScratch) -> Bool {
+        scratch.path.removeAll(keepingCapacity: true)
+        scratch.path.append(contentsOf: path.unicodeScalars)
+        let nameStart = scratch.path.lastIndex(of: "/").map { $0 + 1 } ?? 0
+        for rule in rules.reversed() where !rule.directoryOnly || isDirectory {
+            guard let scopedPath = Self.scopedPath(path, baseDirectory: rule.baseDirectory) else { continue }
+            let start = rule.isAnchored ? scratch.path.count - scopedPath.unicodeScalars.count : nameStart
+            if Self.matches(tokens: rule.tokens, scalars: scratch.path[start...], rows: &scratch.rows) {
+                return !rule.isNegated
+            }
+        }
+        return false
     }
 
     private static func normalizePath(_ path: String) -> String {
@@ -100,7 +135,7 @@ public struct GitignoreMatcher: Sendable, Equatable {
         return String(path[start..<end])
     }
 
-    private static func scopedPath(_ path: String, baseDirectory: String) -> Substring? {
+    private static func scopedPath(_ path: Substring, baseDirectory: String) -> Substring? {
         if baseDirectory.isEmpty {
             return path[...]
         }
@@ -115,7 +150,7 @@ public struct GitignoreMatcher: Sendable, Equatable {
         return path[path.index(after: slashIndex)...]
     }
 
-    private static func parseRule(_ rawLine: String, baseDirectory: String) -> Rule? {
+    private static func parseRule(_ rawLine: String, baseDirectory: String, scopedStart: Int) -> Rule? {
         var line = rawLine
         if line.hasSuffix("\r") {
             line.removeLast()
@@ -152,6 +187,7 @@ public struct GitignoreMatcher: Sendable, Equatable {
         let tokens = compileGlob(line)
         return Rule(
             baseDirectory: baseDirectory,
+            scopedStart: scopedStart,
             tokens: tokens,
             isNegated: isNegated,
             directoryOnly: directoryOnly,
@@ -301,58 +337,58 @@ public struct GitignoreMatcher: Sendable, Equatable {
         return nil
     }
 
-    private static func matches(tokens: [GlobToken], scalars: [Unicode.Scalar]) -> Bool {
+    private static func matches(tokens: [GlobToken], scalars: ArraySlice<Unicode.Scalar>, rows: inout MatchRows) -> Bool {
         let n = scalars.count
-        var current = Array(repeating: false, count: n + 1)
-        current[0] = true
+        let start = scalars.startIndex
+        rows.prepare(count: n + 1)
 
         for token in tokens {
-            var next = Array(repeating: false, count: n + 1)
+            for i in 0...n { rows.next[i] = false }
             switch token {
             case .literal(let expected):
-                for i in 0..<n where current[i] && scalars[i] == expected {
-                    next[i + 1] = true
+                for i in 0..<n where rows.current[i] && scalars[start + i] == expected {
+                    rows.next[i + 1] = true
                 }
             case .anyChar:
-                for i in 0..<n where current[i] && scalars[i] != "/" {
-                    next[i + 1] = true
+                for i in 0..<n where rows.current[i] && scalars[start + i] != "/" {
+                    rows.next[i + 1] = true
                 }
             case .star:
                 var active = false
                 for i in 0...n {
-                    if current[i] { active = true }
-                    if active { next[i] = true }
-                    if i < n && scalars[i] == "/" { active = false }
+                    if rows.current[i] { active = true }
+                    if active { rows.next[i] = true }
+                    if i < n && scalars[start + i] == "/" { active = false }
                 }
             case .doubleStar:
                 var active = false
                 for i in 0...n {
-                    if current[i] { active = true }
-                    if active { next[i] = true }
+                    if rows.current[i] { active = true }
+                    if active { rows.next[i] = true }
                 }
             case .doubleStarSlash:
                 var active = false
                 for i in 0...n {
-                    if current[i] {
+                    if rows.current[i] {
                         active = true
-                        next[i] = true
+                        rows.next[i] = true
                     }
-                    if active && i < n && scalars[i] == "/" {
-                        next[i + 1] = true
+                    if active && i < n && scalars[start + i] == "/" {
+                        rows.next[i + 1] = true
                     }
                 }
             case .charClass(let negated, let ranges, let singles):
-                for i in 0..<n where current[i] && scalars[i] != "/" {
-                    let s = scalars[i]
+                for i in 0..<n where rows.current[i] && scalars[start + i] != "/" {
+                    let s = scalars[start + i]
                     let inClass = singles.contains(s) || ranges.contains { $0.contains(s) }
                     if inClass != negated {
-                        next[i + 1] = true
+                        rows.next[i + 1] = true
                     }
                 }
             }
-            current = next
+            swap(&rows.current, &rows.next)
         }
 
-        return current[n]
+        return rows.current[n]
     }
 }
