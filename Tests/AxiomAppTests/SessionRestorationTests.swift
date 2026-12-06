@@ -15,6 +15,58 @@ final class SessionRestorationTests: XCTestCase {
         return dir
     }
 
+    func testLiveDividerPositionsRoundTripThroughSavedWindowSession() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "layout.txt")
+        try "layout".write(to: file, atomically: true, encoding: .utf8)
+        let store = WorkspaceSessionStore(baseDirectoryURL: root)
+        let original = EditorWindowController(workspace: WorkspaceController(config: .default), sessionStore: store)
+        let originalWindow = try XCTUnwrap(original.window)
+        defer { originalWindow.close() }
+        originalWindow.setContentSize(NSSize(width: 1_100, height: 800))
+        try original.workspace.openFile(url: file)
+        original.splitRight()
+        original.splitDown()
+        let originalView = try XCTUnwrap(originalWindow.contentView)
+        originalView.layoutSubtreeIfNeeded()
+        let originalVertical = try paneSplit(in: originalView, vertical: true)
+        let originalHorizontal = try paneSplit(in: originalView, vertical: false)
+        originalVertical.setPosition((originalVertical.bounds.width - originalVertical.dividerThickness) * 0.32, ofDividerAt: 0)
+        originalView.layoutSubtreeIfNeeded()
+        originalHorizontal.setPosition((originalHorizontal.bounds.height - originalHorizontal.dividerThickness) * 0.64, ofDividerAt: 0)
+        originalView.layoutSubtreeIfNeeded()
+        let savedWidth = try XCTUnwrap(originalVertical.arrangedSubviews.first).frame.width
+        let savedHeight = try XCTUnwrap(originalHorizontal.arrangedSubviews.first).frame.height
+
+        original.saveWorkspaceSessionNow()
+        let snapshot = try XCTUnwrap(store.loadLastSession())
+        let restored = EditorWindowController(workspace: WorkspaceController(config: .default), sessionStore: store)
+        let restoredWindow = try XCTUnwrap(restored.window)
+        defer { restoredWindow.close() }
+        restoredWindow.setContentSize(originalView.bounds.size)
+        restored.applyRestoredSession(snapshot)
+        let restoredView = try XCTUnwrap(restoredWindow.contentView)
+        restoredView.layoutSubtreeIfNeeded()
+        let restoredVertical = try paneSplit(in: restoredView, vertical: true)
+        let restoredHorizontal = try paneSplit(in: restoredView, vertical: false)
+        XCTAssertEqual(try XCTUnwrap(restoredVertical.arrangedSubviews.first).frame.width, savedWidth, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(restoredHorizontal.arrangedSubviews.first).frame.height, savedHeight, accuracy: 1)
+    }
+
+    private func paneSplit(in root: NSView, vertical: Bool) throws -> NSSplitView {
+        func find(in view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView,
+               split.isVertical == vertical, split.dividerStyle == .thin,
+               split.arrangedSubviews.allSatisfy({ $0.subviews.contains { $0 is TabBarView || $0 is NSSplitView } })
+            {
+                return split
+            }
+            return view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        return try XCTUnwrap(find(in: root))
+    }
+
     func testWorkspaceSnapshotAndRestoreNestedSplitsTabsCursorAndScroll() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
