@@ -60,6 +60,35 @@ final class AxiomTerminalTests: XCTestCase {
         XCTAssertTrue(parser.feed(Data("\u{1B}[3c\u{1B}[>1c\u{1B}[?5n".utf8), into: &grid).isEmpty)
     }
 
+    func testPTYReadBatchPublishesProgressBeforeContinuousBurstDrains() {
+        let burstBytes = 2 * 1024 * 1024
+        var bytesRead = 0
+        var bytesParsed = 0
+        var progress: [Int] = []
+        var result: PTYSession.ReadBatchResult
+
+        repeat {
+            result = PTYSession.readBatch { buffer in
+                guard bytesRead < burstBytes else {
+                    errno = EAGAIN
+                    return -1
+                }
+                bytesRead += buffer.count
+                return buffer.count
+            } consume: { chunk in
+                bytesParsed += chunk.count
+            } onProgress: {
+                progress.append(bytesParsed)
+            }
+        } while result == .exhaustedBudget
+
+        XCTAssertEqual(result, .drained)
+        XCTAssertEqual(bytesParsed, burstBytes)
+        XCTAssertEqual(progress.first, 64 * 1024)
+        XCTAssertEqual(progress.last, burstBytes)
+        XCTAssertEqual(progress.count, 32)
+    }
+
     func testPTYDeliversTerminalRepliesToForegroundProcess() throws {
         let script = #"""
         stty raw -echo || exit 1
