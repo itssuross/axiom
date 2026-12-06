@@ -18,6 +18,8 @@ public final class MetalTerminalRenderer {
     private let rectPipeline: MTLRenderPipelineState
     private let glyphPipeline: MTLRenderPipelineState
 
+    private static let maxBufferSlots = 6
+
     private var rectBuffers: [MTLBuffer?] = [nil, nil, nil]
     private var glyphBuffers: [MTLBuffer?] = [nil, nil, nil]
     private var slotCommands: [MTLCommandBuffer?] = [nil, nil, nil]
@@ -126,6 +128,7 @@ public final class MetalTerminalRenderer {
             return false
         }
 
+        glyphAtlas.beginDeferredUploads()
         let frames = TerminalFrameBuilder.build(
             snapshot: snapshot,
             scrollbackOffset: scrollbackOffset,
@@ -136,6 +139,7 @@ public final class MetalTerminalRenderer {
             showCursor: showCursor,
             selection: selection
         )
+        glyphAtlas.endDeferredUploads()
 
         encodeFrame(
             frames: frames,
@@ -181,6 +185,7 @@ public final class MetalTerminalRenderer {
             return nil
         }
 
+        glyphAtlas.beginDeferredUploads()
         let frames = TerminalFrameBuilder.build(
             snapshot: snapshot,
             scrollbackOffset: scrollbackOffset,
@@ -191,6 +196,7 @@ public final class MetalTerminalRenderer {
             showCursor: showCursor,
             selection: selection
         )
+        glyphAtlas.endDeferredUploads()
 
         encodeFrame(
             frames: frames,
@@ -227,6 +233,8 @@ public final class MetalTerminalRenderer {
         targetTexture: MTLTexture,
         commandBuffer: MTLCommandBuffer
     ) {
+        glyphAtlas.encodePendingOperations(to: commandBuffer)
+
         let passDescriptor = MTLRenderPassDescriptor()
         passDescriptor.colorAttachments[0].texture = targetTexture
         passDescriptor.colorAttachments[0].loadAction = .clear
@@ -237,10 +245,7 @@ public final class MetalTerminalRenderer {
             return
         }
 
-        let slot = bufferSlot
-        slotCommands[slot]?.waitUntilCompleted()
-        slotCommands[slot] = commandBuffer
-        bufferSlot = (bufferSlot + 1) % rectBuffers.count
+        let slot = acquireBufferSlot(for: commandBuffer)
 
         let rectBuffer = uploadInstances(frames.rects, into: &rectBuffers[slot])
         let glyphBuffer = uploadInstances(frames.glyphs, into: &glyphBuffers[slot])
@@ -324,6 +329,36 @@ public final class MetalTerminalRenderer {
             instanceCount: count,
             baseInstance: baseInstance
         )
+    }
+
+    private func acquireBufferSlot(for commandBuffer: MTLCommandBuffer) -> Int {
+        for offset in 0..<slotCommands.count {
+            let candidate = (bufferSlot + offset) % slotCommands.count
+            if let previous = slotCommands[candidate],
+               previous.status != .completed && previous.status != .error
+            {
+                continue
+            }
+            slotCommands[candidate] = commandBuffer
+            bufferSlot = (candidate + 1) % slotCommands.count
+            return candidate
+        }
+
+        if slotCommands.count < Self.maxBufferSlots {
+            let newSlot = slotCommands.count
+            rectBuffers.append(nil)
+            glyphBuffers.append(nil)
+            slotCommands.append(commandBuffer)
+            bufferSlot = (newSlot + 1) % slotCommands.count
+            return newSlot
+        }
+
+        let slot = bufferSlot
+        rectBuffers[slot] = nil
+        glyphBuffers[slot] = nil
+        slotCommands[slot] = commandBuffer
+        bufferSlot = (slot + 1) % slotCommands.count
+        return slot
     }
 
     private func uploadInstances<T>(_ instances: [T], into buffer: inout MTLBuffer?) -> MTLBuffer? {
