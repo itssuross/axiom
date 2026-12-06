@@ -73,6 +73,37 @@ final class EditorScrollbarTests: XCTestCase {
         XCTAssertEqual(editor.viewport.scrollOffset, .zero)
     }
 
+    func testHorizontalScrollbarTracksWidthAfterEditingLongestTabbedLine() throws {
+        let controller = EditorController(config: .default)
+        let longest = String(repeating: "\t", count: 64) + "界🙂"
+        let runnerUp = String(repeating: "x", count: 180)
+        controller.document = .init(text: "\(longest)\n\(runnerUp)\nshort")
+        let editor = EditorView(controller: controller, frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+        editor.layout()
+
+        let horizontal = try XCTUnwrap(editor.subviews.compactMap { $0 as? NSScroller }
+            .first { $0.bounds.width > $0.bounds.height })
+        let visibleWidth = editor.bounds.width - editor.viewport.textAreaOriginX(lineCount: 3)
+
+        func assertWidth(_ columns: Int) {
+            editor.layout()
+            let limit = editor.viewport.maxScrollX(maxLineColumns: columns, lineCount: 3)
+            XCTAssertFalse(horizontal.isHidden)
+            XCTAssertEqual(horizontal.knobProportion, visibleWidth / (visibleWidth + limit), accuracy: 0.001)
+        }
+
+        controller.document.tabWidth = 4
+        assertWidth(editor.viewport.visualColumn(in: longest, tabWidth: 4))
+        controller.document.tabWidth = 8
+        assertWidth(editor.viewport.visualColumn(in: longest, tabWidth: 8))
+
+        editor.insertText("small", replacementRange: NSRange(location: 0, length: longest.utf16.count))
+        assertWidth(runnerUp.count)
+
+        XCTAssertTrue(controller.document.undo())
+        assertWidth(editor.viewport.visualColumn(in: longest, tabWidth: 8))
+    }
+
     private func mouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSWindow) throws -> NSEvent {
         try XCTUnwrap(NSEvent.mouseEvent(
             with: type, location: point, modifierFlags: [], timestamp: 0,
