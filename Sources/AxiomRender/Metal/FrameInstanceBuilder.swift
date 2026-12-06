@@ -1352,51 +1352,53 @@ extension FrameInstanceBuilder {
         let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
         let verticalOffset = applyVerticalScroll ? viewport.scrollOffset.y : 0
 
-        let scanMargin = 32
-        let scanStart = max(0, min(visibleRange.lowerBound, primaryCaretLine) - scanMargin)
-        let scanEnd = min(lineCount, max(visibleRange.upperBound, primaryCaretLine + 1) + scanMargin)
-        var rawIndents: [Int: (columns: Int, isBlank: Bool)] = [:]
-        rawIndents.reserveCapacity(scanEnd - scanStart)
-        for line in scanStart..<scanEnd {
-            rawIndents[line] = leadingIndentColumns(rope.line(at: line), tabWidth: tabWidth)
+        let scanMargin = 16
+        let scanStart = max(0, visibleRange.lowerBound - scanMargin)
+        let scanEnd = min(lineCount, visibleRange.upperBound + scanMargin)
+        let scannedCount = scanEnd - scanStart
+        var rawIndents: [(columns: Int, isBlank: Bool)] = []
+        rawIndents.reserveCapacity(scannedCount)
+        for lineText in rope.lines(in: scanStart..<scanEnd) {
+            rawIndents.append(leadingIndentColumns(lineText, tabWidth: tabWidth))
         }
 
         func effectiveIndent(for line: Int) -> Int {
-            guard let info = rawIndents[line] else {
-                return leadingIndentColumns(rope.line(at: line), tabWidth: tabWidth).columns
-            }
+            let idx = line - scanStart
+            guard idx >= 0 && idx < scannedCount else { return 0 }
+            let info = rawIndents[idx]
             if !info.isBlank {
                 return info.columns
             }
             var above = 0
-            var idx = line - 1
-            while idx >= scanStart {
-                if let candidate = rawIndents[idx], !candidate.isBlank {
-                    above = candidate.columns
+            var probe = idx - 1
+            while probe >= 0 {
+                if !rawIndents[probe].isBlank {
+                    above = rawIndents[probe].columns
                     break
                 }
-                idx -= 1
+                probe -= 1
             }
             var below = 0
-            idx = line + 1
-            while idx < scanEnd {
-                if let candidate = rawIndents[idx], !candidate.isBlank {
-                    below = candidate.columns
+            probe = idx + 1
+            while probe < scannedCount {
+                if !rawIndents[probe].isBlank {
+                    below = rawIndents[probe].columns
                     break
                 }
-                idx += 1
+                probe += 1
             }
             return min(above, below)
         }
 
         var activeStop: Int?
         var activeScopeRange: ClosedRange<Int>?
-        if (0..<lineCount).contains(primaryCaretLine) {
+        if (scanStart..<scanEnd).contains(primaryCaretLine) {
             let caretIndent = effectiveIndent(for: primaryCaretLine)
             var nextNonBlankIndent = 0
             var probe = primaryCaretLine + 1
             while probe < scanEnd {
-                if let info = rawIndents[probe], !info.isBlank {
+                let info = rawIndents[probe - scanStart]
+                if !info.isBlank {
                     nextNonBlankIndent = info.columns
                     break
                 }
@@ -1583,10 +1585,10 @@ extension FrameInstanceBuilder {
 
     private static func leadingIndentColumns(_ line: String, tabWidth: Int) -> (columns: Int, isBlank: Bool) {
         var columns = 0
-        for character in line {
-            if character == " " {
+        for byte in line.utf8 {
+            if byte == 0x20 {
                 columns += 1
-            } else if character == "\t" {
+            } else if byte == 0x09 {
                 let width = max(1, tabWidth)
                 columns = ((columns / width) + 1) * width
             } else {
