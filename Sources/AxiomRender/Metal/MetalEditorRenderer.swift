@@ -56,6 +56,7 @@ public final class MetalEditorRenderer {
     public private(set) var lastPipelineSwitchCount: Int = 0
     public private(set) var lastReusedLineCount: Int = 0
     public private(set) var lastRebuiltLineCount: Int = 0
+    public private(set) var lastCPUEncodeDurationSeconds: Double = 0
     public private(set) var lastGPUDurationSeconds: Double = 0
     public private(set) var lastFrameWasCursorBlinkFastPath: Bool = false
 
@@ -230,24 +231,36 @@ public final class MetalEditorRenderer {
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
-        showInlineDiagnostics: Bool = true
+        showInlineDiagnostics: Bool = true,
+        reusing reusableTarget: MTLTexture? = nil
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
         let pixelHeight = max(1, Int(round(viewport.viewportSize.height * scale)))
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: pixelWidth,
-            height: pixelHeight,
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .shared
+        let targetTexture: MTLTexture
+        if let reusableTarget,
+           reusableTarget.width == pixelWidth,
+           reusableTarget.height == pixelHeight
+        {
+            targetTexture = reusableTarget
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: pixelWidth,
+                height: pixelHeight,
+                mipmapped: false
+            )
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .shared
+            guard let created = device.makeTexture(descriptor: descriptor) else {
+                return nil
+            }
+            targetTexture = created
+        }
 
-        guard let targetTexture = device.makeTexture(descriptor: descriptor),
-            let commandBuffer = context.commandQueue.makeCommandBuffer()
-        else {
+        let cpuStart = ContinuousClock.now
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
             return nil
         }
 
@@ -294,6 +307,8 @@ public final class MetalEditorRenderer {
             semaphore.signal()
         }
         commandBuffer.commit()
+        let cpuElapsed = cpuStart.duration(to: .now)
+        lastCPUEncodeDurationSeconds = Self.seconds(from: cpuElapsed)
         atlas.recordRead(commandBuffer)
         commandBuffer.waitUntilCompleted()
         lastGPUDurationSeconds = max(0, commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
@@ -303,7 +318,8 @@ public final class MetalEditorRenderer {
     public func renderOffscreenCursorBlinkOnly(
         cursorVisible: Bool,
         viewport: EditorViewport,
-        theme: EditorTheme
+        theme: EditorTheme,
+        reusing reusableTarget: MTLTexture? = nil
     ) -> MTLTexture? {
         guard let cached = cachedStaticFrame,
               cached.atlasGeneration == atlas.atlasGeneration,
@@ -316,18 +332,29 @@ public final class MetalEditorRenderer {
         let pixelWidth = max(1, Int(round(viewport.viewportSize.width * scale)))
         let pixelHeight = max(1, Int(round(viewport.viewportSize.height * scale)))
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: pixelWidth,
-            height: pixelHeight,
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .shared
+        let targetTexture: MTLTexture
+        if let reusableTarget,
+           reusableTarget.width == pixelWidth,
+           reusableTarget.height == pixelHeight
+        {
+            targetTexture = reusableTarget
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: pixelWidth,
+                height: pixelHeight,
+                mipmapped: false
+            )
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .shared
+            guard let created = device.makeTexture(descriptor: descriptor) else {
+                return nil
+            }
+            targetTexture = created
+        }
 
-        guard let targetTexture = device.makeTexture(descriptor: descriptor),
-              let commandBuffer = context.commandQueue.makeCommandBuffer()
-        else {
+        let cpuStart = ContinuousClock.now
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
             return nil
         }
 
@@ -353,6 +380,8 @@ public final class MetalEditorRenderer {
             semaphore.signal()
         }
         commandBuffer.commit()
+        let cpuElapsed = cpuStart.duration(to: .now)
+        lastCPUEncodeDurationSeconds = Self.seconds(from: cpuElapsed)
         atlas.recordRead(commandBuffer)
         commandBuffer.waitUntilCompleted()
         lastGPUDurationSeconds = max(0, commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
@@ -584,6 +613,11 @@ public final class MetalEditorRenderer {
             result <<= 1
         }
         return result
+    }
+
+    private static func seconds(from duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) * 1e-18
     }
 
     private struct ViewportUniforms {
