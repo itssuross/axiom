@@ -86,6 +86,32 @@ public struct SyntaxToken: Sendable, Equatable {
     public let byteRange: Range<Int>
     public let kind: SyntaxTokenKind
 
+    public static func overlay(_ semantic: [SyntaxToken], on lexical: [SyntaxToken]) -> [SyntaxToken] {
+        guard !semantic.isEmpty else { return lexical }
+        var result = semantic
+        var first = 0
+        for token in lexical {
+            while first < semantic.count && semantic[first].byteRange.upperBound <= token.byteRange.lowerBound {
+                first += 1
+            }
+            var start = token.byteRange.lowerBound
+            let end = token.byteRange.upperBound
+            for overlay in semantic[first...] {
+                let range = overlay.byteRange
+                if range.lowerBound >= end { break }
+                if start < range.lowerBound {
+                    result.append(SyntaxToken(byteRange: start..<range.lowerBound, kind: token.kind))
+                }
+                start = max(start, range.upperBound)
+                if start >= end { break }
+            }
+            if start < end {
+                result.append(SyntaxToken(byteRange: start..<end, kind: token.kind))
+            }
+        }
+        return result.sorted { $0.byteRange.lowerBound < $1.byteRange.lowerBound }
+    }
+
     public init(byteRange: Range<Int>, kind: SyntaxTokenKind) {
         self.byteRange = byteRange
         self.kind = kind
