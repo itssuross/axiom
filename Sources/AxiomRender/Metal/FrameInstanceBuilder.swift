@@ -488,10 +488,8 @@ public struct FrameInstanceBuilder {
             var column = 0
             var utf8Offset = 0
             var utf16Offset = 0
-            var offsetsToColumns: [(utf8Offset: Int, column: Int)] = []
-            var utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)] = []
-            offsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
-            utf16OffsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
+            var columnOffsets: [ColumnOffset] = []
+            columnOffsets.reserveCapacity(lineText.utf8.count + 1)
 
             func appendGlyph(
                 _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
@@ -561,8 +559,7 @@ public struct FrameInstanceBuilder {
 
             for character in lineText {
                 let text = String(character)
-                offsetsToColumns.append((utf8Offset, column))
-                utf16OffsetsToColumns.append((utf16Offset, column))
+                columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
                 while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
                     tokenIndex += 1
                 }
@@ -600,13 +597,8 @@ public struct FrameInstanceBuilder {
                 utf16Offset += text.utf16.count
             }
             flushRun()
-            offsetsToColumns.append((utf8Offset, column))
-            utf16OffsetsToColumns.append((utf16Offset, column))
-            lineLayouts[line] = LineLayout(
-                offsetsToColumns: offsetsToColumns,
-                utf16OffsetsToColumns: utf16OffsetsToColumns,
-                totalColumns: column
-            )
+            columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
+            lineLayouts[line] = LineLayout(columnOffsets: columnOffsets, totalColumns: column)
         }
 
         var backgroundRects: [RectInstance] = []
@@ -984,43 +976,39 @@ public struct FrameInstanceBuilder {
         round(value * scale) / scale
     }
 
+    private struct ColumnOffset {
+        let utf8: Int
+        let utf16: Int
+        let column: Int
+    }
+
     private struct LineLayout {
-        let offsetsToColumns: [(utf8Offset: Int, column: Int)]
-        let utf16OffsetsToColumns: [(utf16Offset: Int, column: Int)]
+        let columnOffsets: [ColumnOffset]
         let totalColumns: Int
 
         func visualColumn(forUTF8Offset targetOffset: Int, roundUp: Bool = false) -> Int {
-            var low = 0
-            var high = offsetsToColumns.count - 1
-            while low < high {
-                let mid = (low + high) / 2
-                if offsetsToColumns[mid].utf8Offset < targetOffset {
-                    low = mid + 1
-                } else {
-                    high = mid
-                }
-            }
-            if !roundUp && low > 0 && offsetsToColumns[low].utf8Offset > targetOffset {
-                return offsetsToColumns[low - 1].column
-            }
-            return offsetsToColumns[low].column
+            visualColumn(at: targetOffset, roundUp: roundUp) { $0.utf8 }
         }
 
         func visualColumn(forUTF16Offset targetOffset: Int, roundUp: Bool = false) -> Int {
+            visualColumn(at: targetOffset, roundUp: roundUp) { $0.utf16 }
+        }
+
+        private func visualColumn(at target: Int, roundUp: Bool, offset: (ColumnOffset) -> Int) -> Int {
             var low = 0
-            var high = utf16OffsetsToColumns.count - 1
+            var high = columnOffsets.count - 1
             while low < high {
                 let mid = (low + high) / 2
-                if utf16OffsetsToColumns[mid].utf16Offset < targetOffset {
+                if offset(columnOffsets[mid]) < target {
                     low = mid + 1
                 } else {
                     high = mid
                 }
             }
-            if !roundUp && low > 0 && utf16OffsetsToColumns[low].utf16Offset > targetOffset {
-                return utf16OffsetsToColumns[low - 1].column
+            if !roundUp && low > 0 && offset(columnOffsets[low]) > target {
+                return columnOffsets[low - 1].column
             }
-            return utf16OffsetsToColumns[low].column
+            return columnOffsets[low].column
         }
     }
 }
