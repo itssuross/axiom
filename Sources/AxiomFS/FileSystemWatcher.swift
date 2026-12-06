@@ -13,6 +13,35 @@ public struct FileChangeBatch: Sendable, Equatable {
     }
 }
 
+final class WatchStreamLifecycle<Stream: Sendable>: Sendable {
+    private let state = Mutex<Stream?>(nil)
+
+    func start(
+        create: () -> Stream?,
+        configure: (Stream) -> Void,
+        start: (Stream) -> Bool,
+        dispose: (Stream, Bool) -> Void
+    ) {
+        state.withLock { current in
+            guard current == nil, let stream = create() else { return }
+            configure(stream)
+            if start(stream) {
+                current = stream
+            } else {
+                dispose(stream, false)
+            }
+        }
+    }
+
+    func stop(dispose: (Stream, Bool) -> Void) {
+        state.withLock { current in
+            guard let stream = current else { return }
+            dispose(stream, true)
+            current = nil
+        }
+    }
+}
+
 public final class FileSystemWatcher: Sendable {
     private final class CallbackContext: Sendable {
         let rootPath: String
@@ -25,6 +54,7 @@ public final class FileSystemWatcher: Sendable {
     }
 
     private struct StreamBox: @unchecked Sendable {
+        // SAFETY: All stream operations run under the lifecycle mutex.
         let stream: FSEventStreamRef
     }
 
@@ -32,7 +62,7 @@ public final class FileSystemWatcher: Sendable {
     private let latency: TimeInterval
     private let onChange: @Sendable (FileChangeBatch) -> Void
     private let queue: DispatchQueue
-    private let state: Mutex<StreamBox?>
+    private let lifecycle = WatchStreamLifecycle<StreamBox>()
 
     public init(
         rootURL: URL,
@@ -43,7 +73,6 @@ public final class FileSystemWatcher: Sendable {
         self.latency = latency
         self.onChange = onChange
         self.queue = DispatchQueue(label: "com.axiom.fs.watcher", qos: .utility)
-        self.state = Mutex(nil)
     }
 
     deinit {
@@ -51,9 +80,19 @@ public final class FileSystemWatcher: Sendable {
     }
 
     public func start() {
-        let alreadyRunning = state.withLock { $0 != nil }
-        guard !alreadyRunning else { return }
+        lifecycle.start(
+            create: createStream,
+            configure: { FSEventStreamSetDispatchQueue($0.stream, queue) },
+            start: { FSEventStreamStart($0.stream) },
+            dispose: Self.disposeStream
+        )
+    }
 
+    public func stop() {
+        lifecycle.stop(dispose: Self.disposeStream)
+    }
+
+    private func createStream() -> StreamBox? {
         let callbackContext = CallbackContext(rootPath: rootPath, onChange: onChange)
         let retainedInfo = Unmanaged.passRetained(callbackContext).toOpaque()
 
@@ -90,42 +129,19 @@ public final class FileSystemWatcher: Sendable {
             flags
         ) else {
             Unmanaged<CallbackContext>.fromOpaque(retainedInfo).release()
-            return
+            return nil
         }
 
         // FSEventStreamCreate invoked context.retain; balance our initial passRetained.
         Unmanaged<CallbackContext>.fromOpaque(retainedInfo).release()
 
-        let installed = state.withLock { box -> Bool in
-            if box != nil {
-                return false
-            }
-            box = StreamBox(stream: stream)
-            return true
-        }
-
-        guard installed else {
-            FSEventStreamRelease(stream)
-            return
-        }
-
-        FSEventStreamSetDispatchQueue(stream, queue)
-        if !FSEventStreamStart(stream) {
-            stop()
-        }
+        return StreamBox(stream: stream)
     }
 
-    public func stop() {
-        let box = state.withLock { current -> StreamBox? in
-            let existing = current
-            current = nil
-            return existing
-        }
-
-        guard let stream = box?.stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
+    private static func disposeStream(_ box: StreamBox, started: Bool) {
+        if started { FSEventStreamStop(box.stream) }
+        FSEventStreamInvalidate(box.stream)
+        FSEventStreamRelease(box.stream)
     }
 
     private static let eventCallback: FSEventStreamCallback = {
