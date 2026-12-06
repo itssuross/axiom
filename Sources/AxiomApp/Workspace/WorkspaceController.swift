@@ -1156,7 +1156,8 @@ public final class WorkspaceController {
     public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
         let manager = lspManager
         let standardized = url.standardizedFileURL
-        let previous = documentVersionsByURL[standardized] ?? closedDocumentVersionsByURL.removeValue(forKey: standardized)
+        guard documentVersionsByURL[standardized] == nil else { return }
+        let previous = closedDocumentVersionsByURL.removeValue(forKey: standardized)
         documentVersionsByURL[standardized] = (previous ?? 0) + 1
         Task {
             await manager.documentOpened(url: standardized, language: language, text: text)
