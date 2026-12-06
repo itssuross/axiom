@@ -176,8 +176,17 @@ final class GitRepositoryClientTests: XCTestCase {
         try runGit(["mv", "--", original, destination], in: repo)
         try Data().write(to: repo.appending(path: "unrelated"))
         let renamed = try await client.status()
-        XCTAssertEqual(renamed.staged, [GitFileChange(relativePath: destination, kind: .renamed, isStaged: true)])
+        let change = try XCTUnwrap(renamed.staged.first)
+        XCTAssertEqual(renamed.staged, [GitFileChange(
+            relativePath: destination, kind: .renamed, isStaged: true, originalRelativePath: original
+        )])
         XCTAssertEqual(renamed.untracked.map(\.relativePath), ["unrelated"])
+
+        try await client.unstage(change)
+        let unstaged = try await client.status()
+        XCTAssertTrue(unstaged.staged.isEmpty)
+        XCTAssertTrue(unstaged.unstaged.contains { $0.relativePath == original && $0.kind == .deleted })
+        XCTAssertTrue(unstaged.untracked.contains { $0.relativePath == destination })
     }
 
     func testSelectedGitOperationsTreatWildcardsAndLeadingDashesLiterally() async throws {
