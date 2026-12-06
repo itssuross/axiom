@@ -111,4 +111,94 @@ final class DiagnosticRenderTests: XCTestCase {
         XCTAssertEqual(theme.diagnosticError, RGBAColor(hex: "#FF1122"))
         XCTAssertEqual(theme.diagnosticWarning, RGBAColor(hex: "#FFAA00"))
     }
+
+    @MainActor
+    func testInlineDiagnosticsPickHighestSeverityApplyColorsTruncateAndRespectToggle() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let theme = EditorTheme.axiomDark
+
+        let document = TextDocument(text: "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4")
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 720, height: 240),
+            metrics: metrics,
+            showLineNumbers: true
+        )
+
+        let diagnostics: [LSPDiagnostic] = [
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 4), end: LSPPosition(line: 0, character: 5)),
+                severity: .warning,
+                message: "Lower severity warning"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 4), end: LSPPosition(line: 0, character: 5)),
+                severity: .error,
+                message: "Primary error\nmultiline"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 1, character: 4), end: LSPPosition(line: 1, character: 5)),
+                severity: .warning,
+                message: "Unused variable b"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 2, character: 4), end: LSPPosition(line: 2, character: 5)),
+                severity: .information,
+                message: "Informational note"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 3, character: 4), end: LSPPosition(line: 3, character: 5)),
+                severity: .hint,
+                message: "Style hint"
+            ),
+        ]
+
+        let summary = try XCTUnwrap(
+            FrameInstanceBuilder.inlineDiagnosticSummary(for: Array(diagnostics[0...1]), maxColumns: 60)
+        )
+        XCTAssertEqual(summary.severity, .error)
+        XCTAssertEqual(summary.additionalCount, 1)
+        XCTAssertEqual(summary.text, "Primary error multiline (+1 more)")
+
+        let truncated = try XCTUnwrap(
+            FrameInstanceBuilder.inlineDiagnosticSummary(for: Array(diagnostics[0...1]), maxColumns: 22)
+        )
+        XCTAssertLessThanOrEqual(truncated.text.count, 22)
+        XCTAssertTrue(truncated.text.contains("…"))
+        XCTAssertTrue(truncated.text.hasSuffix(" (+1 more)"))
+
+        let enabledFrame = FrameInstanceBuilder.build(
+            document: document,
+            viewport: viewport,
+            theme: theme,
+            atlas: atlas,
+            cursorVisible: false,
+            diagnostics: diagnostics,
+            showInlineDiagnostics: true
+        )
+        let disabledFrame = FrameInstanceBuilder.build(
+            document: document,
+            viewport: viewport,
+            theme: theme,
+            atlas: atlas,
+            cursorVisible: false,
+            diagnostics: diagnostics,
+            showInlineDiagnostics: false
+        )
+
+        XCTAssertGreaterThan(enabledFrame.glyphs.count, disabledFrame.glyphs.count)
+        XCTAssertEqual(
+            enabledFrame.rects.filter { $0.flags.x == 1 }.count,
+            disabledFrame.rects.filter { $0.flags.x == 1 }.count
+        )
+        XCTAssertTrue(enabledFrame.glyphs.contains { $0.color == theme.diagnosticError.simd })
+        XCTAssertTrue(enabledFrame.glyphs.contains { $0.color == theme.diagnosticWarning.simd })
+        XCTAssertTrue(enabledFrame.glyphs.contains { $0.color == theme.cursor.simd })
+        XCTAssertTrue(enabledFrame.glyphs.contains { $0.color == theme.lineNumber.simd })
+        XCTAssertEqual(document.rope.toString(), "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4")
+    }
 }
