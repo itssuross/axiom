@@ -253,16 +253,20 @@ public final class PTYSession: Sendable {
         ioQueue.async { [weak self] in
             guard let self else { return }
             state.withLock { s in
-                guard s.masterFD >= 0 else { return }
-                if s.writeOffset > 0 {
-                    s.pendingWrite.removeFirst(s.writeOffset)
-                    s.writeOffset = 0
-                }
-                s.pendingWrite.append(data)
-                if s.writeSource == nil {
-                    drainWrites(&s)
-                }
+                enqueueWrite(data, into: &s)
             }
+        }
+    }
+
+    private func enqueueWrite(_ data: Data, into s: inout State) {
+        guard s.masterFD >= 0, !data.isEmpty else { return }
+        if s.writeOffset > 0 {
+            s.pendingWrite.removeFirst(s.writeOffset)
+            s.writeOffset = 0
+        }
+        s.pendingWrite.append(data)
+        if s.writeSource == nil {
+            drainWrites(&s)
         }
     }
 
@@ -430,7 +434,9 @@ public final class PTYSession: Sendable {
                 buffer.withUnsafeBytes { rawBuf in
                     let slice = UnsafeRawBufferPointer(rebasing: rawBuf.prefix(n))
                     state.withLock { s in
-                        s.parser.feed(slice, into: &s.grid)
+                        guard s.masterFD == fd else { return }
+                        let replies = s.parser.feed(slice, into: &s.grid)
+                        enqueueWrite(replies, into: &s)
                     }
                 }
             } else if n == 0 {
