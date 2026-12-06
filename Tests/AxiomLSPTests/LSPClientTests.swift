@@ -560,6 +560,33 @@ final class LSPClientTests: XCTestCase {
         await manager.shutdownAll()
     }
 
+    func testSameVersionDiagnosticsAndClearArePublishedInWireOrder() async throws {
+        let config = try AxiomConfig.load(fromTOML: "[lsp]\nswift = \"\(serverURL.path)\"")
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        defer { Task { await manager.shutdownAll() } }
+
+        let fileURL = workspaceURL.appending(path: "ordered.swift")
+        let uri = LSPURI.fromFileURL(fileURL)
+        let received = Mutex<[[String]]>([])
+        let (updates, continuation) = AsyncStream<[String]>.makeStream()
+        defer { continuation.finish() }
+        await manager.setDiagnosticsUpdateHandler { updatedURI, diagnostics in
+            guard updatedURI == uri else { return }
+            let messages = diagnostics.map(\.message)
+            received.withLock { $0.append(messages) }
+            continuation.yield(messages)
+        }
+
+        await manager.documentOpened(url: fileURL, language: .swift, text: "ERROR")
+        _ = try await nextElement(from: updates, timeoutSeconds: 5)
+        await manager.documentChanged(url: fileURL, text: "PUBLISH_AND_CLEAR")
+        _ = try await manager.hover(for: fileURL, position: LSPPosition(line: 0, character: 0))
+
+        XCTAssertEqual(received.withLock { $0 }, [["open:v1:ERROR"], ["transient:v2"], []])
+        let stored = await manager.diagnostics(for: fileURL)
+        XCTAssertTrue(stored.isEmpty)
+    }
+
     func testDiagnosticsFromClosedGenerationStayClearedAfterReopen() async throws {
         let config = try AxiomConfig.load(fromTOML: "[lsp]\nswift = \"\(serverURL.path)\"")
         let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
@@ -1030,6 +1057,9 @@ final class LSPClientTests: XCTestCase {
                     heldDiagnostics[uri] = version
                 } else if text.contains("PUBLISH_STALE_V1") {
                     publishDiagnostics(uri: diagURI, message: "stale:v1", severity: 1, version: 1)
+                } else if text == "PUBLISH_AND_CLEAR" {
+                    publishDiagnostics(uri: diagURI, message: "transient:v\(version)", version: version)
+                    publishDiagnostics(uri: diagURI, message: nil, version: version)
                 } else if text.contains("PUBLISH_CURRENT_VERSION") {
                     publishDiagnostics(uri: diagURI, message: "versioned:v\(version)", severity: 1, version: version)
                 } else if text.contains("ERROR") {
