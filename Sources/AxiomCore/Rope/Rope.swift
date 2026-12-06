@@ -207,6 +207,14 @@ public struct Rope: Sendable, Equatable {
     }
 
     public func sharedPrefixLineCount(with other: Rope) -> Int {
+        sharedEdgeLineCount(with: other, fromEnd: false)
+    }
+
+    package func sharedSuffixLineCount(with other: Rope) -> Int {
+        sharedEdgeLineCount(with: other, fromEnd: true)
+    }
+
+    private func sharedEdgeLineCount(with other: Rope, fromEnd: Bool) -> Int {
         var left = [root]
         var right = [other.root]
         var lines = 0
@@ -223,11 +231,13 @@ public struct Rope: Sendable, Equatable {
             }
             if lhs.height >= rhs.height, case .branch(let children) = lhs.content {
                 left.removeLast()
-                left.append(contentsOf: children.reversed())
+                if fromEnd { left.append(contentsOf: children) }
+                else { left.append(contentsOf: children.reversed()) }
             }
             if rhs.height >= lhs.height, case .branch(let children) = rhs.content {
                 right.removeLast()
-                right.append(contentsOf: children.reversed())
+                if fromEnd { right.append(contentsOf: children) }
+                else { right.append(contentsOf: children.reversed()) }
             }
         }
         return lines
