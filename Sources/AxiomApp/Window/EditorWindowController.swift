@@ -67,25 +67,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         splitContainerViewController.paneViewController(for: workspace.activePaneID)
     }
 
-    public var editorView: EditorView {
+    private var resolvedActivePaneViewController: EditorPaneViewController {
         if let pane = activePaneViewController {
-            return pane.editorView
+            return pane
         }
-        return fallbackPaneViewController.editorView
+        if let firstID = splitContainerViewController.orderedPaneIDs().first,
+            let first = splitContainerViewController.paneViewController(for: firstID)
+        {
+            return first
+        }
+        return EditorPaneViewController(paneID: workspace.activePaneID, workspace: workspace)
+    }
+
+    public var editorView: EditorView {
+        resolvedActivePaneViewController.editorView
     }
 
     public var tabBarView: TabBarView {
-        if let pane = activePaneViewController {
-            return pane.tabBarView
-        }
-        return fallbackPaneViewController.tabBarView
+        resolvedActivePaneViewController.tabBarView
     }
 
     public var statusBarView: StatusBarView {
-        if let pane = activePaneViewController {
-            return pane.statusBarView
-        }
-        return fallbackPaneViewController.statusBarView
+        resolvedActivePaneViewController.statusBarView
     }
 
     public var controller: EditorController {
@@ -128,7 +131,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private let editorTerminalSplitViewController: NSSplitViewController
     private let editorAreaController: NSViewController
     private let terminalSplitItem: NSSplitViewItem
-    private let fallbackPaneViewController: EditorPaneViewController
     private lazy var quickOpenController: QuickOpenPanelController = {
         QuickOpenPanelController { [weak self] url in
             self?.openFile(at: url)
@@ -236,8 +238,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             theme: workspace.theme,
             config: workspace.config
         )
-        self.fallbackPaneViewController = splitContainerViewController.paneViewController(for: workspace.activePaneID)
-            ?? EditorPaneViewController(paneID: workspace.activePaneID, workspace: workspace)
 
         let rightSplitVC = NSSplitViewController()
         rightSplitVC.splitView.isVertical = false
