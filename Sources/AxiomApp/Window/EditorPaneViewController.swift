@@ -76,52 +76,41 @@ public final class EditorPaneViewController: NSViewController {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 600))
         self.view = container
 
-        topChromeGlassContainer.translatesAutoresizingMaskIntoConstraints = false
-        topChromeContent.translatesAutoresizingMaskIntoConstraints = false
+        let bounds = container.bounds
+        let topChromeHeight = TabBarView.height + BreadcrumbBarView.height
+
+        topChromeGlassContainer.frame = NSRect(
+            x: 0, y: bounds.height - topChromeHeight, width: bounds.width, height: topChromeHeight
+        )
+        topChromeGlassContainer.autoresizingMask = [.width, .minYMargin]
+        topChromeContent.frame = topChromeGlassContainer.bounds
+        topChromeContent.autoresizingMask = [.width, .height]
         topChromeGlassContainer.contentView = topChromeContent
 
-        tabBarView.translatesAutoresizingMaskIntoConstraints = false
+        tabBarView.frame = NSRect(
+            x: 0, y: BreadcrumbBarView.height, width: bounds.width, height: TabBarView.height
+        )
+        tabBarView.autoresizingMask = [.width, .minYMargin]
         topChromeContent.addSubview(tabBarView)
 
-        breadcrumbBarView.translatesAutoresizingMaskIntoConstraints = false
+        breadcrumbBarView.frame = NSRect(
+            x: 0, y: 0, width: bounds.width, height: BreadcrumbBarView.height
+        )
+        breadcrumbBarView.autoresizingMask = [.width]
         topChromeContent.addSubview(breadcrumbBarView)
 
-        editorHostView.translatesAutoresizingMaskIntoConstraints = false
-        statusBarView.translatesAutoresizingMaskIntoConstraints = false
+        statusBarView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: StatusBarView.height)
+        statusBarView.autoresizingMask = [.width]
+
+        editorHostView.frame = NSRect(
+            x: 0, y: StatusBarView.height, width: bounds.width,
+            height: bounds.height - topChromeHeight - StatusBarView.height
+        )
+        editorHostView.autoresizingMask = [.width, .height]
 
         container.addSubview(topChromeGlassContainer)
         container.addSubview(editorHostView)
         container.addSubview(statusBarView)
-
-        NSLayoutConstraint.activate([
-            topChromeGlassContainer.topAnchor.constraint(equalTo: container.topAnchor),
-            topChromeGlassContainer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            topChromeGlassContainer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-
-            topChromeContent.topAnchor.constraint(equalTo: topChromeGlassContainer.topAnchor),
-            topChromeContent.leadingAnchor.constraint(equalTo: topChromeGlassContainer.leadingAnchor),
-            topChromeContent.trailingAnchor.constraint(equalTo: topChromeGlassContainer.trailingAnchor),
-            topChromeContent.bottomAnchor.constraint(equalTo: topChromeGlassContainer.bottomAnchor),
-
-            tabBarView.topAnchor.constraint(equalTo: topChromeContent.topAnchor),
-            tabBarView.leadingAnchor.constraint(equalTo: topChromeContent.leadingAnchor),
-            tabBarView.trailingAnchor.constraint(equalTo: topChromeContent.trailingAnchor),
-
-            breadcrumbBarView.topAnchor.constraint(equalTo: tabBarView.bottomAnchor),
-            breadcrumbBarView.leadingAnchor.constraint(equalTo: topChromeContent.leadingAnchor),
-            breadcrumbBarView.trailingAnchor.constraint(equalTo: topChromeContent.trailingAnchor),
-            breadcrumbBarView.bottomAnchor.constraint(equalTo: topChromeContent.bottomAnchor),
-
-            editorHostView.topAnchor.constraint(equalTo: topChromeGlassContainer.bottomAnchor),
-            editorHostView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            editorHostView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            editorHostView.bottomAnchor.constraint(equalTo: statusBarView.topAnchor),
-
-            statusBarView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            statusBarView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            statusBarView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        container.layoutSubtreeIfNeeded()
 
         breadcrumbBarView.onSelectSymbol = { [weak self] symbol in
             guard let self else { return }
