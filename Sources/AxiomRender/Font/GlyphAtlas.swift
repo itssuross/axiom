@@ -57,6 +57,17 @@ public final class GlyphAtlas {
     private(set) var textures: [MTLTexture]
     private var atlasReads: [ObjectIdentifier: MTLCommandBuffer] = [:]
 
+    private enum PendingOperation {
+        case copy(source: MTLTexture, destination: MTLTexture, width: Int, height: Int)
+        case upload(texture: MTLTexture, x: Int, y: Int, width: Int, height: Int, bytesPerRow: Int, pixels: [UInt8])
+    }
+
+    private var pendingOperations: [PendingOperation] = []
+    private var deferredUploadDepth: Int = 0
+    internal private(set) var gpuBlitCopyCount: Int = 0
+    internal private(set) var gpuBlitUploadCount: Int = 0
+    internal var pendingOperationCount: Int { pendingOperations.count }
+
     public private(set) var metrics: FontMetrics
 
     public var cachedGlyphCount: Int {
@@ -65,6 +76,7 @@ public final class GlyphAtlas {
 
     private let device: MTLDevice
     private let maxDimension: Int
+    private let maxPages: Int
     private let colorSpace: CGColorSpace
     private let whiteColor: CGColor
     private let measureContext: CGContext?
@@ -97,7 +109,8 @@ public final class GlyphAtlas {
         device: MTLDevice,
         metrics: FontMetrics,
         initialDimension: Int = 1024,
-        maxDimension: Int = 4096
+        maxDimension: Int = 4096,
+        maxPages: Int = 4
     ) {
         let clampedInitial = max(64, initialDimension)
         let clampedMax = max(clampedInitial, maxDimension)
@@ -106,6 +119,7 @@ public final class GlyphAtlas {
         self.device = device
         self.metrics = metrics
         self.maxDimension = clampedMax
+        self.maxPages = max(1, maxPages)
         self.colorSpace = colorSpace
         self.whiteColor = CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 1.0])
             ?? CGColor(gray: 1.0, alpha: 1.0)
@@ -126,25 +140,110 @@ public final class GlyphAtlas {
     }
 
     func beginFrame() {
-        if textures.count > 1 {
-            clearAtlas(dimension: texture.width)
+        pruneCompletedReads()
+        if textures.count > maxPages {
+            clearAtlas(dimension: maxDimension)
         }
+    }
+
+    func beginDeferredUploads() {
+        deferredUploadDepth += 1
+    }
+
+    func endDeferredUploads() {
+        deferredUploadDepth = max(0, deferredUploadDepth - 1)
     }
 
     func recordRead(_ commandBuffer: MTLCommandBuffer) {
         atlasReads[ObjectIdentifier(commandBuffer.commandQueue)] = commandBuffer
     }
 
-    private func waitForAtlasReads() {
-        for commandBuffer in atlasReads.values {
-            commandBuffer.waitUntilCompleted()
+    func encodePendingOperations(to commandBuffer: MTLCommandBuffer) {
+        guard !pendingOperations.isEmpty else { return }
+
+        var totalStagingBytes = 0
+        for operation in pendingOperations {
+            if case .upload(_, _, _, _, _, _, let pixels) = operation {
+                totalStagingBytes += pixels.count
+            }
         }
-        atlasReads.removeAll(keepingCapacity: true)
+
+        let stagingBuffer: MTLBuffer?
+        if totalStagingBytes > 0 {
+            stagingBuffer = device.makeBuffer(length: totalStagingBytes, options: .storageModeShared)
+        } else {
+            stagingBuffer = nil
+        }
+
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return
+        }
+
+        var stagingOffset = 0
+        for operation in pendingOperations {
+            switch operation {
+            case .copy(let source, let destination, let width, let height):
+                blit.copy(
+                    from: source,
+                    sourceSlice: 0,
+                    sourceLevel: 0,
+                    sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                    sourceSize: MTLSize(width: width, height: height, depth: 1),
+                    to: destination,
+                    destinationSlice: 0,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                )
+                gpuBlitCopyCount += 1
+
+            case .upload(let destination, let x, let y, let width, let height, let bytesPerRow, let pixels):
+                guard let stagingBuffer else { continue }
+                pixels.withUnsafeBytes { rawBuffer in
+                    guard let baseAddress = rawBuffer.baseAddress else { return }
+                    stagingBuffer.contents()
+                        .advanced(by: stagingOffset)
+                        .copyMemory(from: baseAddress, byteCount: rawBuffer.count)
+                }
+                blit.copy(
+                    from: stagingBuffer,
+                    sourceOffset: stagingOffset,
+                    sourceBytesPerRow: bytesPerRow,
+                    sourceBytesPerImage: bytesPerRow * height,
+                    sourceSize: MTLSize(width: width, height: height, depth: 1),
+                    to: destination,
+                    destinationSlice: 0,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: x, y: y, z: 0)
+                )
+                stagingOffset += pixels.count
+                gpuBlitUploadCount += 1
+            }
+        }
+
+        blit.endEncoding()
+        pendingOperations.removeAll(keepingCapacity: true)
+    }
+
+    private func pruneCompletedReads() {
+        atlasReads = atlasReads.filter { _, commandBuffer in
+            commandBuffer.status != .completed && commandBuffer.status != .error
+        }
+    }
+
+    private var hasInFlightReads: Bool {
+        atlasReads.values.contains { commandBuffer in
+            commandBuffer.status != .completed && commandBuffer.status != .error
+        }
+    }
+
+    private var shouldDeferGPUWrites: Bool {
+        deferredUploadDepth > 0 || !pendingOperations.isEmpty || hasInFlightReads
     }
 
     private func clearAtlas(dimension: Int) {
         textures = [Self.makeTexture(device: device, dimension: dimension)]
         atlasReads.removeAll(keepingCapacity: true)
+        pendingOperations.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
         shapedClusterCache.removeAll(keepingCapacity: true)
         unshapedKeys.removeAll(keepingCapacity: true)
@@ -418,15 +517,28 @@ public final class GlyphAtlas {
         }
 
         let slot = allocateSlot(width: pixelWidth, height: pixelHeight)
-        waitForAtlasReads()
-        pixels.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-            texture.replace(
-                region: MTLRegionMake2D(slot.x, slot.y, pixelWidth, pixelHeight),
-                mipmapLevel: 0,
-                withBytes: baseAddress,
-                bytesPerRow: bytesPerRow
+        if shouldDeferGPUWrites {
+            pendingOperations.append(
+                .upload(
+                    texture: texture,
+                    x: slot.x,
+                    y: slot.y,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bytesPerRow: bytesPerRow,
+                    pixels: pixels
+                )
             )
+        } else {
+            pixels.withUnsafeBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress else { return }
+                texture.replace(
+                    region: MTLRegionMake2D(slot.x, slot.y, pixelWidth, pixelHeight),
+                    mipmapLevel: 0,
+                    withBytes: baseAddress,
+                    bytesPerRow: bytesPerRow
+                )
+            }
         }
 
         let invWidth = 1.0 / Float(texture.width)
@@ -486,35 +598,45 @@ public final class GlyphAtlas {
                 growAtlas()
             } else {
                 textures.append(Self.makeTexture(device: device, dimension: maxDimension))
-                atlasReads.removeAll(keepingCapacity: true)
                 resetShelf()
             }
         }
     }
 
     private func growAtlas() {
-        let oldWidth = texture.width
-        let oldHeight = texture.height
+        let oldTexture = texture
+        let oldWidth = oldTexture.width
+        let oldHeight = oldTexture.height
         let newDimension = min(maxDimension, oldWidth * 2)
         let newTexture = Self.makeTexture(device: device, dimension: newDimension)
 
-        waitForAtlasReads()
-        let bytesPerRow = oldWidth * 4
-        var staging = [UInt8](repeating: 0, count: bytesPerRow * oldHeight)
-        staging.withUnsafeMutableBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-            texture.getBytes(
-                baseAddress,
-                bytesPerRow: bytesPerRow,
-                from: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
-                mipmapLevel: 0
+        if shouldDeferGPUWrites {
+            pendingOperations.append(
+                .copy(
+                    source: oldTexture,
+                    destination: newTexture,
+                    width: oldWidth,
+                    height: oldHeight
+                )
             )
-            newTexture.replace(
-                region: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
-                mipmapLevel: 0,
-                withBytes: baseAddress,
-                bytesPerRow: bytesPerRow
-            )
+        } else {
+            let bytesPerRow = oldWidth * 4
+            var staging = [UInt8](repeating: 0, count: bytesPerRow * oldHeight)
+            staging.withUnsafeMutableBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress else { return }
+                oldTexture.getBytes(
+                    baseAddress,
+                    bytesPerRow: bytesPerRow,
+                    from: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
+                    mipmapLevel: 0
+                )
+                newTexture.replace(
+                    region: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
+                    mipmapLevel: 0,
+                    withBytes: baseAddress,
+                    bytesPerRow: bytesPerRow
+                )
+            }
         }
 
         let scaleX = Float(oldWidth) / Float(newDimension)
