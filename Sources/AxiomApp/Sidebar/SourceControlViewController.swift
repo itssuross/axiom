@@ -147,6 +147,7 @@ public final class SourceControlViewController: NSViewController,
         stageAllButton.action = #selector(handleStageAllButton(_:))
         headerContainer.addSubview(stageAllButton)
 
+        commitTextView.drawsBackground = false
         commitTextView.isRichText = false
         commitTextView.isAutomaticQuoteSubstitutionEnabled = false
         commitTextView.isAutomaticDashSubstitutionEnabled = false
@@ -165,7 +166,12 @@ public final class SourceControlViewController: NSViewController,
         commitScrollView.translatesAutoresizingMaskIntoConstraints = false
         commitScrollView.hasVerticalScroller = true
         commitScrollView.hasHorizontalScroller = false
-        commitScrollView.borderType = .bezelBorder
+        commitScrollView.borderType = .noBorder
+        commitScrollView.drawsBackground = false
+        commitScrollView.wantsLayer = true
+        commitScrollView.layer?.cornerRadius = 8
+        commitScrollView.layer?.borderWidth = 0.5
+        commitScrollView.layer?.masksToBounds = true
         commitScrollView.documentView = commitTextView
         headerContainer.addSubview(commitScrollView)
         commitPlaceholder.translatesAutoresizingMaskIntoConstraints = false
@@ -225,6 +231,7 @@ public final class SourceControlViewController: NSViewController,
         diffTextView.isEditable = false
         diffTextView.isSelectable = true
         diffTextView.isRichText = false
+        diffTextView.drawsBackground = false
         diffTextView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         diffTextView.textContainerInset = NSSize(width: 4, height: 4)
         diffTextView.isVerticallyResizable = true
@@ -241,8 +248,14 @@ public final class SourceControlViewController: NSViewController,
         diffScrollView.hasHorizontalScroller = true
         diffScrollView.autohidesScrollers = true
         diffScrollView.borderType = .noBorder
+        diffScrollView.drawsBackground = false
+        diffScrollView.wantsLayer = true
+        diffScrollView.layer?.cornerRadius = 8
+        diffScrollView.layer?.borderWidth = 0.5
+        diffScrollView.layer?.masksToBounds = true
         diffScrollView.documentView = diffTextView
         container.addSubview(diffScrollView)
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
 
         rightBorder.translatesAutoresizingMaskIntoConstraints = false
         rightBorder.wantsLayer = true
@@ -299,9 +312,9 @@ public final class SourceControlViewController: NSViewController,
             diffHeaderLabel.trailingAnchor.constraint(equalTo: rightBorder.leadingAnchor, constant: -8),
 
             diffScrollView.topAnchor.constraint(equalTo: diffHeaderLabel.bottomAnchor, constant: 4),
-            diffScrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            diffScrollView.trailingAnchor.constraint(equalTo: rightBorder.leadingAnchor),
-            diffScrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            diffScrollView.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor, constant: 8),
+            diffScrollView.trailingAnchor.constraint(equalTo: rightBorder.leadingAnchor, constant: -8),
+            diffScrollView.bottomAnchor.constraint(equalTo: cornerSafeArea.bottomAnchor, constant: -8),
             diffScrollView.heightAnchor.constraint(equalToConstant: 160),
 
             rightBorder.topAnchor.constraint(equalTo: container.topAnchor),
@@ -740,13 +753,19 @@ public final class SourceControlViewController: NSViewController,
         commitPlaceholder.textColor = .secondaryLabelColor
         diffHeaderLabel.textColor = .secondaryLabelColor
 
-        commitTextView.backgroundColor = editorBg
+        let surfaceFill = editorBg.withAlphaComponent(theme.isDark ? 0.38 : 0.52).cgColor
+        let surfaceBorder = separator.withAlphaComponent(0.55).cgColor
+
+        commitScrollView.layer?.backgroundColor = surfaceFill
+        commitScrollView.layer?.borderColor = surfaceBorder
+        commitTextView.backgroundColor = .clear
         commitTextView.textColor = fg
         commitTextView.insertionPointColor = Self.nsColor(theme.cursor)
 
-        diffScrollView.backgroundColor = editorBg
-        diffScrollView.drawsBackground = true
-        diffTextView.backgroundColor = editorBg
+        diffScrollView.drawsBackground = false
+        diffScrollView.layer?.backgroundColor = surfaceFill
+        diffScrollView.layer?.borderColor = surfaceBorder
+        diffTextView.backgroundColor = .clear
         diffTextView.textColor = fg
 
         tableView.reloadData()
