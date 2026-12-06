@@ -1,6 +1,56 @@
 import Foundation
 
 public struct GitDiffParser: Sendable {
+    public static func parseHunks(_ output: String) -> [GitDiffHunk] {
+        let lines = output.utf8.split(separator: 10, omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+        var fileHeader: [String] = []
+        var hunks: [GitDiffHunk] = []
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            index += 1
+            if line.hasPrefix("diff --git ") { fileHeader = [line] }
+            if line.hasPrefix("--- ") || line.hasPrefix("+++ ") ||
+                line.hasPrefix("new file mode ") || line.hasPrefix("deleted file mode ") {
+                fileHeader.append(line)
+            }
+            guard let header = parseHunkHeader(line[...]), header.oldCount >= 0, header.newCount >= 0,
+                  header.oldStart >= 0, header.newStart >= 0,
+                  header.newCount <= Int.max - header.newStart,
+                  header.oldCount <= Int.max - header.oldStart else { continue }
+
+            var body: [String] = []
+            var oldRemaining = header.oldCount
+            var newRemaining = header.newCount
+            while index < lines.count, let marker = lines[index].first {
+                if marker == "\\" {
+                    guard !body.isEmpty else { break }
+                } else {
+                    guard oldRemaining > 0 || newRemaining > 0 else { break }
+                    switch marker {
+                    case "-": oldRemaining -= 1
+                    case "+": newRemaining -= 1
+                    case " ": oldRemaining -= 1; newRemaining -= 1
+                    default: break
+                    }
+                    guard marker == "-" || marker == "+" || marker == " " else { break }
+                }
+                body.append(lines[index])
+                index += 1
+            }
+            guard oldRemaining == 0, newRemaining == 0,
+                  fileHeader.contains(where: { $0.hasPrefix("--- ") }),
+                  fileHeader.contains(where: { $0.hasPrefix("+++ ") }) else { continue }
+            hunks.append(GitDiffHunk(
+                oldStart: header.oldStart, oldCount: header.oldCount,
+                newStart: header.newStart, newCount: header.newCount,
+                header: line, lines: body, fileHeader: fileHeader
+            ))
+        }
+        return hunks
+    }
+
     public static func parseUnifiedZeroDiff(_ output: String) -> [Int: GitLineStatus] {
         var result: [Int: GitLineStatus] = [:]
 
