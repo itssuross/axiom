@@ -26,6 +26,21 @@ public final class TabBarView: NSView {
         }
     }
 
+    private struct TabSignature: Equatable {
+        let id: ObjectIdentifier
+        let title: String
+        let isDirty: Bool
+        let filePath: String?
+    }
+
+    private struct RenderSignature: Equatable {
+        let tabs: [TabSignature]
+        let activeIndex: Int
+        let theme: EditorTheme
+        let isPaneFocused: Bool
+        let showPaneFocusIndicator: Bool
+    }
+
     private let glassView = NSGlassEffectView(chromeCornerRadius: 12)
     private let scrollView = TabScrollView()
     private let clipContainer = NSView()
@@ -35,6 +50,8 @@ public final class TabBarView: NSView {
     private var pendingReveal = false
     private var previousClipWidth: CGFloat = 0
     private var dropIndex: Int?
+    private var lastRenderSignature: RenderSignature?
+    internal private(set) var rebuildCount: Int = 0
     private let stackView = NSStackView()
     private let focusIndicatorBar = NSView()
     private let bottomBorder = NSView()
@@ -363,6 +380,26 @@ public final class TabBarView: NSView {
         isPaneFocused: Bool = true,
         showPaneFocusIndicator: Bool = false
     ) {
+        let signature = RenderSignature(
+            tabs: tabs.map {
+                TabSignature(
+                    id: ObjectIdentifier($0),
+                    title: $0.displayTitle,
+                    isDirty: $0.document.isDirty,
+                    filePath: $0.fileURL?.path
+                )
+            },
+            activeIndex: activeIndex,
+            theme: theme,
+            isPaneFocused: isPaneFocused,
+            showPaneFocusIndicator: showPaneFocusIndicator
+        )
+        if lastRenderSignature == signature {
+            return
+        }
+        lastRenderSignature = signature
+        rebuildCount += 1
+
         glassView.applyChromeTheme(theme)
         bottomBorder.layer?.backgroundColor = NSColor(themeColor: theme.gutterSeparator).withAlphaComponent(0.55).cgColor
         focusIndicatorBar.layer?.backgroundColor = NSColor(themeColor: theme.uiAccent).cgColor
