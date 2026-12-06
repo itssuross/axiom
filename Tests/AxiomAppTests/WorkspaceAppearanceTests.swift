@@ -15,7 +15,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let container = try XCTUnwrap(window.contentViewController?.view as? NSGlassEffectContainerView)
         let content = try XCTUnwrap(container.contentView)
         let pane = try XCTUnwrap(controller.activePaneViewController)
-        pane.showFindBar(prefill: "abc")
+        pane.showFindBar()
         content.layoutSubtreeIfNeeded()
 
         XCTAssertTrue(window.titlebarAppearsTransparent)
@@ -51,7 +51,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let savedAppearance = app.appearance
         defer { app.appearance = savedAppearance }
         app.appearance = NSAppearance(named: .aqua)
-        let automatic = WorkspaceController(config: AxiomConfig())
+        let automatic = WorkspaceController(config: AxiomConfig(theme: "auto"))
         let explicit = WorkspaceController(config: AxiomConfig(theme: "axiom-light"))
 
         XCTAssertEqual(automatic.theme, .axiomLight)
