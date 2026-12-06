@@ -86,8 +86,8 @@ public struct EditorViewport: Sendable, Equatable {
         return max(0, contentHeight - viewportSize.height)
     }
 
-    public func maxScrollX(maxLineColumns: Int) -> CGFloat {
-        let contentWidth = textAreaOriginX + CGFloat(max(0, maxLineColumns) + 4) * metrics.cellWidthPoints
+    public func maxScrollX(maxLineColumns: Int, lineCount: Int = 1) -> CGFloat {
+        let contentWidth = textAreaOriginX(lineCount: lineCount) + CGFloat(max(0, maxLineColumns) + 4) * metrics.cellWidthPoints
         return max(0, contentWidth - viewportSize.width)
     }
 
@@ -97,7 +97,7 @@ public struct EditorViewport: Sendable, Equatable {
         maxLineColumns: Int = 0
     ) -> CGPoint {
         CGPoint(
-            x: min(max(0, offset.x), maxScrollX(maxLineColumns: maxLineColumns)),
+            x: min(max(0, offset.x), maxScrollX(maxLineColumns: maxLineColumns, lineCount: lineCount)),
             y: min(max(0, offset.y), maxScrollY(lineCount: lineCount))
         )
     }
@@ -187,6 +187,9 @@ public struct EditorViewport: Sendable, Equatable {
     }
 
     public func visualColumn(in line: String, utf8Offset: Int = .max, tabWidth: Int = 4) -> Int {
+        if line.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
+            return max(0, min(line.utf8.count, utf8Offset))
+        }
         var column = 0
         var offset = 0
         let font = metrics.makeCTFont()
