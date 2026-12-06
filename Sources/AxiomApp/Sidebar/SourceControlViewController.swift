@@ -405,7 +405,7 @@ public final class SourceControlViewController: NSViewController,
         guard let repositoryRoot else { return }
         let client = GitRepositoryClient(repositoryRoot: repositoryRoot)
         do {
-            try await client.unstage(relativePaths: [change.relativePath])
+            try await client.unstage(change)
             setFeedback("Unstaged \(change.relativePath)")
             await refreshStatusAsync()
             onRepositoryMutated?()
