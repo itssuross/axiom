@@ -886,7 +886,10 @@ public final class WorkspaceController {
             cursor = removal.upperBound
         }
         replacement.append(contentsOf: bytes[cursor..<end])
-        if appendNewline { replacement.append(0x0A) }
+        if appendNewline {
+            let newline = bytes[retainedEnd - 1] == 0x0D ? "\n" : document.finalLineEnding
+            replacement.append(contentsOf: newline.utf8)
+        }
 
         let selections = document.selections
         let match = BufferMatch(
