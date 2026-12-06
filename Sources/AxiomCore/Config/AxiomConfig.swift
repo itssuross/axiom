@@ -102,6 +102,12 @@ public struct AxiomConfig: Sendable, Equatable {
             if let value = numericDouble(appearance["font_size"]) {
                 config.fontSize = clamp(value, to: 8.0...72.0)
             }
+            if let value = appearance["font_ligatures"]?.boolValue {
+                config.fontLigatures = value
+            }
+            if let value = appearance["syntax_font_styles"]?.boolValue {
+                config.syntaxFontStyles = value
+            }
             if let value = numericDouble(appearance["line_height_multiplier"]) {
                 config.lineHeightMultiplier = clamp(value, to: 1.0...3.0)
             }
