@@ -595,6 +595,10 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func showFindInFile() {
+        if terminalPanelController.isResponderInTerminal(window?.firstResponder) {
+            terminalPanelController.showFindBar()
+            return
+        }
         activePaneViewController?.showFindBar(expandReplace: false)
     }
 
@@ -603,10 +607,18 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func findNextInFile() {
+        if terminalPanelController.isResponderInTerminal(window?.firstResponder) {
+            terminalPanelController.findNextMatch()
+            return
+        }
         activePaneViewController?.findNext()
     }
 
     public func findPreviousInFile() {
+        if terminalPanelController.isResponderInTerminal(window?.firstResponder) {
+            terminalPanelController.findPreviousMatch()
+            return
+        }
         activePaneViewController?.findPrevious()
     }
 
@@ -932,6 +944,15 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             terminalPanelController.terminalView.clearTerminal()
         case "terminal.clearScrollback":
             clearTerminalScrollback()
+        case "terminal.find":
+            if !isTerminalVisible {
+                toggleTerminal()
+            }
+            terminalPanelController.showFindBar()
+        case "terminal.previousPrompt":
+            _ = terminalPanelController.jumpToPreviousPrompt()
+        case "terminal.nextPrompt":
+            _ = terminalPanelController.jumpToNextPrompt()
         case "app.about":
             guard let onRequestShowAbout else { return false }
             onRequestShowAbout()
