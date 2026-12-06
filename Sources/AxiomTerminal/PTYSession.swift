@@ -71,7 +71,11 @@ public final class PTYSession: Sendable {
 
         var onOutput: (@Sendable () -> Void)?
         var onExit: (@Sendable (Int32) -> Void)?
+        var outputNotificationPending = false
+        var lastOutputNotificationUptime: UInt64 = 0
     }
+
+    private static let outputCoalesceIntervalNanoseconds: UInt64 = 8_000_000
 
     private let workingDirectory: URL?
     private let executable: String?
@@ -332,6 +336,14 @@ public final class PTYSession: Sendable {
         state.withLock { $0.grid.isAlternateScreen }
     }
 
+    public var title: String? {
+        state.withLock { $0.parser.title }
+    }
+
+    public var bracketedPasteEnabled: Bool {
+        state.withLock { $0.parser.bracketedPasteEnabled }
+    }
+
     public func scrollViewport(byDeltaLines delta: Int) {
         state.withLock { $0.grid.scrollViewport(byDeltaLines: delta) }
     }
@@ -397,6 +409,7 @@ public final class PTYSession: Sendable {
             s.discardWrites()
             s.readSource?.cancel()
             s.readSource = nil
+            s.outputNotificationPending = false
             s.masterFD = -1
             s.childPID = -1
             s.isExited = true
@@ -474,8 +487,7 @@ public final class PTYSession: Sendable {
                 enqueueWrite(replies, into: &s)
             }
         } onProgress: {
-            let callback = state.withLock { $0.masterFD == fd ? $0.onOutput : nil }
-            callback?()
+            self.scheduleCoalescedOutputNotification(for: fd)
         }
 
         switch result {
@@ -491,15 +503,56 @@ public final class PTYSession: Sendable {
         }
     }
 
+    private func scheduleCoalescedOutputNotification(for fd: Int32) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let action: (immediate: (@Sendable () -> Void)?, delayNanoseconds: UInt64?) = state.withLock { s in
+            guard s.masterFD == fd, let callback = s.onOutput else {
+                return (nil, nil)
+            }
+            guard !s.outputNotificationPending else {
+                return (nil, nil)
+            }
+            let elapsed = now >= s.lastOutputNotificationUptime ? now - s.lastOutputNotificationUptime : 0
+            if elapsed >= Self.outputCoalesceIntervalNanoseconds {
+                s.lastOutputNotificationUptime = now
+                return (callback, nil)
+            }
+            s.outputNotificationPending = true
+            return (nil, Self.outputCoalesceIntervalNanoseconds - elapsed)
+        }
+
+        if let immediate = action.immediate {
+            immediate()
+        } else if let delay = action.delayNanoseconds {
+            ioQueue.asyncAfter(deadline: .now() + .nanoseconds(Int(delay))) { [weak self] in
+                guard let self else { return }
+                let callback: (@Sendable () -> Void)? = self.state.withLock { s in
+                    guard s.outputNotificationPending else { return nil }
+                    s.outputNotificationPending = false
+                    s.lastOutputNotificationUptime = DispatchTime.now().uptimeNanoseconds
+                    return s.onOutput
+                }
+                callback?()
+            }
+        }
+    }
+
     private func finishSession() {
-        state.withLock { s in
-            guard s.masterFD >= 0 else { return }
+        let pendingOutputCallback: (@Sendable () -> Void)? = state.withLock { s in
+            guard s.masterFD >= 0 else { return nil }
             s.foregroundGroup = tcgetpgrp(s.masterFD)
             s.discardWrites()
             s.readSource?.cancel()
             s.readSource = nil
             s.masterFD = -1
+            if s.outputNotificationPending {
+                s.outputNotificationPending = false
+                s.lastOutputNotificationUptime = DispatchTime.now().uptimeNanoseconds
+                return s.onOutput
+            }
+            return nil
         }
+        pendingOutputCallback?()
         reapExitedChild()
     }
 
