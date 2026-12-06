@@ -46,6 +46,8 @@ final class SessionRestorationTests: XCTestCase {
             ofDividerAt: 0
         )
         originalView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(originalView.bounds.width, originalWindow.contentLayoutRect.width, accuracy: 1)
+        XCTAssertLessThan(originalVertical.bounds.width, originalView.bounds.width)
         let savedNestedWidth = try XCTUnwrap(originalNestedVertical.arrangedSubviews.first).frame.width
         let savedWidth = try XCTUnwrap(originalVertical.arrangedSubviews.first).frame.width
         let savedHeight = try XCTUnwrap(originalHorizontal.arrangedSubviews.first).frame.height
