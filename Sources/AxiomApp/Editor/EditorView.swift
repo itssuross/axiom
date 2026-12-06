@@ -948,6 +948,9 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             fontLigatures: controller.config.fontLigatures,
             syntaxFontStyles: controller.config.syntaxFontStyles,
             showInlineDiagnostics: controller.config.showInlineDiagnostics,
+            showIndentGuides: controller.config.showIndentGuides,
+            renderWhitespace: controller.config.renderWhitespace,
+            rulerColumn: controller.config.rulerColumn,
             to: drawable,
             presentationTimestamp: presentationTimestamp
         )
