@@ -23,6 +23,9 @@ public enum ProjectReplaceError: Error, Sendable, Equatable, LocalizedError {
 }
 
 public struct ProjectSearcher: Sendable {
+    private static let previewContextBytes = 120
+    private static let previewMatchBytes = 240
+
     private struct SearchAccumulator: Sendable {
         var results: [FileSearchResult?]
         var totalMatches: Int = 0
@@ -180,6 +183,7 @@ public struct ProjectSearcher: Sendable {
         in report: ProjectSearchReport,
         replacement: String
     ) -> ProjectReplacePreview {
+        let replacementPreview = previewPrefix(replacement.utf8, maxBytes: previewMatchBytes)
         var filePreviews: [FileReplacementPreview] = []
         filePreviews.reserveCapacity(report.fileResults.count)
 
@@ -190,8 +194,10 @@ public struct ProjectSearcher: Sendable {
 
                 for match in result.matches {
                     let expanded = report.query.isRegex
-                        ? expandRegexReplacement(replacement, captures: match.captures, in: original)
-                        : replacement
+                        ? expandRegexReplacement(
+                            replacement, captures: match.captures, in: original, maxBytes: previewMatchBytes
+                        )
+                        : replacementPreview
                     let (beforeLine, afterLine) = buildPreviewLines(
                         for: match,
                         replacementText: expanded,
@@ -216,12 +222,14 @@ public struct ProjectSearcher: Sendable {
                 )
             } else {
                 let staleMatches = result.matches.map { match in
-                    let context = previewPrefix(match.linePreview, maxBytes: 480)
+                    let context = previewPrefix(
+                        match.linePreview.utf8, maxBytes: 2 * previewContextBytes + previewMatchBytes
+                    )
                     return SearchMatchReplacementPreview(
                         match: match,
                         beforeLine: context,
                         afterLine: context,
-                        replacementText: replacement
+                        replacementText: replacementPreview
                     )
                 }
                 filePreviews.append(
@@ -292,8 +300,6 @@ public struct ProjectSearcher: Sendable {
         replacementText: String,
         in data: Data
     ) -> (before: String, after: String) {
-        let contextBytes = 120
-        let matchBytes = 240
         let count = data.count
         let lineStart = min(max(0, match.lineByteRange.lowerBound), count)
         let lineEnd = min(max(lineStart, match.lineByteRange.upperBound), count)
@@ -308,35 +314,48 @@ public struct ProjectSearcher: Sendable {
             return boundary
         }
 
-        let start = scalarBoundary(at: max(lineStart, matchStart - contextBytes), limit: matchStart)
-        let suffixLimit = min(count, matchEnd + contextBytes + 1)
+        let start = scalarBoundary(at: max(lineStart, matchStart - previewContextBytes), limit: matchStart)
+        let suffixLimit = min(count, matchEnd + previewContextBytes)
         var end = matchEnd
         while end < suffixLimit && data[end] != 0x0A {
             end += 1
         }
+        let endsAtCRLF = end + 1 < count && data[end] == 0x0D && data[end + 1] == 0x0A
         let hasMoreSuffix = end == suffixLimit && end < count
-            && (end < lineEnd || data[end] != 0x0A)
+            && (end < lineEnd || (data[end] != 0x0A && !endsAtCRLF))
         if end > matchEnd && data[end - 1] == 0x0D && !hasMoreSuffix {
             end -= 1
         }
         end = scalarBoundary(at: end, limit: count)
-        let matchPreviewEnd = scalarBoundary(at: min(matchEnd, matchStart + matchBytes), limit: matchEnd)
+        let matchPreviewEnd = scalarBoundary(at: min(matchEnd, matchStart + previewMatchBytes), limit: matchEnd)
 
         let prefix = (start > lineStart ? "…" : "") + String(decoding: data[start..<matchStart], as: UTF8.self)
         let suffix = String(decoding: data[matchEnd..<end], as: UTF8.self) + (hasMoreSuffix ? "…" : "")
         let before = String(decoding: data[matchStart..<matchPreviewEnd], as: UTF8.self)
             + (matchPreviewEnd < matchEnd ? "…" : "")
-        return (prefix + before + suffix, prefix + previewPrefix(replacementText, maxBytes: matchBytes) + suffix)
+        return (prefix + before + suffix, prefix + replacementText + suffix)
     }
 
-    private static func previewPrefix(_ text: String, maxBytes: Int) -> String {
-        let bytes = text.utf8
+    private static func previewPrefix<Bytes: Collection>(_ bytes: Bytes, maxBytes: Int) -> String
+    where Bytes.Element == UInt8 {
+        var output = ""
+        _ = appendPreviewPrefix(bytes, maxBytes: maxBytes, to: &output)
+        return output
+    }
+
+    private static func appendPreviewPrefix<Bytes: Collection>(
+        _ bytes: Bytes, maxBytes: Int, to output: inout String
+    ) -> Bool where Bytes.Element == UInt8 {
         var prefix = bytes.prefix(maxBytes)
-        guard prefix.endIndex != bytes.endIndex else { return text }
-        while !prefix.isEmpty && bytes[prefix.endIndex] & 0xC0 == 0x80 {
-            prefix = prefix.dropLast()
+        let truncated = prefix.endIndex != bytes.endIndex
+        if truncated {
+            while !prefix.isEmpty && bytes[prefix.endIndex] & 0xC0 == 0x80 {
+                prefix = prefix.dropLast()
+            }
         }
-        return String(decoding: prefix, as: UTF8.self) + "…"
+        output.append(String(decoding: prefix, as: UTF8.self))
+        if truncated { output.append("…") }
+        return truncated
     }
 
     static func replaceAll(
@@ -473,29 +492,38 @@ public struct ProjectSearcher: Sendable {
     private static func expandRegexReplacement(
         _ template: String,
         captures: [SearchCapture],
-        in data: Data
+        in data: Data,
+        maxBytes: Int? = nil
     ) -> String {
         var output = ""
-        output.reserveCapacity(template.count)
+        var truncated = false
+
+        func append<Bytes: Collection>(_ bytes: Bytes) where Bytes.Element == UInt8 {
+            if let maxBytes {
+                truncated = appendPreviewPrefix(bytes, maxBytes: maxBytes - output.utf8.count, to: &output)
+            } else {
+                output.append(String(decoding: bytes, as: UTF8.self))
+            }
+        }
 
         var index = template.startIndex
-        while index < template.endIndex {
+        while index < template.endIndex, !truncated {
             let ch = template[index]
             if ch != "$" {
-                output.append(ch)
+                append(String(ch).utf8)
                 index = template.index(after: index)
                 continue
             }
 
             let nextIndex = template.index(after: index)
             guard nextIndex < template.endIndex else {
-                output.append("$")
+                append("$".utf8)
                 break
             }
 
             let nextChar = template[nextIndex]
             if nextChar == "$" {
-                output.append("$")
+                append("$".utf8)
                 index = template.index(after: nextIndex)
             } else if nextChar == "{" {
                 let tokenStart = template.index(after: nextIndex)
@@ -503,14 +531,14 @@ public struct ProjectSearcher: Sendable {
                     let token = String(template[tokenStart..<closeBrace])
                     if let groupIndex = Int(token), groupIndex >= 0, groupIndex < captures.count {
                         if let range = captures[groupIndex].byteRange {
-                            output.append(String(decoding: data[range], as: UTF8.self))
+                            append(data[range])
                         }
                     } else if let range = captures.first(where: { $0.name == token })?.byteRange {
-                        output.append(String(decoding: data[range], as: UTF8.self))
+                        append(data[range])
                     }
                     index = template.index(after: closeBrace)
                 } else {
-                    output.append("$")
+                    append("$".utf8)
                     index = nextIndex
                 }
             } else if let firstDigit = nextChar.wholeNumberValue, nextChar.isASCII {
@@ -528,11 +556,11 @@ public struct ProjectSearcher: Sendable {
                     }
                 }
                 if groupIndex < captures.count, let range = captures[groupIndex].byteRange {
-                    output.append(String(decoding: data[range], as: UTF8.self))
+                    append(data[range])
                 }
                 index = scan
             } else {
-                output.append("$")
+                append("$".utf8)
                 index = nextIndex
             }
         }
