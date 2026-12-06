@@ -7,6 +7,8 @@ import Foundation
 
 @MainActor
 public final class EditorPaneViewController: NSViewController {
+    public static let statusBarClearance: CGFloat = 6.0
+
     public let paneID: UUID
     public let workspace: WorkspaceController
     public let tabBarView: TabBarView
@@ -74,10 +76,13 @@ public final class EditorPaneViewController: NSViewController {
 
     public override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 600))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(themeColor: workspace.theme.background).cgColor
         self.view = container
 
         let bounds = container.bounds
         let topChromeHeight = TabBarView.height + BreadcrumbBarView.height
+        let bottomChromeHeight = StatusBarView.height + Self.statusBarClearance
 
         topChromeGlassContainer.frame = NSRect(
             x: 0, y: bounds.height - topChromeHeight, width: bounds.width, height: topChromeHeight
@@ -103,8 +108,8 @@ public final class EditorPaneViewController: NSViewController {
         statusBarView.autoresizingMask = [.width]
 
         editorHostView.frame = NSRect(
-            x: 0, y: StatusBarView.height, width: bounds.width,
-            height: bounds.height - topChromeHeight - StatusBarView.height
+            x: 0, y: bottomChromeHeight, width: bounds.width,
+            height: bounds.height - topChromeHeight - bottomChromeHeight
         )
         editorHostView.autoresizingMask = [.width, .height]
 
@@ -219,6 +224,9 @@ public final class EditorPaneViewController: NSViewController {
 
     public func syncMetadata() {
         guard let pane = workspace.pane(for: paneID) else { return }
+        if isViewLoaded {
+            view.layer?.backgroundColor = NSColor(themeColor: workspace.theme.background).cgColor
+        }
         let active = pane.activeEditor
         let diagnostics = active.fileURL.map { workspace.diagnostics(for: $0) } ?? []
         let gitLineStatuses = active.fileURL.map { workspace.gitLineStatuses(for: $0) } ?? [:]
