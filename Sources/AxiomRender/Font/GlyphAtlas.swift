@@ -60,7 +60,7 @@ public final class GlyphAtlas {
     public private(set) var metrics: FontMetrics
 
     public var cachedGlyphCount: Int {
-        cache.count + shapedCache.count
+        cache.count
     }
 
     private let device: MTLDevice
@@ -74,8 +74,12 @@ public final class GlyphAtlas {
     private var italicFont: CTFont
     private var boldItalicFont: CTFont
 
-    private var cache: [GlyphKey: (entry: GlyphEntry, page: Int)] = [:]
-    private var shapedCache: [GlyphKey: (entry: GlyphEntry, page: Int, advance: CGFloat)] = [:]
+    private enum AtlasKey: Hashable {
+        case glyph(GlyphKey)
+        case shapedRun(GlyphKey)
+    }
+
+    private var cache: [AtlasKey: (entry: GlyphEntry, page: Int, advance: CGFloat)] = [:]
     private var unshapedKeys: Set<GlyphKey> = []
     private var cursorX: Int = GlyphAtlas.padding
     private var cursorY: Int = GlyphAtlas.padding
@@ -134,7 +138,6 @@ public final class GlyphAtlas {
         textures = [Self.makeTexture(device: device, dimension: dimension)]
         atlasReads.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
-        shapedCache.removeAll(keepingCapacity: true)
         unshapedKeys.removeAll(keepingCapacity: true)
         resetShelf()
     }
@@ -150,15 +153,20 @@ public final class GlyphAtlas {
     }
 
     func rasterizedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
-        if let cached = cache[key] {
-            return cached
+        let atlasKey = AtlasKey.glyph(key)
+        if let cached = cache[atlasKey] {
+            return (cached.entry, cached.page)
         }
 
-        return store(rasterize(line(for: key, ligatures: nil), text: key.text), for: key)
+        let entry = rasterize(line(for: key, ligatures: nil), text: key.text)
+        let page = textures.count - 1
+        cache[atlasKey] = (entry, page, 0)
+        return (entry, page)
     }
 
     func shapedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int, advance: CGFloat)? {
-        if let cached = shapedCache[key] { return cached }
+        let atlasKey = AtlasKey.shapedRun(key)
+        if let cached = cache[atlasKey] { return cached }
         guard !unshapedKeys.contains(key) else { return nil }
 
         let shaped = line(for: key, ligatures: 2)
@@ -178,7 +186,7 @@ public final class GlyphAtlas {
             let entry = rasterize(shaped, text: key.text)
             if entry.pixelWidth > 0 {
                 let result = (entry: entry, page: textures.count - 1, advance: CGFloat(advance))
-                shapedCache[key] = result
+                cache[atlasKey] = result
                 return result
             }
         }
@@ -309,12 +317,6 @@ public final class GlyphAtlas {
         return entry
     }
 
-    private func store(_ entry: GlyphEntry, for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
-        let cached = (entry: entry, page: textures.count - 1)
-        cache[key] = cached
-        return cached
-    }
-
     public func reset(metrics: FontMetrics) {
         self.metrics = metrics
         self.regularFont = metrics.makeCTFont(isBold: false, isItalic: false)
@@ -399,7 +401,7 @@ public final class GlyphAtlas {
                 bearingY: entry.bearingY,
                 advanceCells: entry.advanceCells,
                 isColorGlyph: entry.isColorGlyph
-            ), cached.page)
+            ), cached.page, cached.advance)
         }
 
         textures[textures.count - 1] = newTexture
