@@ -56,6 +56,7 @@ public final class PTYSession: Sendable {
         var isStarted: Bool
         var isExited: Bool
         var readSource: (any DispatchSourceRead)?
+        var readContinuationPending = false
         var writeSource: (any DispatchSourceWrite)?
         var pendingWrite = Data()
         var writeOffset = 0
@@ -418,48 +419,74 @@ public final class PTYSession: Sendable {
         }
     }
 
-    private func handleReadable(fd: Int32) {
+    enum ReadBatchResult: Equatable {
+        case exhaustedBudget
+        case drained
+        case closed
+    }
+
+    static func readBatch(
+        read: (UnsafeMutableRawBufferPointer) -> Int,
+        consume: (UnsafeRawBufferPointer) -> Void,
+        onProgress: () -> Void
+    ) -> ReadBatchResult {
         var buffer = [UInt8](repeating: 0, count: 4_096)
         var didReadAny = false
-        var shouldClose = false
+        defer {
+            if didReadAny { onProgress() }
+        }
 
-        while true {
-            let n = buffer.withUnsafeMutableBytes { rawBuf in
-                Darwin.read(fd, rawBuf.baseAddress, rawBuf.count)
-            }
-            if n > 0 {
+        for _ in 0..<16 {
+            let count = buffer.withUnsafeMutableBytes(read)
+            if count > 0 {
                 didReadAny = true
-                buffer.withUnsafeBytes { rawBuf in
-                    let slice = UnsafeRawBufferPointer(rebasing: rawBuf.prefix(n))
-                    state.withLock { s in
-                        guard s.masterFD == fd else { return }
-                        let replies = s.parser.feed(slice, into: &s.grid)
-                        enqueueWrite(replies, into: &s)
-                    }
+                buffer.withUnsafeBytes { bytes in
+                    consume(UnsafeRawBufferPointer(rebasing: bytes.prefix(count)))
                 }
-            } else if n == 0 {
-                shouldClose = true
-                break
+            } else if count == 0 {
+                return .closed
             } else {
-                let err = errno
-                if err == EINTR {
-                    continue
-                }
-                if err == EAGAIN || err == EWOULDBLOCK {
-                    break
-                }
-                // On macOS, reading a PTY master returns EIO once all slave descriptors close.
-                shouldClose = true
-                break
+                let error = errno
+                if error == EINTR { continue }
+                if error == EAGAIN || error == EWOULDBLOCK { return .drained }
+                // A macOS PTY master returns EIO once all slave descriptors close.
+                return .closed
             }
         }
 
-        if didReadAny {
-            let callback = state.withLock { $0.onOutput }
+        return .exhaustedBudget
+    }
+
+    private func handleReadable(fd: Int32, continuing: Bool = false) {
+        let shouldRead = state.withLock { s in
+            guard s.masterFD == fd, continuing || !s.readContinuationPending else { return false }
+            s.readContinuationPending = false
+            return true
+        }
+        guard shouldRead else { return }
+
+        let result = Self.readBatch { bytes in
+            Darwin.read(fd, bytes.baseAddress, bytes.count)
+        } consume: { bytes in
+            state.withLock { s in
+                guard s.masterFD == fd else { return }
+                let replies = s.parser.feed(bytes, into: &s.grid)
+                enqueueWrite(replies, into: &s)
+            }
+        } onProgress: {
+            let callback = state.withLock { $0.masterFD == fd ? $0.onOutput : nil }
             callback?()
         }
 
-        if shouldClose {
+        switch result {
+        case .exhaustedBudget:
+            state.withLock { $0.readContinuationPending = true }
+            ioQueue.async { [weak self] in
+                self?.handleReadable(fd: fd, continuing: true)
+            }
+        case .drained:
+            break
+        case .closed:
             finishSession()
         }
     }
