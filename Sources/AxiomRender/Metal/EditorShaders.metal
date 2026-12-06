@@ -115,6 +115,91 @@ vertex GlyphVertexOut glyph_vertex(
     return out;
 }
 
+// Layout must match Swift QuadInstance (64-byte stride, 16-byte alignment).
+struct QuadInstance {
+    float2 origin;
+    float2 size;
+    float2 uvMin;
+    float2 uvMax;
+    float4 color;
+    uint32_t kind;
+    uint32_t atlasPage;
+    uint32_t flags;
+    uint32_t _padding;
+};
+
+struct QuadVertexOut {
+    float4 position [[position]];
+    float2 localPos;
+    float2 quadSize [[flat]];
+    float2 uv;
+    float4 color;
+    uint32_t kind [[flat]];
+    uint32_t atlasPage [[flat]];
+};
+
+vertex QuadVertexOut quad_vertex(
+    uint vertexID [[vertex_id]],
+    uint instanceID [[instance_id]],
+    constant QuadInstance *instances [[buffer(0)]],
+    constant ViewportUniforms &uniforms [[buffer(1)]]
+) {
+    QuadInstance instance = instances[instanceID];
+    float2 corner = kQuadCorners[vertexID];
+    float2 origin = instance.origin;
+    if ((instance.flags & 1u) != 0u) {
+        origin.y -= uniforms.scrollOffset.y;
+    }
+    float2 point = origin + corner * instance.size;
+
+    QuadVertexOut out;
+    out.position = pointToNDC(point, uniforms.viewportSize);
+    out.localPos = corner * instance.size;
+    out.quadSize = instance.size;
+    out.uv = mix(instance.uvMin, instance.uvMax, corner);
+    out.color = instance.color;
+    out.kind = instance.kind;
+    out.atlasPage = instance.atlasPage;
+    return out;
+}
+
+fragment float4 quad_fragment(
+    QuadVertexOut in [[stage_in]],
+    texture2d<float> atlasTexture [[texture(0)]]
+) {
+    if (in.kind == 0u) {
+        return in.color;
+    }
+    if (in.kind == 1u) {
+        float midY = in.quadSize.y * 0.5;
+        float amplitude = max(0.5, in.quadSize.y * 0.3);
+        float waveY = midY + sin(in.localPos.x * 1.5707963) * amplitude;
+        float dist = abs(in.localPos.y - waveY);
+        float halfThickness = 0.55;
+        float aa = max(0.35, fwidth(in.localPos.y));
+        float alpha = 1.0 - smoothstep(halfThickness - aa * 0.5, halfThickness + aa * 0.5, dist);
+        return float4(in.color.rgb, in.color.a * alpha);
+    }
+
+    constexpr sampler atlasSampler(
+        coord::normalized,
+        address::clamp_to_edge,
+        filter::linear
+    );
+    float4 texel = atlasTexture.sample(atlasSampler, in.uv);
+
+    // GlyphAtlas rasterizes premultiplied BGRA8; pipeline uses sourceAlpha / oneMinusSourceAlpha.
+    if (in.kind == 3u) {
+        if (texel.a <= 0.0) {
+            return float4(0.0);
+        }
+        float3 unpremultiplied = texel.rgb / texel.a;
+        return float4(unpremultiplied, texel.a * in.color.a);
+    }
+
+    return float4(in.color.rgb, in.color.a * texel.a);
+}
+
 fragment float4 glyph_fragment(
     GlyphVertexOut in [[stage_in]],
     texture2d<float> atlasTexture [[texture(0)]]
