@@ -37,17 +37,29 @@ public struct ProjectSearcher: Sendable {
     public static func search(
         query: ProjectSearchQuery,
         in index: ProjectIndex,
-        maxFileBytes: Int = 16 * 1024 * 1024
+        maxFileBytes: Int = 16 * 1024 * 1024,
+        cancellation: ProjectScanCancellation? = nil
     ) throws -> ProjectSearchReport {
-        try search(query: query, in: index, maxFileBytes: maxFileBytes, perform: DispatchQueue.concurrentPerform)
+        try search(query: query, in: index, maxFileBytes: maxFileBytes, cancellation: cancellation) { count, scan in
+            let workers = min(count, ProcessInfo.processInfo.activeProcessorCount)
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                var index = worker
+                while index < count, cancellation?.isCancelled != true {
+                    scan(index)
+                    index += workers
+                }
+            }
+        }
     }
 
     static func search(
         query: ProjectSearchQuery,
         in index: ProjectIndex,
         maxFileBytes: Int = MappedFileScanner.defaultMaxFileBytes,
+        cancellation: ProjectScanCancellation? = nil,
         perform: (Int, @Sendable (Int) -> Void) -> Void
     ) throws -> ProjectSearchReport {
+        try cancellation?.check()
         guard !query.pattern.isEmpty else {
             throw ProjectSearchError.emptyPattern
         }
@@ -77,6 +89,7 @@ public struct ProjectSearcher: Sendable {
         let state = Mutex(SearchAccumulator(fileCount: files.count))
 
         perform(files.count) { idx in
+            guard cancellation?.isCancelled != true else { return }
             let shouldSkip = state.withLock { acc -> Bool in
                 if acc.totalMatches >= query.maxTotalMatches {
                     acc.isTruncated = true
@@ -92,9 +105,11 @@ public struct ProjectSearcher: Sendable {
             let outcome = MappedFileScanner.scan(
                 file: file,
                 query: query,
-                maxFileBytes: maxFileBytes
+                maxFileBytes: maxFileBytes,
+                cancellation: cancellation
             )
 
+            guard cancellation?.isCancelled != true else { return }
             state.withLock { acc in
                 if outcome.wasSearched {
                     acc.searchedFiles += 1
@@ -131,6 +146,7 @@ public struct ProjectSearcher: Sendable {
             }
         }
 
+        try cancellation?.check()
         let finalState = state.withLock { $0 }
         let fileResults = finalState.results.compactMap { $0 }
 
