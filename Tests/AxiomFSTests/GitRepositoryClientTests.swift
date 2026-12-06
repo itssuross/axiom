@@ -3,6 +3,56 @@ import Foundation
 import XCTest
 
 final class GitRepositoryClientTests: XCTestCase {
+    func testStageLaterHunkAndReverseEarlierHunkWithoutRestaging() async throws {
+        let root = try makeTemporaryRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = GitRepositoryClient(repositoryRoot: root)
+        let path = "notes with spaces.txt"
+        let url = root.appending(path: path)
+        let baseline = (1...12).map { "line \($0)" }.joined(separator: "\r\n")
+        let later = baseline.replacingOccurrences(of: "line 12", with: "last edit")
+        let working = "first edit\r\n" + later
+        try baseline.write(to: url, atomically: true, encoding: .utf8)
+        try await client.stage(relativePaths: [path])
+        _ = try await client.commit(message: "Write baseline")
+        try working.write(to: url, atomically: true, encoding: .utf8)
+
+        let hunks = try await client.hunks(relativePath: path)
+        XCTAssertEqual(hunks.count, 2)
+        let finalHunk = try XCTUnwrap(hunks.last)
+        XCTAssertEqual(finalHunk.oldText, "line 12")
+        XCTAssertEqual(finalHunk.newText, "last edit")
+        try await client.stageHunk(finalHunk, relativePath: path)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), working)
+
+        let remaining = try await client.hunks(relativePath: path)
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.newText, "first edit\r\n")
+        try await client.revertHunk(try XCTUnwrap(remaining.first), relativePath: path)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), later)
+        let unstaged = try await client.hunks(relativePath: path)
+        XCTAssertTrue(unstaged.isEmpty)
+        let staged = try await client.diff(relativePath: path, staged: true)
+        XCTAssertTrue(staged.contains("+last edit"))
+        XCTAssertFalse(staged.contains("first edit"))
+    }
+
+    func testStageUntrackedHunk() async throws {
+        let root = try makeTemporaryRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = GitRepositoryClient(repositoryRoot: root)
+        let path = "new file.txt"
+        try "new text\n".write(to: root.appending(path: path), atomically: true, encoding: .utf8)
+        let hunks = try await client.hunks(relativePath: path)
+        let hunk = try XCTUnwrap(hunks.first)
+        XCTAssertEqual(hunk.newText, "new text\n")
+        XCTAssertEqual(hunk.oldText, "")
+        try await client.stageHunk(hunk, relativePath: path)
+        let status = try await client.status()
+        XCTAssertEqual(status.staged.map(\.relativePath), [path])
+        XCTAssertTrue(status.untracked.isEmpty)
+    }
+
     func testUnbornRepositoryStageUnstageAndInitialCommit() async throws {
         let repoURL = try makeTemporaryRepository()
         defer { try? FileManager.default.removeItem(at: repoURL) }
