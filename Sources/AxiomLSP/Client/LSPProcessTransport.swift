@@ -284,21 +284,57 @@ public final class LSPProcessTransport: Sendable {
         stderrSource.resume()
     }
 
+    private final class PendingWrite: Sendable {
+        private struct State {
+            var continuation: CheckedContinuation<Void, Error>?
+            var isFinished = false
+        }
+
+        private let state = Mutex(State())
+
+        func register(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
+            state.withLock {
+                guard !$0.isFinished else { return false }
+                $0.continuation = continuation
+                return true
+            }
+        }
+
+        var isFinished: Bool {
+            state.withLock { $0.isFinished }
+        }
+
+        func finish(_ result: Result<Void, Error>) {
+            let continuation = state.withLock {
+                $0.isFinished = true
+                let continuation = $0.continuation
+                $0.continuation = nil
+                return continuation
+            }
+            continuation?.resume(with: result)
+        }
+    }
+
     public func send(_ message: JSONRPCMessage) async throws {
+        try Task.checkCancellation()
         let frame = try JSONRPCFramer.encode(message)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            writeQueue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(throwing: LSPTransportError.notStarted)
+        let pending = PendingWrite()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard pending.register(continuation) else {
+                    continuation.resume(throwing: CancellationError())
                     return
                 }
-                do {
-                    try self.writeFrameSynchronously(frame)
-                    continuation.resume()
-                } catch {
-                    continuation.resume(throwing: error)
+                writeQueue.async { [weak self] in
+                    guard !pending.isFinished else { return }
+                    pending.finish(Result {
+                        guard let self else { throw LSPTransportError.notStarted }
+                        try self.writeFrameSynchronously(frame)
+                    })
                 }
             }
+        } onCancel: {
+            pending.finish(.failure(CancellationError()))
         }
     }
 
