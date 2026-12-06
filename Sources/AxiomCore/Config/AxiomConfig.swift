@@ -17,6 +17,8 @@ public struct AxiomConfig: Sendable, Equatable {
     public var autoIndent: Bool
     public var autoCloseBrackets: Bool
     public var showLineNumbers: Bool
+    public var showInlayHints: Bool
+    public var semanticHighlighting: Bool
     public var showInlineDiagnostics: Bool
     public var highlightCurrentLine: Bool
     public var formatOnSave: Bool
@@ -69,6 +71,8 @@ public struct AxiomConfig: Sendable, Equatable {
         syntaxFontStyles: Bool = true,
         lightTheme: String = "axiom-light",
         darkTheme: String = "axiom-dark",
+        showInlayHints: Bool = true,
+        semanticHighlighting: Bool = true,
         showInlineDiagnostics: Bool = true
     ) {
         self.fontFamily = fontFamily
@@ -81,6 +85,8 @@ public struct AxiomConfig: Sendable, Equatable {
         self.autoIndent = autoIndent
         self.autoCloseBrackets = autoCloseBrackets
         self.showLineNumbers = showLineNumbers
+        self.showInlayHints = showInlayHints
+        self.semanticHighlighting = semanticHighlighting
         self.showInlineDiagnostics = showInlineDiagnostics
         self.highlightCurrentLine = highlightCurrentLine
         self.formatOnSave = formatOnSave
@@ -146,6 +152,12 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = editor["show_line_numbers"]?.boolValue {
                 config.showLineNumbers = value
+            }
+            if let value = editor["show_inlay_hints"]?.boolValue {
+                config.showInlayHints = value
+            }
+            if let value = editor["semantic_highlighting"]?.boolValue {
+                config.semanticHighlighting = value
             }
             if let value = editor["show_inline_diagnostics"]?.boolValue {
                 config.showInlineDiagnostics = value
@@ -248,6 +260,8 @@ public struct AxiomConfig: Sendable, Equatable {
             "auto_indent = \(autoIndent ? "true" : "false")",
             "auto_close_brackets = \(autoCloseBrackets ? "true" : "false")",
             "show_line_numbers = \(showLineNumbers ? "true" : "false")",
+            "show_inlay_hints = \(showInlayHints)",
+            "semantic_highlighting = \(semanticHighlighting)",
             "show_inline_diagnostics = \(showInlineDiagnostics ? "true" : "false")",
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
             "format_on_save = \(formatOnSave ? "true" : "false")",
