@@ -91,6 +91,7 @@ public struct TerminalGrid: Sendable, Equatable {
     private var grid: [[TerminalCell]]
     private var scrollback: [[TerminalCell]]
     private var scrollbackStart = 0
+    private var historyCount = 0
     private var primaryViewportOffset = 0
     private var primaryLiveRow = 0
 
@@ -100,7 +101,7 @@ public struct TerminalGrid: Sendable, Equatable {
     private var primaryBackup: ScreenBackup?
 
     public var scrollbackCount: Int {
-        isAlternateScreen ? 0 : scrollback.count
+        isAlternateScreen ? 0 : historyCount
     }
 
     public var viewportScrollOffset: Int {
@@ -121,6 +122,7 @@ public struct TerminalGrid: Sendable, Equatable {
     public mutating func clearScrollback() {
         scrollback.removeAll()
         scrollbackStart = 0
+        historyCount = 0
         scrollToBottom()
     }
 
@@ -569,16 +571,26 @@ public struct TerminalGrid: Sendable, Equatable {
         primaryLiveRow += lines.count
         guard maxScrollbackLines > 0 else { return }
         for line in lines {
-            if scrollback.count < maxScrollbackLines {
+            let index = historyIndex(at: historyCount)
+            if index == scrollback.count {
                 scrollback.append(line)
             } else {
-                scrollback[scrollbackStart] = line
-                scrollbackStart = (scrollbackStart + 1) % maxScrollbackLines
+                scrollback[index] = line
+            }
+
+            if historyCount == maxScrollbackLines {
+                scrollbackStart = historyIndex(at: 1)
+            } else {
+                historyCount += 1
             }
         }
         if primaryViewportOffset > 0 {
-            primaryViewportOffset = min(scrollback.count, primaryViewportOffset + lines.count)
+            primaryViewportOffset = min(historyCount, primaryViewportOffset + lines.count)
         }
+    }
+
+    private func historyIndex(at offset: Int) -> Int {
+        (scrollbackStart + offset) % maxScrollbackLines
     }
 
     private mutating func resizePrimary(
@@ -589,16 +601,20 @@ public struct TerminalGrid: Sendable, Equatable {
             appendHistory(source.prefix(removed))
             return (Self.resizeRows(Array(source.dropFirst(removed)), columns: columns, rows: rows), -removed)
         }
-        let restored = min(rows - source.count, scrollback.count)
+        let restored = min(rows - source.count, historyCount)
         guard restored > 0 else {
             return (Self.resizeRows(source, columns: columns, rows: rows), 0)
         }
-        if scrollbackStart != 0 {
-            scrollback = Array(scrollback[scrollbackStart...] + scrollback[..<scrollbackStart])
-            scrollbackStart = 0
+        let remaining = historyCount - restored
+        var prefix: [[TerminalCell]] = []
+        prefix.reserveCapacity(restored)
+        for offset in remaining..<historyCount {
+            let index = historyIndex(at: offset)
+            prefix.append(scrollback[index])
+            scrollback[index] = []
         }
-        let prefix = Array(scrollback.suffix(restored))
-        scrollback.removeLast(restored)
+        historyCount = remaining
+        if historyCount == 0 { scrollbackStart = 0 }
         primaryLiveRow -= restored
         primaryViewportOffset = max(0, primaryViewportOffset - restored)
         return (Self.resizeRows(prefix + source, columns: columns, rows: rows), restored)
@@ -618,7 +634,7 @@ public struct TerminalGrid: Sendable, Equatable {
         let offset = max(0, min(scrollbackOffset, scrollbackCount))
         let relativeRow = clampRow(row) - offset
         if relativeRow < 0 {
-            let index = (scrollbackStart + scrollbackCount + relativeRow) % scrollbackCount
+            let index = historyIndex(at: historyCount + relativeRow)
             return Self.normalizeRow(scrollback[index], columns: columns)
         }
         return grid[relativeRow]
