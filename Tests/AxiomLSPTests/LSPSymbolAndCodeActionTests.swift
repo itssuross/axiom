@@ -150,6 +150,95 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
         await manager.shutdownAll()
     }
 
+    func testDocumentSymbolConsumersShareWorkAndDiscardEditedOrRestartedResults() async throws {
+        let config = try AxiomConfig.load(fromTOML: "[lsp]\nswift = \"\(serverURL.path)\"")
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        defer { Task { await manager.shutdownAll() } }
+        let fileURL = workspaceURL.appendingPathComponent("delayed.swift")
+        await manager.documentOpened(url: fileURL, language: .swift, text: "let first = 1")
+
+        @Sendable func serverCommand(_ line: Int) async -> String? {
+            let response = try? await manager.hover(for: fileURL, position: LSPPosition(line: line, character: 0))
+            return response?.contents.value
+        }
+
+        @Sendable func waitForStats(_ expected: String) async -> Bool {
+            for _ in 0..<200 {
+                if await serverCommand(2) == expected { return true }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+
+        let primaryFinished = Mutex(false)
+        let primary = Task {
+            let result = await manager.documentSymbols(for: fileURL, expectedVersion: 1)
+            primaryFinished.withLock { $0 = true }
+            return result
+        }
+        let receivedFirst = await waitForStats("requests=1,cancels=0")
+        XCTAssertTrue(receivedFirst)
+
+        let secondary = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 1) }
+        let palette = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 1) }
+        try await Task.sleep(for: .milliseconds(40))
+        primary.cancel()
+        for _ in 0..<100 where !primaryFinished.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(primaryFinished.withLock { $0 })
+        let sharedStats = await serverCommand(3)
+        XCTAssertEqual(sharedStats, "requests=1,cancels=0")
+        let primaryResult = await primary.value
+        let secondaryResult = await secondary.value
+        let paletteResult = await palette.value
+        XCTAssertTrue(primaryResult.isEmpty)
+        XCTAssertEqual(secondaryResult.map(\.name), ["version-1"])
+        XCTAssertEqual(paletteResult, secondaryResult)
+        let cached = await manager.documentSymbols(for: fileURL, expectedVersion: 1)
+        XCTAssertEqual(cached, secondaryResult)
+
+        await manager.documentChanged(url: fileURL, text: "let second = 2")
+        let finalWaiter = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 2) }
+        let receivedSecond = await waitForStats("requests=2,cancels=0")
+        XCTAssertTrue(receivedSecond)
+        finalWaiter.cancel()
+        let canceledOnWire = await waitForStats("requests=2,cancels=1")
+        XCTAssertTrue(canceledOnWire)
+        let canceledResult = await finalWaiter.value
+        XCTAssertTrue(canceledResult.isEmpty)
+
+        let editedInFlight = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 2) }
+        let receivedRetry = await waitForStats("requests=3,cancels=1")
+        XCTAssertTrue(receivedRetry)
+        await manager.documentChanged(url: fileURL, text: "let third = 3")
+        let canceledOnEdit = await waitForStats("requests=3,cancels=2")
+        XCTAssertTrue(canceledOnEdit)
+        let editedResult = await editedInFlight.value
+        let stale = await manager.documentSymbols(for: fileURL, expectedVersion: 2)
+        XCTAssertTrue(editedResult.isEmpty)
+        XCTAssertTrue(stale.isEmpty)
+
+        let latest = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 3) }
+        let receivedThird = await waitForStats("requests=4,cancels=2")
+        XCTAssertTrue(receivedThird)
+        _ = await serverCommand(3)
+        let latestResult = await latest.value
+        XCTAssertEqual(latestResult.map(\.name), ["version-3"])
+
+        _ = await serverCommand(4)
+        let restarted = await waitForStats("requests=0,cancels=0")
+        XCTAssertTrue(restarted)
+        let afterRestart = Task { await manager.documentSymbols(for: fileURL, expectedVersion: 3) }
+        let receivedAfterRestart = await waitForStats("requests=1,cancels=0")
+        XCTAssertTrue(receivedAfterRestart)
+        _ = await serverCommand(3)
+        let restartedResult = await afterRestart.value
+        XCTAssertEqual(restartedResult.map(\.name), ["version-3"])
+
+        await manager.shutdownAll()
+    }
+
     func testCodeActionsChangesDocumentChangesAndExecuteCommand() async throws {
         let toml = """
         [lsp]
@@ -426,6 +515,11 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
     var advertisedIsPreferred = false
     var lastCommandSummary = "none"
 
+    var documentVersion = 0
+    var delayedRequests = 0
+    var delayedCancellations = 0
+    var delayedResponses: [Int: Int] = [:]
+
     while let message = readMessage() {
         let method = message["method"] as? String
         let id = message["id"]
@@ -464,12 +558,42 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
                 ],
             ])
 
+        case "textDocument/didOpen", "textDocument/didChange":
+            let doc = params?["textDocument"] as? [String: Any]
+            documentVersion = doc?["version"] as? Int ?? 0
+
+        case "$/cancelRequest":
+            if let requestID = params?["id"] as? Int, delayedResponses.removeValue(forKey: requestID) != nil {
+                delayedCancellations += 1
+            }
+
         case "textDocument/hover":
             let position = params?["position"] as? [String: Any]
             let line = position?["line"] as? Int ?? 0
             let text: String
             if line == 1 {
                 text = lastCommandSummary
+            } else if line == 2 || line == 3 {
+                text = "requests=\(delayedRequests),cancels=\(delayedCancellations)"
+                if line == 3 {
+                    for (requestID, version) in delayedResponses {
+                        let position = ["line": 0, "character": 0]
+                        let range = ["start": position, "end": position]
+                        sendMessage([
+                            "jsonrpc": "2.0",
+                            "id": requestID,
+                            "result": [[
+                                "name": "version-\(version)",
+                                "kind": 13,
+                                "range": range,
+                                "selectionRange": range,
+                            ]],
+                        ])
+                    }
+                    delayedResponses.removeAll()
+                }
+            } else if line == 4 {
+                Darwin._exit(1)
             } else {
                 text = "caps:docSym=\(advertisedDocSym),wsSym=\(advertisedWsSym),codeActionLiteral=\(advertisedCodeActionLiteral),isPreferred=\(advertisedIsPreferred)"
             }
@@ -487,7 +611,10 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
         case "textDocument/documentSymbol":
             let doc = params?["textDocument"] as? [String: Any]
             let uri = doc?["uri"] as? String ?? ""
-            if uri.hasSuffix("nested.swift") {
+            if uri.hasSuffix("delayed.swift"), let requestID = id as? Int {
+                delayedRequests += 1
+                delayedResponses[requestID] = documentVersion
+            } else if uri.hasSuffix("nested.swift") {
                 sendMessage([
                     "jsonrpc": "2.0",
                     "id": id ?? 0,
