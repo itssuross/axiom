@@ -1534,7 +1534,7 @@ public final class WorkspaceController {
         return true
     }
 
-    private static func lspPosition(forByteOffset byteOffset: Int, in rope: Rope) -> LSPPosition {
+    static func lspPosition(forByteOffset byteOffset: Int, in rope: Rope) -> LSPPosition {
         let clamped = min(max(byteOffset, 0), rope.byteCount)
         let point = rope.point(forByteOffset: clamped)
         let lineText = rope.line(at: point.line)
@@ -1543,7 +1543,7 @@ public final class WorkspaceController {
         return LSPPosition(line: point.line, character: utf16Col)
     }
 
-    private static func byteOffset(for position: LSPPosition, in rope: Rope) -> Int {
+    static func byteOffset(for position: LSPPosition, in rope: Rope) -> Int {
         let lineCount = max(1, rope.lineCount)
         let clampedLine = max(0, min(lineCount - 1, position.line))
         let lineText = rope.line(at: clampedLine)
