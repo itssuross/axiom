@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private Vulnerability Reporting
+    url: https://github.com/itssuross/axiom/security/advisories/new
+    about: Report security vulnerabilities privately to the maintainer.
+  - name: Axiom Roadmap
+    url: https://github.com/itssuross/axiom/blob/main/docs/roadmap.md
+    about: Review planned milestones and upcoming features before opening an issue.
