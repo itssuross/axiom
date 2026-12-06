@@ -24,6 +24,45 @@ private struct SeededGenerator {
 }
 
 final class RopeTests: XCTestCase {
+    func testSequentialLinesAcrossLeavesAndEmptyFinalLine() {
+        let boundaryLine = String(repeating: "a", count: 1023) + "\r"
+        let wideLine = String(repeating: "😀é", count: 800)
+        let rope = Rope(boundaryLine + "\n\n" + wideLine + "\nend\n")
+
+        XCTAssertEqual(Array(rope.lines(in: 0..<5)), [boundaryLine, "", wideLine, "end", ""])
+        XCTAssertEqual(Array(rope.lines(in: 1..<5)), ["", wideLine, "end", ""])
+        XCTAssertEqual(Array(rope.lines(in: 2..<3)), [wideLine])
+        XCTAssertEqual(Array(rope.lines(in: 4..<5)), [""])
+        XCTAssertEqual(Array(rope.lines(in: 5..<5)), [])
+        XCTAssertEqual(Array(Rope().lines(in: 0..<1)), [""])
+    }
+
+    func testLineRelativeUTF16CoordinatesClampAtScalarAndCRLFBoundaries() {
+        let rope = Rope("first\n" + String(repeating: "😀é", count: 20_000) + "\r\nlast")
+        let start = 6
+        let end = start + 120_000
+        XCTAssertEqual(rope.byteOffset(atLine: 1, utf16Column: -1), start)
+        XCTAssertEqual(rope.byteOffset(atLine: 1, utf16Column: 1), start + 4)
+        XCTAssertEqual(rope.byteOffset(atLine: 1, utf16Column: 59_998), end - 2)
+        XCTAssertEqual(rope.byteOffset(atLine: 1, utf16Column: .max), end)
+        XCTAssertEqual(rope.utf16Location(forByteOffset: end).column, 60_000)
+        XCTAssertEqual(rope.utf16Location(forByteOffset: end + 1).column, 60_000)
+        XCTAssertEqual(rope.utf16Location(forByteOffset: end + 2).line, 2)
+        XCTAssertEqual(Rope("a\r").byteOffset(atLine: 0, utf16Column: .max), 2)
+    }
+
+    func testMeasureUTF16CoordinatesOnLongLines() {
+        let rope = Rope(String(repeating: "😀", count: 150_000) + "\r\n")
+        measure {
+            var checksum = 0
+            for column in stride(from: 1, to: 300_000, by: 301) {
+                let offset = rope.byteOffset(atLine: 0, utf16Column: column)
+                checksum += rope.utf16Location(forByteOffset: offset).column
+            }
+            XCTAssertGreaterThan(checksum, 0)
+        }
+    }
+
     func testEmptyRope() {
         let rope = Rope()
         XCTAssertTrue(rope.isEmpty)
