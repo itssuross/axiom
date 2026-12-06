@@ -19,6 +19,8 @@ public final class EditorFrameCache {
         let textOriginX: CGFloat
         let scrollOffsetX: CGFloat
         let viewportWidth: CGFloat
+        let wordWrap: WordWrapMode
+        let wrapLimit: Int?
         let atlasGeneration: UInt64
     }
 
@@ -27,6 +29,7 @@ public final class EditorFrameCache {
         let hints: [LSPInlayHint]
         let tokens: [SyntaxToken]
         let layout: FrameInstanceBuilder.LineLayout
+        var baseVisualRow: Int
         var glyphs: [GlyphInstance]
         var needsTextCheck: Bool
     }
@@ -93,12 +96,15 @@ public final class EditorFrameCache {
         atlas.beginFrame()
         let rope = document.rope
         let lineCount = rope.lineCount
-        let visibleRange = viewport.visibleLineRange(lineCount: lineCount)
+        let tabWidth = max(1, document.tabWidth)
+        let wrappedVisible = viewport.visibleWrappedLines(in: rope, tabWidth: tabWidth)
+        let visibleRange = wrappedVisible.lines
+        let visualRowStarts = wrappedVisible.visualRowStarts
+        let wrapLimit = viewport.wrapColumnLimit(lineCount: lineCount)
         let metrics = viewport.metrics
         let scale = metrics.backingScaleFactor
         let cellWidth = metrics.cellWidthPoints
         let lineHeight = metrics.lineHeightPoints
-        let tabWidth = max(1, document.tabWidth)
         let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
         let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
         let verticalPadding = max(0, (lineHeight - (metrics.ascentPoints + metrics.descentPoints)) * 0.5)
@@ -113,6 +119,8 @@ public final class EditorFrameCache {
             textOriginX: textOriginX,
             scrollOffsetX: viewport.scrollOffset.x,
             viewportWidth: viewport.viewportSize.width,
+            wordWrap: viewport.wordWrap,
+            wrapLimit: wrapLimit,
             atlasGeneration: atlas.atlasGeneration
         )
         if header != nextHeader {
@@ -199,6 +207,8 @@ public final class EditorFrameCache {
                     textOriginX: current.textOriginX,
                     scrollOffsetX: current.scrollOffsetX,
                     viewportWidth: current.viewportWidth,
+                    wordWrap: current.wordWrap,
+                    wrapLimit: current.wrapLimit,
                     atlasGeneration: atlas.atlasGeneration
                 )
             }
@@ -209,8 +219,17 @@ public final class EditorFrameCache {
         missingLines.reserveCapacity(visibleRange.count)
         for line in visibleRange {
             let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
+            let currentBaseRow = visualRowStarts[line] ?? line
             if var cached = lineCache[line], cached.tokens == lineTokens, cached.hints == viewport.inlayHints[line, default: []] {
                 if !cached.needsTextCheck {
+                    if cached.baseVisualRow != currentBaseRow {
+                        let deltaY = Float(currentBaseRow - cached.baseVisualRow) * Float(lineHeight)
+                        for index in cached.glyphs.indices {
+                            cached.glyphs[index] = cached.glyphs[index].shiftedY(by: deltaY)
+                        }
+                        cached.baseVisualRow = currentBaseRow
+                        lineCache[line] = cached
+                    }
                     for glyph in cached.glyphs {
                         atlas.markSliceUsed(Int(glyph.atlasPage))
                     }
@@ -220,6 +239,13 @@ public final class EditorFrameCache {
                 }
                 let lineText = rope.line(at: line)
                 if cached.text.utf8.elementsEqual(lineText.utf8) {
+                    if cached.baseVisualRow != currentBaseRow {
+                        let deltaY = Float(currentBaseRow - cached.baseVisualRow) * Float(lineHeight)
+                        for index in cached.glyphs.indices {
+                            cached.glyphs[index] = cached.glyphs[index].shiftedY(by: deltaY)
+                        }
+                        cached.baseVisualRow = currentBaseRow
+                    }
                     cached.needsTextCheck = false
                     lineCache[line] = cached
                     for glyph in cached.glyphs {
@@ -236,8 +262,18 @@ public final class EditorFrameCache {
         }
 
         for (line, lineText, lineTokens) in missingLines {
-            let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
-            let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
+            let baseVisualRow = visualRowStarts[line] ?? line
+            let wrappedSegments: [WrappedLineSegment]
+            if let wrapLimit {
+                wrappedSegments = viewport.wrappedSegments(
+                    forLineText: lineText,
+                    line: line,
+                    wrapLimit: wrapLimit,
+                    tabWidth: tabWidth
+                )
+            } else {
+                wrappedSegments = []
+            }
 
             var tokenIndex = 0
             var column = 0
@@ -249,11 +285,27 @@ public final class EditorFrameCache {
             lineGlyphs.reserveCapacity(lineText.utf8.count)
             var lineAffectedByEviction = false
 
+            func visualPosition(for logicalColumn: Int) -> (row: Int, column: Int) {
+                guard !wrappedSegments.isEmpty else {
+                    return (baseVisualRow, logicalColumn)
+                }
+                for (index, segment) in wrappedSegments.enumerated() {
+                    let isLast = index == wrappedSegments.count - 1
+                    if logicalColumn < segment.endVisualColumn || isLast {
+                        return (baseVisualRow + segment.rowIndexInLine, max(0, logicalColumn - segment.startVisualColumn))
+                    }
+                }
+                return (baseVisualRow, logicalColumn)
+            }
+
             func appendLineGlyph(
                 _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
             ) {
                 guard entry.pixelWidth > 0, entry.pixelHeight > 0 else { return }
-                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x + xOffset
+                let pos = visualPosition(for: column)
+                let docLineTopY = viewport.topPadding + CGFloat(pos.row) * lineHeight
+                let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
+                let cellX = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x + xOffset
                 let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
                 let glyphY = snapToPixelGrid(docBaselineY - CGFloat(entry.bearingY) / scale, scale: scale)
                 let glyphW = CGFloat(entry.pixelWidth) / scale
@@ -393,7 +445,11 @@ public final class EditorFrameCache {
                     flushRun()
                     column = (((column - virtualColumns) / tabWidth) + 1) * tabWidth + virtualColumns
                 } else if fontLigatures && ascii && character != " " {
-                    if runStyle != style || run.utf8.count >= 64 { flushRun() }
+                    let runRow = visualPosition(for: runColumn).row
+                    let currentRow = visualPosition(for: column).row
+                    if runStyle != style || run.utf8.count >= 64 || (!run.isEmpty && runRow != currentRow) {
+                        flushRun()
+                    }
                     if run.isEmpty {
                         runColumn = column
                         runStyle = style
@@ -422,7 +478,21 @@ public final class EditorFrameCache {
             columnOffsets.append(
                 FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
             )
-            let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column, hintColumns: hintColumns)
+            let resolvedSegments = wrappedSegments.isEmpty
+                ? [WrappedLineSegment(
+                    rowIndexInLine: 0,
+                    startVisualColumn: 0,
+                    endVisualColumn: column,
+                    startUTF8Offset: 0,
+                    endUTF8Offset: utf8Offset
+                )]
+                : wrappedSegments
+            let layout = FrameInstanceBuilder.LineLayout(
+                columnOffsets: columnOffsets,
+                totalColumns: column,
+                hintColumns: hintColumns,
+                wrappedSegments: resolvedSegments
+            )
             if lineAffectedByEviction {
                 lineCache.removeValue(forKey: line)
                 ephemeralLineGlyphs[line] = lineGlyphs
@@ -432,6 +502,7 @@ public final class EditorFrameCache {
                     hints: viewport.inlayHints[line, default: []],
                     tokens: lineTokens,
                     layout: layout,
+                    baseVisualRow: baseVisualRow,
                     glyphs: lineGlyphs,
                     needsTextCheck: false
                 )
@@ -457,11 +528,16 @@ public final class EditorFrameCache {
 
         for line in visibleRange {
             guard let layout = visibleLayouts[line], !layout.hintColumns.isEmpty else { continue }
-            let y = viewport.topPadding + CGFloat(line) * lineHeight
-            backgroundRectsScratch.append(contentsOf: FrameInstanceBuilder.inlayBackgrounds(
-                layout.hintColumns, viewport: viewport, lineCount: lineCount, y: y,
-                color: theme.lineNumber.simd, flags: scrollFlag
-            ))
+            let baseRow = visualRowStarts[line] ?? line
+            for hintRange in layout.hintColumns {
+                for slice in layout.wrappedColumnRanges(for: hintRange) {
+                    let y = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight
+                    backgroundRectsScratch.append(contentsOf: FrameInstanceBuilder.inlayBackgrounds(
+                        [slice.columnRange], viewport: viewport, lineCount: lineCount, y: y,
+                        color: theme.lineNumber.simd, flags: scrollFlag
+                    ))
+                }
+            }
         }
 
         let sortedActiveLines = viewport.highlightCurrentLine
@@ -469,11 +545,13 @@ public final class EditorFrameCache {
             : []
         let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
         for line in sortedActiveLines where contentHighlightWidth > 0 {
-            let docY = viewport.topPadding + CGFloat(line) * lineHeight
+            let baseRow = visualRowStarts[line] ?? line
+            let rowCount = max(1, visibleLayouts[line]?.wrappedSegments.count ?? 1)
+            let docY = viewport.topPadding + CGFloat(baseRow) * lineHeight
             backgroundRectsScratch.append(
                 RectInstance(
                     origin: SIMD2<Float>(Float(gutterWidth), Float(docY)),
-                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(lineHeight)),
+                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(CGFloat(rowCount) * lineHeight)),
                     color: theme.currentLineHighlight.simd,
                     flags: scrollFlag
                 )
@@ -484,9 +562,10 @@ public final class EditorFrameCache {
             let points = [bracketMatch.openPoint, bracketMatch.closePoint]
             for point in points where visibleRange.contains(point.line) {
                 guard let layout = visibleLayouts[point.line] else { continue }
-                let col = layout.visualColumn(forUTF8Offset: point.utf8Column)
-                let x = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
-                let docY = viewport.topPadding + CGFloat(point.line) * lineHeight
+                let baseRow = visualRowStarts[point.line] ?? point.line
+                let pos = layout.wrappedPosition(forUTF8Offset: point.utf8Column)
+                let x = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x
+                let docY = viewport.topPadding + CGFloat(baseRow + pos.rowOffset) * lineHeight
                 backgroundRectsScratch.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(docY)),
@@ -510,25 +589,29 @@ public final class EditorFrameCache {
 
                 for line in firstLine...lastLine {
                     guard let layout = visibleLayouts[line] else { continue }
+                    let baseRow = visualRowStarts[line] ?? line
                     let startCol = line == matchRange.start.line
                         ? layout.visualColumn(forUTF8Offset: matchRange.start.utf8Column)
                         : 0
-                    let endCol = line == matchRange.end.line
-                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
-                        : layout.totalColumns + 1
+                    let extendsPastLine = line != matchRange.end.line
+                    let endCol = extendsPastLine
+                        ? layout.totalColumns + 1
+                        : layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
                     guard endCol > startCol else { continue }
 
-                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                    let width = CGFloat(endCol - startCol) * cellWidth
-                    let docY = viewport.topPadding + CGFloat(line) * lineHeight
-                    backgroundRectsScratch.append(
-                        RectInstance(
-                            origin: SIMD2<Float>(Float(x), Float(docY)),
-                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
-                            color: color,
-                            flags: scrollFlag
+                    for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: extendsPastLine) {
+                        let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                        let width = CGFloat(slice.columnRange.count) * cellWidth
+                        let docY = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight
+                        backgroundRectsScratch.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(x), Float(docY)),
+                                size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                                color: color,
+                                flags: scrollFlag
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -542,25 +625,29 @@ public final class EditorFrameCache {
 
             for line in firstLine...lastLine {
                 guard let layout = visibleLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
                 let startCol = line == startPoint.line
                     ? layout.visualColumn(forUTF8Offset: startPoint.utf8Column)
                     : 0
-                let endCol = line == endPoint.line
-                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
-                    : layout.totalColumns + 1
+                let extendsPastLine = line != endPoint.line
+                let endCol = extendsPastLine
+                    ? layout.totalColumns + 1
+                    : layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
                 guard endCol > startCol else { continue }
 
-                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                let width = CGFloat(endCol - startCol) * cellWidth
-                let docY = viewport.topPadding + CGFloat(line) * lineHeight
-                backgroundRectsScratch.append(
-                    RectInstance(
-                        origin: SIMD2<Float>(Float(x), Float(docY)),
-                        size: SIMD2<Float>(Float(width), Float(lineHeight)),
-                        color: theme.selection.simd,
-                        flags: scrollFlag
+                for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: extendsPastLine) {
+                    let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(slice.columnRange.count) * cellWidth
+                    let docY = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight
+                    backgroundRectsScratch.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(docY)),
+                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                            color: theme.selection.simd,
+                            flags: scrollFlag
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -577,6 +664,7 @@ public final class EditorFrameCache {
 
             for line in firstLine...lastLine {
                 guard let layout = visibleLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
                 let startCol = line == startLine
                     ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
                     : 0
@@ -585,28 +673,34 @@ public final class EditorFrameCache {
                     : layout.totalColumns
                 let endCol = max(startCol + 1, rawEndCol)
 
-                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                let width = CGFloat(endCol - startCol) * cellWidth
-                let docY = viewport.topPadding + CGFloat(line) * lineHeight + max(0, lineHeight - underlineHeight)
-                backgroundRectsScratch.append(
-                    RectInstance(
-                        origin: SIMD2<Float>(Float(x), Float(docY)),
-                        size: SIMD2<Float>(Float(width), Float(underlineHeight)),
-                        color: color,
-                        flags: wavyScrollFlag
+                for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: endCol > layout.totalColumns) {
+                    let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(slice.columnRange.count) * cellWidth
+                    let docY = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight + max(0, lineHeight - underlineHeight)
+                    backgroundRectsScratch.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(docY)),
+                            size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                            color: color,
+                            flags: wavyScrollFlag
+                        )
                     )
-                )
+                }
             }
         }
 
         if showInlineDiagnostics && !index.diagnostics.isEmpty {
             for line in visibleRange {
                 let lineDiagnostics = index.starting(on: line)
-                guard let layout = visibleLayouts[line],
-                      let inlineLayout = FrameInstanceBuilder.inlineDiagnosticLayout(
+                guard let layout = visibleLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
+                let lastSegment = layout.wrappedSegments.last
+                let visualLine = baseRow + (lastSegment?.rowIndexInLine ?? 0)
+                let lastRowColumns = lastSegment.map { max(0, $0.endVisualColumn - $0.startVisualColumn) } ?? layout.totalColumns
+                guard let inlineLayout = FrameInstanceBuilder.inlineDiagnosticLayout(
                           for: lineDiagnostics,
-                          line: line,
-                          lineColumns: layout.totalColumns,
+                          line: visualLine,
+                          lineColumns: lastRowColumns,
                           lineCount: lineCount,
                           viewport: viewport
                       )
@@ -616,7 +710,7 @@ public final class EditorFrameCache {
 
                 let summary = inlineLayout.summary
                 let severityColor = FrameInstanceBuilder.inlineDiagnosticColor(for: summary.severity, theme: theme)
-                let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
+                let docLineTopY = viewport.topPadding + CGFloat(visualLine) * lineHeight
                 let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
                 let pillRect = inlineLayout.pillRect
                 let docPillY = docLineTopY + 1
@@ -721,7 +815,10 @@ public final class EditorFrameCache {
                 let color = activeLines.contains(line)
                     ? theme.activeLineNumber.simd
                     : theme.lineNumber.simd
-                let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
+                let baseRow = visualRowStarts[line] ?? line
+                let lineRowCount = max(1, visibleLayouts[line]?.wrappedSegments.count ?? 1)
+                let lineBlockHeight = CGFloat(lineRowCount) * lineHeight
+                let docLineTopY = viewport.topPadding + CGFloat(baseRow) * lineHeight
                 let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
                 let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
 
@@ -731,7 +828,7 @@ public final class EditorFrameCache {
                         gutterRectsScratch.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(docLineTopY)),
-                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineBlockHeight)),
                                 color: theme.gitAdded.simd,
                                 flags: scrollFlag
                             )
@@ -740,13 +837,13 @@ public final class EditorFrameCache {
                         gutterRectsScratch.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(docLineTopY)),
-                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineBlockHeight)),
                                 color: theme.gitModified.simd,
                                 flags: scrollFlag
                             )
                         )
                     case .deletedBelow:
-                        let markerY = docLineTopY + max(0, lineHeight - deletedMarkerHeight)
+                        let markerY = docLineTopY + max(0, lineBlockHeight - deletedMarkerHeight)
                         gutterRectsScratch.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(markerY)),
@@ -794,13 +891,14 @@ public final class EditorFrameCache {
 
         for head in caretHeads where visibleRange.contains(head.line) {
             guard let layout = visibleLayouts[head.line] else { continue }
-            let col = layout.visualColumn(forUTF8Offset: head.utf8Column)
-            let rawX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+            let baseRow = visualRowStarts[head.line] ?? head.line
+            let pos = layout.wrappedPosition(forUTF8Offset: head.utf8Column)
+            let rawX = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x
             let x = snapToPixelGrid(rawX, scale: scale)
             guard x + Self.caretWidthPoints > gutterWidth && x < viewport.viewportSize.width else {
                 continue
             }
-            let docY = viewport.topPadding + CGFloat(head.line) * lineHeight
+            let docY = viewport.topPadding + CGFloat(baseRow + pos.rowOffset) * lineHeight
             caretRectsScratch.append(
                 RectInstance(
                     origin: SIMD2<Float>(Float(x), Float(docY)),
@@ -860,6 +958,7 @@ public final class EditorFrameCache {
                         for index in cached.glyphs.indices {
                             cached.glyphs[index] = cached.glyphs[index].shiftedY(by: deltaY)
                         }
+                        cached.baseVisualRow += lineDelta
                     }
                     remapped[newLine] = cached
                 }
