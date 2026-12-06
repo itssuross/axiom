@@ -589,8 +589,6 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
     }
 
     private func applyTheme(_ theme: EditorTheme) {
-        view.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        headerView.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
         headerSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         rightBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         headerLabel.textColor = Self.nsColor(theme.activeLineNumber)
