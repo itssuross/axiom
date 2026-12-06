@@ -209,25 +209,31 @@ final class MetalRendererTests: XCTestCase {
         let key = GlyphKey(text: "A")
         let referenceAtlas = GlyphAtlas(device: device, metrics: metrics, initialDimension: 64)
         let reference = referenceAtlas.glyph(for: key)
-        let expected = glyphPixels(in: referenceAtlas.texture, min: reference.uvMin, max: reference.uvMax)
+        let expected = glyphPixels(in: referenceAtlas.texture, slice: 0, min: reference.uvMin, max: reference.uvMax)
         XCTAssertTrue(expected.contains { $0 != 0 })
         let document = TextDocument(text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789漢字語界天地")
         for maximum in [64, 256] {
-            let atlas = GlyphAtlas(device: device, metrics: metrics, initialDimension: 64, maxDimension: maximum)
+            let atlas = GlyphAtlas(
+                device: device, metrics: metrics, initialDimension: 64, maxDimension: maximum, maxPages: 8
+            )
             let frame = FrameInstanceBuilder.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
             let first = try XCTUnwrap(frame.glyphs.first)
             XCTAssertEqual(frame.glyphs.count, document.rope.toString().count)
             XCTAssertEqual(first.uvMax, atlas.glyph(for: key).uvMax)
-            let firstTexture = frame.atlasTextures[Int(first.atlasPage)]
+            let arrayTexture = try XCTUnwrap(frame.atlasTexture)
+            XCTAssertEqual(arrayTexture.textureType, .type2DArray)
             if maximum == 64 {
-                XCTAssertGreaterThan(frame.atlasTextures.count, 1)
+                XCTAssertGreaterThan(arrayTexture.arrayLength, 1)
                 _ = FrameInstanceBuilder.build(
                     document: TextDocument(text: "z"), viewport: viewport, theme: .axiomDark, atlas: atlas
                 )
             } else {
-                XCTAssertGreaterThan(firstTexture.width, 64)
+                XCTAssertGreaterThan(arrayTexture.width, 64)
             }
-            XCTAssertEqual(glyphPixels(in: firstTexture, min: first.uvMin, max: first.uvMax), expected)
+            XCTAssertEqual(
+                glyphPixels(in: arrayTexture, slice: Int(first.atlasPage), min: first.uvMin, max: first.uvMax),
+                expected
+            )
         }
 
         let oversized = GlyphAtlas(
@@ -260,10 +266,12 @@ final class MetalRendererTests: XCTestCase {
             theme: .axiomDark,
             atlas: multiPageAtlas
         )
-        XCTAssertGreaterThan(firstFrame.atlasTextures.count, 1)
-        XCTAssertLessThanOrEqual(firstFrame.atlasTextures.count, 4)
+        let firstTexture = try XCTUnwrap(firstFrame.atlasTexture)
+        XCTAssertEqual(firstTexture.textureType, .type2DArray)
+        XCTAssertGreaterThan(firstTexture.arrayLength, 1)
+        XCTAssertLessThanOrEqual(firstTexture.arrayLength, 4)
         let cachedAfterFirst = multiPageAtlas.cachedGlyphCount
-        let pagesAfterFirst = multiPageAtlas.textures.count
+        let pagesAfterFirst = multiPageAtlas.pageCount
 
         _ = FrameInstanceBuilder.build(
             document: twoPageDoc,
@@ -272,7 +280,7 @@ final class MetalRendererTests: XCTestCase {
             atlas: multiPageAtlas,
             cursorVisible: false
         )
-        XCTAssertEqual(multiPageAtlas.textures.count, pagesAfterFirst)
+        XCTAssertEqual(multiPageAtlas.pageCount, pagesAfterFirst)
         XCTAssertEqual(multiPageAtlas.cachedGlyphCount, cachedAfterFirst)
 
         let overflowDoc = TextDocument(
@@ -284,14 +292,9 @@ final class MetalRendererTests: XCTestCase {
             theme: .axiomDark,
             atlas: multiPageAtlas
         )
-        XCTAssertGreaterThan(overflowFrame.atlasTextures.count, 4)
-        let afterReset = FrameInstanceBuilder.build(
-            document: TextDocument(text: "A"),
-            viewport: viewport,
-            theme: .axiomDark,
-            atlas: multiPageAtlas
-        )
-        XCTAssertEqual(afterReset.atlasTextures.count, 1)
+        let overflowTexture = try XCTUnwrap(overflowFrame.atlasTexture)
+        XCTAssertEqual(overflowTexture.arrayLength, 4)
+        XCTAssertGreaterThan(multiPageAtlas.evictionCount, 0)
 
         let growingAtlas = GlyphAtlas(
             device: device,
@@ -312,17 +315,23 @@ final class MetalRendererTests: XCTestCase {
         XCTAssertEqual(growingAtlas.pendingOperationCount, 0)
     }
 
-    private func glyphPixels(in texture: MTLTexture, min: SIMD2<Float>, max: SIMD2<Float>) -> [UInt8] {
+    private func glyphPixels(in texture: MTLTexture, slice: Int, min: SIMD2<Float>, max: SIMD2<Float>) -> [UInt8] {
         let dimension = Float(texture.width)
         let x = Int((min.x * dimension).rounded())
         let y = Int((min.y * dimension).rounded())
         let width = Int((max.x * dimension).rounded()) - x
         let height = Int((max.y * dimension).rounded()) - y
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let bytesPerRow = width * 4
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
         bytes.withUnsafeMutableBytes { buffer in
             guard let address = buffer.baseAddress else { return }
             texture.getBytes(
-                address, bytesPerRow: width * 4, from: MTLRegionMake2D(x, y, width, height), mipmapLevel: 0
+                address,
+                bytesPerRow: bytesPerRow,
+                bytesPerImage: bytesPerRow * height,
+                from: MTLRegionMake2D(x, y, width, height),
+                mipmapLevel: 0,
+                slice: slice
             )
         }
         return bytes
