@@ -238,6 +238,9 @@ public final class CommandRegistry {
         register(id: "navigation.goToLine", title: "Go to Line…", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Cmd+L"))
         register(id: "navigation.nextDiagnostic", title: "Next Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("F8"))
         register(id: "navigation.previousDiagnostic", title: "Previous Diagnostic", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Shift+F8"))
+        register(id: "git.previewHunk", title: "Preview Git Hunk", category: "Git", defaultBinding: nil)
+        register(id: "git.stageHunk", title: "Stage Git Hunk", category: "Git", defaultBinding: nil)
+        register(id: "git.revertHunk", title: "Revert Git Hunk", category: "Git", defaultBinding: nil)
         register(id: "navigation.nextGitHunk", title: "Next Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+F8"))
         register(id: "navigation.previousGitHunk", title: "Previous Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+Shift+F8"))
 
