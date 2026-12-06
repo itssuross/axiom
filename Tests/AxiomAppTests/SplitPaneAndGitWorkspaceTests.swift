@@ -186,6 +186,10 @@ final class SplitPaneAndGitWorkspaceTests: XCTestCase {
         XCTAssertEqual(editor.document.rope.toString(), siblingOnly)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), siblingOnly)
         XCTAssertFalse(editor.document.isDirty)
+        for _ in 0..<200 where workspace.gitHunks(for: file).count != 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(workspace.gitHunks(for: file).count, 1)
         XCTAssertTrue(editor.document.undo())
         XCTAssertEqual(editor.document.rope.toString(), working)
         XCTAssertTrue(editor.document.isDirty)
