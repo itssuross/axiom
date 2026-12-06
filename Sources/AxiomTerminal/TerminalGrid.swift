@@ -220,8 +220,7 @@ public struct TerminalGrid: Sendable, Equatable {
     public mutating func jumpToPreviousPrompt() -> Bool {
         guard !isAlternateScreen else { return false }
         let currentTop = primaryLiveRow - primaryViewportOffset
-        let anchor = primaryViewportOffset == 0 ? (primaryLiveRow + cursor.row) : currentTop
-        guard let target = previousPromptRow(before: anchor) else { return false }
+        guard let target = previousPromptRow(before: currentTop) else { return false }
         scrollToHistoryRow(target)
         return true
     }
