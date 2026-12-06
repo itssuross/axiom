@@ -77,6 +77,9 @@ public final class WorkspaceController {
     private var themesDirectory: URL
     private var appearanceObservation: NSKeyValueObservation?
     private var watchGeneration: UInt64 = 0
+    private var directoryScanGeneration: UInt64 = 0
+    private var isDirectoryScanRunning = false
+    private var pendingDirectoryScan: (@Sendable () throws -> ProjectIndex)?
     private var lspGeneration: UInt64 = 0
     private var gitGeneration: UInt64 = 0
     private var gitRefreshInFlightCount: Int = 0
@@ -220,6 +223,8 @@ public final class WorkspaceController {
 
         watcher?.stop()
         watchGeneration &+= 1
+        isDirectoryScanRunning = false
+        pendingDirectoryScan = nil
         let generation = watchGeneration
 
         rootURL = standardized
@@ -253,17 +258,8 @@ public final class WorkspaceController {
                 Task { @MainActor [weak controller] in
                     guard let controller, controller.watchGeneration == generation else { return }
                     controller.handleWatchedFileChanges(batch, under: standardized)
-                }
-                DispatchQueue.global(qos: .userInitiated).async { [weak controller] in
-                    guard let updated = try? DirectoryScanner.scan(rootURL: standardized) else {
-                        return
-                    }
-                    guard let controller else { return }
-                    Task { @MainActor in
-                        guard controller.watchGeneration == generation else { return }
-                        controller.projectIndex = updated
-                        controller.refreshGitState()
-                        controller.onWorkspaceChanged?()
+                    controller.scheduleDirectoryRefresh {
+                        try DirectoryScanner.scan(rootURL: standardized)
                     }
                 }
             } else {
@@ -281,6 +277,41 @@ public final class WorkspaceController {
 
         refreshGitState()
         onWorkspaceChanged?()
+    }
+
+    func scheduleDirectoryRefresh(_ scan: @escaping @Sendable () throws -> ProjectIndex) {
+        directoryScanGeneration &+= 1
+        pendingDirectoryScan = scan
+        startPendingDirectoryScan()
+    }
+
+    private func startPendingDirectoryScan() {
+        guard !isDirectoryScanRunning, let scan = pendingDirectoryScan else { return }
+        pendingDirectoryScan = nil
+        isDirectoryScanRunning = true
+        let generation = directoryScanGeneration
+        let session = watchGeneration
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let updated = try? scan()
+            Task { @MainActor [weak self] in
+                guard let self, self.watchGeneration == session else { return }
+                self.isDirectoryScanRunning = false
+                if generation == self.directoryScanGeneration, let updated {
+                    self.projectIndex = updated
+                    self.refreshGitState()
+                    self.onWorkspaceChanged?()
+                }
+                self.startPendingDirectoryScan()
+            }
+        }
+    }
+
+    private func refreshDirectoryIndex() {
+        guard let rootURL, let updated = try? DirectoryScanner.scan(rootURL: rootURL) else { return }
+        directoryScanGeneration &+= 1
+        pendingDirectoryScan = nil
+        projectIndex = updated
     }
 
     public func openFile(url: URL) throws {
@@ -580,9 +611,7 @@ public final class WorkspaceController {
             diagnosticsByURL.removeValue(forKey: key)
         }
 
-        if let rootURL, let updatedIndex = try? DirectoryScanner.scan(rootURL: rootURL) {
-            projectIndex = updatedIndex
-        }
+        refreshDirectoryIndex()
         refreshGitState()
         onWorkspaceChanged?()
         if didUpdateAnyTab {
@@ -643,9 +672,7 @@ public final class WorkspaceController {
             diagnosticsByURL.removeValue(forKey: key)
         }
 
-        if let rootURL, let updatedIndex = try? DirectoryScanner.scan(rootURL: rootURL) {
-            projectIndex = updatedIndex
-        }
+        refreshDirectoryIndex()
         refreshGitState()
         onWorkspaceChanged?()
         if didCloseAnyTab {
@@ -1339,6 +1366,8 @@ public final class WorkspaceController {
             watcher?.stop()
             watcher = nil
             watchGeneration &+= 1
+            isDirectoryScanRunning = false
+            pendingDirectoryScan = nil
             rootURL = nil
             updateExternalDirectoryWatchers()
             projectIndex = nil
