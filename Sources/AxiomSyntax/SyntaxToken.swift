@@ -94,6 +94,7 @@ public struct SyntaxToken: Sendable, Equatable {
 
 public struct LineLexerState: Sendable, Equatable, Hashable {
     public var blockCommentDepth: Int
+    public var continuesLineComment: Bool
     public var inMultilineString: Bool
     public var delimiterTag: UInt8
     public var rawHashCount: UInt8
@@ -104,9 +105,11 @@ public struct LineLexerState: Sendable, Equatable, Hashable {
         inMultilineString: Bool = false,
         delimiterTag: UInt8 = 0,
         rawHashCount: UInt8 = 0,
-        rawDelimiter: String = ""
+        rawDelimiter: String = "",
+        continuesLineComment: Bool = false
     ) {
         self.blockCommentDepth = blockCommentDepth
+        self.continuesLineComment = continuesLineComment
         self.inMultilineString = inMultilineString
         self.delimiterTag = delimiterTag
         self.rawHashCount = rawHashCount
