@@ -93,16 +93,16 @@ public struct FrameInstances: Sendable, Equatable {
     public let scrollOffsetY: Float
 
     @MainActor
-    private final class AtlasTextures {
-        let pages: [MTLTexture]
+    private final class AtlasTextureBox {
+        let texture: MTLTexture
 
-        init(_ pages: [MTLTexture]) {
-            self.pages = pages
+        init(_ texture: MTLTexture) {
+            self.texture = texture
         }
     }
 
-    private let textures: AtlasTextures?
-    @MainActor var atlasTextures: [MTLTexture] { textures?.pages ?? [] }
+    private let textureBox: AtlasTextureBox?
+    @MainActor var atlasTexture: MTLTexture? { textureBox?.texture }
     internal let backgroundRectCount: Int
     internal let gutterRectCount: Int
     internal let textGlyphCount: Int
@@ -114,13 +114,13 @@ public struct FrameInstances: Sendable, Equatable {
         backgroundRectCount: Int? = nil,
         gutterRectCount: Int = 0,
         textGlyphCount: Int? = nil,
-        atlasTextures: [MTLTexture] = [],
+        atlasTexture: MTLTexture? = nil,
         scrollOffsetY: Float = 0
     ) {
         self.rects = rects
         self.glyphs = glyphs
         self.scrollOffsetY = scrollOffsetY
-        self.textures = atlasTextures.isEmpty ? nil : AtlasTextures(atlasTextures)
+        self.textureBox = atlasTexture.map(AtlasTextureBox.init)
         self.backgroundRectCount = backgroundRectCount ?? rects.count
         self.gutterRectCount = gutterRectCount
         self.textGlyphCount = textGlyphCount ?? glyphs.count
@@ -133,28 +133,11 @@ public struct FrameInstances: Sendable, Equatable {
             && lhs.gutterRectCount == rhs.gutterRectCount
             && lhs.textGlyphCount == rhs.textGlyphCount
     }
-
-    @MainActor
-    func glyphBatches(in range: Range<Int>) -> [(Range<Int>, MTLTexture)] {
-        var batches: [(Range<Int>, MTLTexture)] = []
-        var start = range.lowerBound
-        while start < range.upperBound {
-            let page = glyphs[start].atlasPage
-            var end = start + 1
-            while end < range.upperBound && glyphs[end].atlasPage == page {
-                end += 1
-            }
-            batches.append((start..<end, atlasTextures[Int(page)]))
-            start = end
-        }
-        return batches
-    }
 }
 
 extension Array where Element == GlyphInstance {
-    mutating func rescalePage(_ page: Int, by uvScale: SIMD2<Float>) {
-        let targetPage = UInt32(page)
-        for index in indices where self[index].atlasPage == targetPage {
+    mutating func rescaleAllUVs(by uvScale: SIMD2<Float>) {
+        for index in indices {
             self[index] = self[index].scaledUV(by: uvScale)
         }
     }
@@ -511,9 +494,9 @@ public struct FrameInstanceBuilder {
 
         func syncAtlasGrowth(from previousGeneration: UInt64) {
             guard atlas.growthGeneration != previousGeneration else { return }
-            textGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
-            overlayBadgeGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
-            gutterGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
+            textGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
+            overlayBadgeGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
+            gutterGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
         }
 
         for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
@@ -1016,7 +999,7 @@ public struct FrameInstanceBuilder {
             backgroundRectCount: backgroundRects.count,
             gutterRectCount: gutterRects.count,
             textGlyphCount: textGlyphs.count,
-            atlasTextures: atlas.textures
+            atlasTexture: atlas.texture
         )
     }
 
