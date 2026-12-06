@@ -175,6 +175,45 @@ final class AxiomFSTests: XCTestCase {
         XCTAssertTrue(filteredIndex.allFiles.contains { $0.relativePath == "Sources/alpha/Main.swift" })
     }
 
+    func testMeasureDeepDirectoryScanWithScopedIgnoreRules() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = FileManager.default
+        var directory = root
+        var keepPaths: Set<String> = []
+        for depth in 0..<12 {
+            let blocked = directory.appending(path: "blocked", directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: blocked, withIntermediateDirectories: true)
+            try Data().write(to: blocked.appending(path: "keep.tmp"))
+            let rootRules = depth == 0 ? "*.tmp\n!blocked/keep.tmp\n" : ""
+            try (rootRules + "!keep.tmp\n/private[0-9].txt\n").write(
+                to: directory.appending(path: ".gitignore"), atomically: true, encoding: .utf8
+            )
+            for entry in 0..<40 {
+                try Data().write(to: directory.appending(path: "discard-\(entry).tmp"))
+            }
+            try Data().write(to: directory.appending(path: "private3.txt"))
+            let keep = directory.appending(path: "keep.tmp")
+            try Data().write(to: keep)
+            keepPaths.insert(String(keep.path.dropFirst(root.path.count + 1)))
+
+            directory = directory.appending(path: "nested", directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try Data().write(to: directory.appending(path: "private3.txt"))
+        keepPaths.insert(String(directory.appending(path: "private3.txt").path.dropFirst(root.path.count + 1)))
+
+        measure(metrics: [XCTClockMetric()]) {
+            do {
+                let index = try DirectoryScanner.scan(rootURL: root, additionalIgnoreRules: ["blocked/"])
+                let visible = Set(index.allFiles.filter { $0.name != ".gitignore" }.map(\.relativePath))
+                XCTAssertEqual(visible, keepPaths)
+            } catch {
+                XCTFail("Directory scan failed: \(error)")
+            }
+        }
+    }
+
     func testFileSystemWatcherDetectsFileCreationAndModification() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
