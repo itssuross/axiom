@@ -249,21 +249,42 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         self.editorTerminalSplitViewController = rightSplitVC
         self.terminalSplitItem = terminalItem
 
+        let workspaceHost = NSViewController()
+        let glassContainer = NSGlassEffectContainerView(frame: initialRect)
+        let workspaceContent = NSView(frame: glassContainer.bounds)
+        workspaceContent.autoresizingMask = [.width, .height]
+        glassContainer.contentView = workspaceContent
+        workspaceHost.view = glassContainer
+        workspaceHost.addChild(splitVC)
+        splitVC.view.translatesAutoresizingMaskIntoConstraints = false
+        workspaceContent.addSubview(splitVC.view)
+        NSLayoutConstraint.activate([
+            splitVC.view.topAnchor.constraint(equalTo: glassContainer.safeAreaLayoutGuide.topAnchor),
+            splitVC.view.leadingAnchor.constraint(equalTo: workspaceContent.leadingAnchor),
+            splitVC.view.trailingAnchor.constraint(equalTo: workspaceContent.trailingAnchor),
+            splitVC.view.bottomAnchor.constraint(equalTo: workspaceContent.bottomAnchor),
+        ])
+
         let window = NSWindow(
             contentRect: initialRect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.contentViewController = splitVC
+        window.contentViewController = workspaceHost
         window.setContentSize(Self.defaultWindowSize)
         window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
         window.tabbingMode = .preferred
         window.minSize = NSSize(width: 640, height: 360)
         window.center()
 
         super.init(window: window)
         window.delegate = self
+        let toolbar = NSToolbar(identifier: "AxiomWorkspaceToolbar")
+        toolbar.delegate = self
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
 
         splitVC.splitView.setPosition(FileTreeSidebarViewController.defaultWidth, ofDividerAt: 0)
 
@@ -1450,8 +1471,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     @objc public func toggleTheme(_ sender: Any?) {
         workspace.toggleTheme()
-        splitContainerViewController.syncAllPanes()
-        terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
     }
 
     @objc public func zoomIn(_ sender: Any?) {
@@ -2325,5 +2344,32 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         alert.messageText = title
         alert.informativeText = error.localizedDescription
         alert.runModal()
+    }
+}
+
+extension EditorWindowController: NSToolbarDelegate {
+    private static let sidebarToolbarItem = NSToolbarItem.Identifier("AxiomToggleSidebar")
+
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.sidebarToolbarItem, .flexibleSpace]
+    }
+
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.sidebarToolbarItem, .flexibleSpace]
+    }
+
+    public func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard itemIdentifier == Self.sidebarToolbarItem else { return nil }
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = "Toggle Sidebar"
+        item.toolTip = item.label
+        item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: item.label)
+        item.target = self
+        item.action = #selector(toggleSidebar(_:))
+        return item
     }
 }
