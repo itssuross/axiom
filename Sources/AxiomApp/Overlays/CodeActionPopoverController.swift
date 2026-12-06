@@ -59,7 +59,6 @@ public final class CodeActionPopoverController: NSViewController,
         emptyLabel.stringValue
     }
 
-    private let glassView = NSGlassEffectView()
     private let contentContainer = NSView()
     private let scrollView = NSScrollView()
     private let tableView = ActionTableView()
@@ -74,9 +73,6 @@ public final class CodeActionPopoverController: NSViewController,
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        let contentController = NSViewController()
-        contentController.view = view
-        popover.contentViewController = contentController
         applyTheme(currentTheme)
     }
 
@@ -86,13 +82,8 @@ public final class CodeActionPopoverController: NSViewController,
     }
 
     public override func loadView() {
-        glassView.frame = NSRect(x: 0, y: 0, width: Self.minWidth, height: Self.rowHeight + Self.verticalPadding * 2)
-        glassView.style = .regular
-        glassView.cornerRadius = 12.0
-
-        contentContainer.frame = glassView.bounds
+        contentContainer.frame = NSRect(x: 0, y: 0, width: Self.minWidth, height: Self.rowHeight + Self.verticalPadding * 2)
         contentContainer.autoresizingMask = [.width, .height]
-        glassView.contentView = contentContainer
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("CodeActionColumn"))
         column.isEditable = false
@@ -144,7 +135,7 @@ public final class CodeActionPopoverController: NSViewController,
             emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor, constant: -14),
         ])
 
-        self.view = glassView
+        self.view = contentContainer
     }
 
     public func configure(actions: [LSPCodeAction], theme: EditorTheme = .axiomDark) {
@@ -182,6 +173,9 @@ public final class CodeActionPopoverController: NSViewController,
         let clampedRect = positioningRect.intersection(positioningView.bounds)
         let anchorRect = clampedRect.isNull || clampedRect.isEmpty ? positioningRect : clampedRect
         let edge = preferredEdge ?? (positioningView.isFlipped ? .maxY : .minY)
+        if popover.contentViewController !== self {
+            popover.contentViewController = self
+        }
         popover.show(relativeTo: anchorRect, of: positioningView, preferredEdge: edge)
 
         if !actions.isEmpty, let popoverWindow = view.window {
@@ -211,6 +205,7 @@ public final class CodeActionPopoverController: NSViewController,
 
     public func dismiss() {
         guard popover.isShown else {
+            popover.contentViewController = nil
             anchorView = nil
             return
         }
@@ -222,6 +217,7 @@ public final class CodeActionPopoverController: NSViewController,
     }
 
     public func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
         restoreFocusToAnchor()
         onDismiss?()
     }
@@ -353,7 +349,6 @@ public final class CodeActionPopoverController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        glassView.applyChromeTheme(theme)
         emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
