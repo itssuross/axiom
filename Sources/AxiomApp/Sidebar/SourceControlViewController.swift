@@ -535,7 +535,7 @@ public final class SourceControlViewController: NSViewController,
         case .sectionHeader(let title, let count):
             let cell = makeSectionCellView(in: tableView)
             cell.textField?.stringValue = "\(title) (\(count))"
-            cell.textField?.textColor = Self.nsColor(currentTheme.lineNumber)
+            cell.textField?.textColor = .secondaryLabelColor
             return cell
 
         case .file(let change):
@@ -729,7 +729,6 @@ public final class SourceControlViewController: NSViewController,
     private func applyTheme(_ theme: EditorTheme) {
         let editorBg = Self.nsColor(theme.background)
         let fg = Self.nsColor(theme.foreground)
-        let muted = Self.nsColor(theme.lineNumber)
         let separator = Self.nsColor(theme.gutterSeparator)
 
         headerSeparator.layer?.backgroundColor = separator.cgColor
@@ -737,9 +736,9 @@ public final class SourceControlViewController: NSViewController,
         rightBorder.layer?.backgroundColor = separator.cgColor
 
         branchLabel.textColor = fg
-        feedbackLabel.textColor = muted
-        commitPlaceholder.textColor = muted
-        diffHeaderLabel.textColor = muted
+        feedbackLabel.textColor = .secondaryLabelColor
+        commitPlaceholder.textColor = .secondaryLabelColor
+        diffHeaderLabel.textColor = .secondaryLabelColor
 
         commitTextView.backgroundColor = editorBg
         commitTextView.textColor = fg
