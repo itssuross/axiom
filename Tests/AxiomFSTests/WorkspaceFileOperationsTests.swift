@@ -140,4 +140,38 @@ final class WorkspaceFileOperationsTests: XCTestCase {
             XCTAssertEqual(error as? WorkspaceFileOperationError, .outsideWorkspaceRoot)
         }
     }
+    func testRenameAndTrashDanglingSymlinkEntries() throws {
+        let root = try makeTempDirectory()
+        let outside = try makeTempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+
+        let fileManager = FileManager.default
+        let broken = root.appendingPathComponent("broken")
+        try fileManager.createSymbolicLink(atPath: broken.path, withDestinationPath: "missing")
+        let renamed = try WorkspaceFileOperations.renameItem(at: broken, to: "renamed", workspaceRoot: root)
+        XCTAssertThrowsError(try fileManager.destinationOfSymbolicLink(atPath: broken.path))
+        XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: renamed.path), "missing")
+        let trashed = try WorkspaceFileOperations.trashItem(at: renamed, workspaceRoot: root)
+        defer {
+            if let trashed { try? fileManager.removeItem(at: trashed) }
+        }
+        XCTAssertThrowsError(try fileManager.destinationOfSymbolicLink(atPath: renamed.path))
+        XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: XCTUnwrap(trashed).path), "missing")
+
+        let escape = root.appendingPathComponent("escape")
+        try fileManager.createSymbolicLink(at: escape, withDestinationURL: outside)
+        let outsideLink = outside.appendingPathComponent("broken")
+        try fileManager.createSymbolicLink(atPath: outsideLink.path, withDestinationPath: "missing")
+        let escapedLink = escape.appendingPathComponent("broken")
+        XCTAssertThrowsError(try WorkspaceFileOperations.renameItem(at: escapedLink, to: "renamed", workspaceRoot: root)) {
+            XCTAssertEqual($0 as? WorkspaceFileOperationError, .outsideWorkspaceRoot)
+        }
+        XCTAssertThrowsError(try WorkspaceFileOperations.trashItem(at: escapedLink, workspaceRoot: root)) {
+            XCTAssertEqual($0 as? WorkspaceFileOperationError, .outsideWorkspaceRoot)
+        }
+    }
+
 }
