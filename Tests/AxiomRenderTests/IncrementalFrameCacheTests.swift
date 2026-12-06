@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomLSP
 @testable import AxiomRender
 import AxiomSyntax
 import AxiomTerminal
@@ -8,6 +9,56 @@ import XCTest
 
 @MainActor
 final class IncrementalFrameCacheTests: XCTestCase {
+    func testInlayHintsShiftGlyphsAndHitTestsWithoutChangingBufferOffsets() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let cache = EditorFrameCache()
+        var viewport = EditorViewport(viewportSize: CGSize(width: 480, height: 160), metrics: metrics)
+        let document = TextDocument(text: "f(x)\nplain")
+        let hint = try JSONDecoder().decode(LSPInlayHint.self, from: Data(
+            #"{"position":{"line":0,"character":2},"label":"name: ","kind":2}"#.utf8
+        ))
+        let base = cache.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+        viewport.inlayHints = [0: [hint]]
+        let rendered = cache.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+        XCTAssertGreaterThan(rendered.glyphs.count, base.glyphs.count)
+        XCTAssertEqual(cache.lastRebuiltLineCount, 1)
+        let originalOffset = TextPoint(line: 0, utf8Column: 2)
+        let column = viewport.visualColumn(at: originalOffset, in: document.rope)
+        XCTAssertEqual(column, 8)
+        for visualColumn in [3, 8] {
+            let rect = viewport.screenRect(forLine: 0, columnRange: visualColumn..<(visualColumn + 1), lineCount: 2)
+            XCTAssertEqual(viewport.textPoint(at: CGPoint(x: rect.x, y: rect.y), in: document.rope), originalOffset)
+        }
+        viewport.inlayHints = [:]
+        let restored = cache.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+        XCTAssertEqual(restored, base)
+        XCTAssertEqual(cache.lastRebuiltLineCount, 1)
+    }
+
+    func testSemanticOverlayRebuildsOnlyChangedMergedLine() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let cache = EditorFrameCache()
+        let viewport = EditorViewport(viewportSize: CGSize(width: 480, height: 160), metrics: metrics)
+        let document = TextDocument(text: "someType\nmore")
+        let lexical = [0: [SyntaxToken(byteRange: 0..<8, kind: .keyword)]]
+        let semantic = [0: [SyntaxToken(byteRange: 4..<8, kind: .type)]]
+        XCTAssertEqual(SyntaxToken.overlay(semantic[0]!, on: lexical[0]!), [
+            SyntaxToken(byteRange: 0..<4, kind: .keyword),
+            SyntaxToken(byteRange: 4..<8, kind: .type),
+        ])
+        let first = cache.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas, syntaxTokens: lexical)
+        let second = cache.build(
+            document: document, viewport: viewport, theme: .axiomDark, atlas: atlas, syntaxTokens: lexical, semanticTokens: semantic
+        )
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(cache.lastRebuiltLineCount, 1)
+        XCTAssertEqual(cache.lastReusedLineCount, 1)
+    }
+
     func testEditorFrameCacheReusesUnchangedLinesOnSingleLineEditAndVerticalScroll() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
