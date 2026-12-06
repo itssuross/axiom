@@ -321,8 +321,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     @objc private func replaceAllClicked(_ sender: Any?) {
-        guard let index = projectIndex,
-              let report = currentReport,
+        guard let report = currentReport,
               report.totalMatchCount > 0
         else {
             return
@@ -337,13 +336,12 @@ public final class ProjectSearchSidebarViewController: NSViewController,
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let query = report.query
         let replacement = replaceField.stringValue
         replaceAllButton.isEnabled = false
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                _ = try ProjectSearcher.replaceAll(query: query, replacement: replacement, in: index)
+                _ = try ProjectSearcher.replaceAll(in: report, replacement: replacement)
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.onDidReplaceAll?()
