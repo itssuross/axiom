@@ -580,7 +580,7 @@ internal final class RopeNode: Sendable {
         }
     }
 
-    internal func byteOffset(forUTF16Offset offset: Int) -> Int {
+    internal func byteOffset(forUTF16Offset offset: Int, roundingUp: Bool = false) -> Int {
         precondition(offset >= 0 && offset <= summary.utf16Count, "UTF-16 offset out of bounds")
         if offset == 0 {
             return 0
@@ -614,6 +614,7 @@ internal final class RopeNode: Sendable {
                         scalarUTF16 = 2
                     }
                     if remaining < scalarUTF16 {
+                        if roundingUp { index += scalarBytes }
                         break
                     }
                     remaining -= scalarUTF16
@@ -643,7 +644,23 @@ internal final class RopeNode: Sendable {
         }
     }
 
-    private struct LeafIterator {
+    internal func byte(at offset: Int) -> UInt8 {
+        switch content {
+        case .leaf(let bytes):
+            return bytes[offset]
+        case .branch(let children):
+            var remaining = offset
+            for child in children {
+                if remaining < child.summary.byteCount {
+                    return child.byte(at: remaining)
+                }
+                remaining -= child.summary.byteCount
+            }
+            preconditionFailure("Byte offset out of bounds")
+        }
+    }
+
+    internal struct LeafIterator: Sendable {
         private var stack: [(nodes: [RopeNode], index: Int)] = []
 
         init(_ root: RopeNode) {
@@ -651,6 +668,35 @@ internal final class RopeNode: Sendable {
                 stack.append(([root], 0))
             }
         }
+
+        init(_ root: RopeNode, atLine line: Int) {
+            var node = root
+            var newlines = line
+            while case .branch(let children) = node.content {
+                var index = 0
+                while newlines > children[index].summary.newlineCount {
+                    newlines -= children[index].summary.newlineCount
+                    index += 1
+                }
+                if index + 1 < children.count {
+                    stack.append((children, index + 1))
+                }
+                node = children[index]
+            }
+            stack.append(([node], 0))
+            lineStart = 0
+            if newlines > 0, case .leaf(let bytes) = node.content {
+                for index in bytes.indices where bytes[index] == 0x0A {
+                    newlines -= 1
+                    if newlines == 0 {
+                        lineStart = index + 1
+                        break
+                    }
+                }
+            }
+        }
+
+        private(set) var lineStart = 0
 
         mutating func next() -> [UInt8]? {
             while let top = stack.popLast() {
