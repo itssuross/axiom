@@ -95,7 +95,7 @@ final class IncrementalFrameCacheTests: XCTestCase {
             renderer.renderOffscreenCursorBlinkOnly(cursorVisible: true, viewport: viewport, theme: theme)
         )
         XCTAssertTrue(renderer.lastFrameWasCursorBlinkFastPath)
-        XCTAssertEqual(renderer.lastUploadedByteCount, MemoryLayout<RectInstance>.stride)
+        XCTAssertEqual(renderer.lastUploadedByteCount, MemoryLayout<QuadInstance>.stride)
 
         let referenceRenderer = try MetalEditorRenderer(device: device, metrics: metrics)
         let fullOff = try XCTUnwrap(
