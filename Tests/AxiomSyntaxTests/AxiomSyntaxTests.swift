@@ -13,6 +13,22 @@ final class AxiomSyntaxTests: XCTestCase {
         return tokens.map { (slice(line, $0), $0.kind) }
     }
 
+    func testDeepViewportSkipsCachedLineReadsAndRevalidatesAfterEdit() {
+        var rope = Rope(String(repeating: "let value = 1\n", count: 100_000))
+        let viewport = 99_960..<100_000
+        var highlighter = SyntaxHighlighter()
+        let original = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+        XCTAssertEqual(highlighter.lastReadLineCount, 100_000)
+        XCTAssertEqual(highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift), original)
+        XCTAssertEqual(highlighter.lastReadLineCount, 0)
+
+        rope.insert("/*", atByteOffset: 0)
+        let edited = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+        var fresh = SyntaxHighlighter()
+        XCTAssertEqual(edited, fresh.tokens(forVisibleLines: viewport, in: rope, language: .swift))
+        XCTAssertNotEqual(edited, original)
+    }
+
     func testLanguageDetection() {
         XCTAssertEqual(SyntaxLanguage.detect(fileName: "main.swift"), .swift)
         XCTAssertEqual(SyntaxLanguage.detect(fileName: "Sources/Editor.SWIFT"), .swift)
