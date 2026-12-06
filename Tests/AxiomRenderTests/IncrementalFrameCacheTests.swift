@@ -161,6 +161,49 @@ final class IncrementalFrameCacheTests: XCTestCase {
         XCTAssertEqual(readPixels(initialOn), readPixels(fullOn))
     }
 
+    func testCursorBlinkFastPathRejectsStaleThemeAndRecoversAfterFullRebuild() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let renderer = try MetalEditorRenderer(device: device, metrics: metrics)
+        let document = TextDocument(text: "let value = 42\nprint(value)")
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 320, height: 160),
+            metrics: metrics,
+            showLineNumbers: true
+        )
+
+        let darkTexture = try XCTUnwrap(
+            renderer.renderOffscreen(document: document, viewport: viewport, theme: .axiomDark, cursorVisible: true)
+        )
+        XCTAssertTrue(renderer.canRenderCursorBlinkOnly(for: .axiomDark))
+        XCTAssertFalse(renderer.canRenderCursorBlinkOnly(for: .axiomLight))
+
+        let mismatched = renderer.renderOffscreenCursorBlinkOnly(
+            cursorVisible: false,
+            viewport: viewport,
+            theme: .axiomLight
+        )
+        XCTAssertNil(mismatched)
+        XCTAssertFalse(renderer.lastFrameWasCursorBlinkFastPath)
+
+        let lightTexture = try XCTUnwrap(
+            renderer.renderOffscreen(document: document, viewport: viewport, theme: .axiomLight, cursorVisible: true)
+        )
+        XCTAssertNotEqual(readPixels(darkTexture), readPixels(lightTexture))
+        XCTAssertTrue(renderer.canRenderCursorBlinkOnly(for: .axiomLight))
+        XCTAssertFalse(renderer.canRenderCursorBlinkOnly(for: .axiomDark))
+
+        let lightFastOff = try XCTUnwrap(
+            renderer.renderOffscreenCursorBlinkOnly(cursorVisible: false, viewport: viewport, theme: .axiomLight)
+        )
+        XCTAssertTrue(renderer.lastFrameWasCursorBlinkFastPath)
+        let referenceRenderer = try MetalEditorRenderer(device: device, metrics: metrics)
+        let referenceLightOff = try XCTUnwrap(
+            referenceRenderer.renderOffscreen(document: document, viewport: viewport, theme: .axiomLight, cursorVisible: false)
+        )
+        XCTAssertEqual(readPixels(lightFastOff), readPixels(referenceLightOff))
+    }
+
     func testTerminalFrameCacheReusesUnchangedRowsAndMatchesFullBuild() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
