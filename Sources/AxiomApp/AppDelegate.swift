@@ -537,6 +537,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             viewMenu.addItem(item)
         }
         viewMenu.addItem(.separator())
+        viewMenu.addItem(makeCommandMenuItem(title: "Toggle Word Wrap", action: #selector(EditorWindowController.toggleWordWrap(_:)), commandID: "view.toggleWordWrap"))
         viewMenu.addItem(makeCommandMenuItem(title: "Toggle Theme", action: #selector(EditorWindowController.toggleTheme(_:)), commandID: "view.toggleTheme"))
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeCommandMenuItem(title: "Zoom In", action: #selector(EditorWindowController.zoomIn(_:)), commandID: "view.zoomIn"))
