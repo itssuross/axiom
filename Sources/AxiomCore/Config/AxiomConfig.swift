@@ -54,7 +54,7 @@ public struct AxiomConfig: Sendable, Equatable {
         formatOnSave: Bool = false,
         trimTrailingWhitespace: Bool = false,
         insertFinalNewline: Bool = false,
-        theme: String = "auto",
+        theme: String = "axiom-dark",
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
         terminalFontSize: Double? = nil,
@@ -117,14 +117,14 @@ public struct AxiomConfig: Sendable, Equatable {
             if let value = numericDouble(appearance["line_height_multiplier"]) {
                 config.lineHeightMultiplier = clamp(value, to: 1.0...3.0)
             }
-            if let value = appearance["theme"]?.stringValue {
-                config.theme = value
-            }
-            if let value = appearance["light_theme"]?.stringValue {
-                config.lightTheme = value
-            }
-            if let value = appearance["dark_theme"]?.stringValue {
-                config.darkTheme = value
+            let lightTheme = appearance["light_theme"]?.stringValue
+            let darkTheme = appearance["dark_theme"]?.stringValue
+            if let lightTheme { config.lightTheme = lightTheme }
+            if let darkTheme { config.darkTheme = darkTheme }
+            if let explicitTheme = appearance["theme"]?.stringValue {
+                config.theme = explicitTheme
+            } else if lightTheme != nil || darkTheme != nil {
+                config.theme = "auto"
             }
         }
 
