@@ -26,6 +26,7 @@ public final class EditorPaneViewController: NSViewController {
     public var onCloseTab: ((UUID, Int) -> Void)?
     public var onSelectionChanged: ((EditorPaneViewController) -> Void)?
     public var onTextEdited: ((EditorPaneViewController) -> Void)?
+    var onSignatureInput: ((EditorPaneViewController, String) -> Void)?
     public var onRequestCompletion: ((EditorPaneViewController) -> Void)?
     public var onRequestHover: ((EditorPaneViewController) -> Void)?
     public var onRequestDefinition: ((EditorPaneViewController) -> Void)?
@@ -688,6 +689,11 @@ public final class EditorPaneViewController: NSViewController {
         target.onDidBecomeFirstResponder = { [weak self] in
             guard let self else { return }
             self.onRequestFocus?(self.paneID)
+        }
+        target.intelligenceWorkspace = workspace
+        target.onSignatureInput = { [weak self] input in
+            guard let self else { return }
+            self.onSignatureInput?(self, input)
         }
         target.onSelectionChanged = { [weak self] in
             guard let self else { return }
