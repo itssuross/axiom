@@ -73,58 +73,21 @@ public struct SyntaxHighlighter: Sendable {
             return [:]
         }
 
-        if cachedLines.count > lineCount {
-            cachedLines.removeLast(cachedLines.count - lineCount)
+        if let previous = cachedRope, !cachedLines.isEmpty, !previous.sharesStorage(with: rope) {
+            revalidate(in: rope, previous: previous, through: clampedUpper)
         }
 
-        let unchanged = cachedRope?.sharesStorage(with: rope) == true
-        let prefix = unchanged ? cachedLines.count : cachedRope?.sharedPrefixLineCount(with: rope) ?? 0
-        let start = min(prefix, cachedLines.count, clampedUpper)
-        if !unchanged, cachedLines.count > clampedUpper {
-            cachedLines.removeLast(cachedLines.count - clampedUpper)
-        }
-        var state = start == 0 ? .initial : cachedLines[start - 1].outgoingState
-        var lexed = 0
-
-        for lineIndex in start..<clampedUpper {
-            lastReadLineCount += 1
-            let lineText = rope.line(at: lineIndex)
-
-            if lineIndex < cachedLines.count {
-                let cached = cachedLines[lineIndex]
-                if cached.lineText.utf8.count == lineText.utf8.count
-                    && cached.lineText.utf8.elementsEqual(lineText.utf8)
-                    && cached.incomingState == state
-                {
-                    state = cached.outgoingState
-                    continue
-                }
-                let result = Self.scanLine(lineText, language: language, state: state)
-                cachedLines[lineIndex] = CachedLine(
-                    lineText: lineText,
-                    incomingState: state,
-                    outgoingState: result.nextState,
-                    tokens: result.tokens
-                )
-                state = result.nextState
-                lexed += 1
-            } else {
-                let result = Self.scanLine(lineText, language: language, state: state)
-                cachedLines.append(
-                    CachedLine(
-                        lineText: lineText,
-                        incomingState: state,
-                        outgoingState: result.nextState,
-                        tokens: result.tokens
-                    )
-                )
-                state = result.nextState
-                lexed += 1
+        if cachedLines.count < clampedUpper {
+            let range = cachedLines.count..<clampedUpper
+            var state = cachedLines.last?.outgoingState ?? .initial
+            for text in rope.lines(in: range) {
+                lastReadLineCount += 1
+                let line = lex(text, incomingState: state)
+                cachedLines.append(line)
+                state = line.outgoingState
             }
         }
-
         cachedRope = rope
-        lastLexedLineCount = lexed
 
         var result: [Int: [SyntaxToken]] = [:]
         result.reserveCapacity(clampedUpper - clampedLower)
@@ -133,4 +96,47 @@ public struct SyntaxHighlighter: Sendable {
         }
         return result
     }
+
+    private mutating func revalidate(in rope: Rope, previous: Rope, through upper: Int) {
+        let start = min(previous.sharedPrefixLineCount(with: rope), cachedLines.count)
+        let suffixStart = rope.lineCount - previous.sharedSuffixLineCount(with: rope)
+        let lineDelta = rope.lineCount - previous.lineCount
+        let end = max(start, upper)
+        var texts = rope.lines(in: start..<end)
+        var state = start == 0 ? .initial : cachedLines[start - 1].outgoingState
+        var replacements: [CachedLine] = []
+
+        for index in start...end {
+            let inSuffix = index >= suffixStart
+            let oldIndex = inSuffix ? index - lineDelta : index
+            let cached = cachedLines.indices.contains(oldIndex) ? cachedLines[oldIndex] : nil
+            if inSuffix, let cached, cached.incomingState == state {
+                cachedLines.replaceSubrange(start..<oldIndex, with: replacements)
+                return
+            }
+            guard let text = texts.next() else { break }
+            lastReadLineCount += 1
+            let line: CachedLine
+            if let cached, cached.incomingState == state, cached.lineText.utf8.elementsEqual(text.utf8) {
+                line = cached
+            } else {
+                line = lex(text, incomingState: state)
+            }
+            replacements.append(line)
+            state = line.outgoingState
+        }
+        cachedLines.replaceSubrange(start..., with: replacements)
+    }
+
+    private mutating func lex(_ text: String, incomingState: LineLexerState) -> CachedLine {
+        let result = Self.scanLine(text, language: cachedLanguage, state: incomingState)
+        lastLexedLineCount += 1
+        return CachedLine(
+            lineText: text,
+            incomingState: incomingState,
+            outgoingState: result.nextState,
+            tokens: result.tokens
+        )
+    }
+
 }
