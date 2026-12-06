@@ -21,7 +21,6 @@ public final class RenameSymbolPopoverController: NSViewController,
         popover.isShown
     }
 
-    private let glassView = NSGlassEffectView()
     private let contentContainer = NSView()
     private let headerLabel = NSTextField(labelWithString: "Rename Symbol")
     private var currentTheme: EditorTheme = .axiomDark
@@ -34,9 +33,6 @@ public final class RenameSymbolPopoverController: NSViewController,
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        let contentController = NSViewController()
-        contentController.view = view
-        popover.contentViewController = contentController
         applyTheme(currentTheme)
     }
 
@@ -46,13 +42,8 @@ public final class RenameSymbolPopoverController: NSViewController,
     }
 
     public override func loadView() {
-        glassView.frame = NSRect(origin: .zero, size: Self.popoverSize)
-        glassView.style = .regular
-        glassView.cornerRadius = 12.0
-
-        contentContainer.frame = glassView.bounds
+        contentContainer.frame = NSRect(origin: .zero, size: Self.popoverSize)
         contentContainer.autoresizingMask = [.width, .height]
-        glassView.contentView = contentContainer
 
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         headerLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
@@ -80,7 +71,7 @@ public final class RenameSymbolPopoverController: NSViewController,
 
         preferredContentSize = Self.popoverSize
         popover.contentSize = Self.popoverSize
-        self.view = glassView
+        self.view = contentContainer
     }
 
     public func configure(initialName: String, theme: EditorTheme = .axiomDark) {
@@ -105,6 +96,9 @@ public final class RenameSymbolPopoverController: NSViewController,
         let clampedRect = positioningRect.intersection(positioningView.bounds)
         let anchorRect = clampedRect.isNull || clampedRect.isEmpty ? positioningRect : clampedRect
         let edge = preferredEdge ?? (positioningView.isFlipped ? .maxY : .minY)
+        if popover.contentViewController !== self {
+            popover.contentViewController = self
+        }
         popover.show(relativeTo: anchorRect, of: positioningView, preferredEdge: edge)
 
         if let popoverWindow = view.window {
@@ -122,6 +116,7 @@ public final class RenameSymbolPopoverController: NSViewController,
 
     public func dismiss() {
         guard popover.isShown else {
+            popover.contentViewController = nil
             anchorView = nil
             return
         }
@@ -133,6 +128,7 @@ public final class RenameSymbolPopoverController: NSViewController,
     }
 
     public func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
         restoreFocusToAnchor()
         onDismiss?()
     }
@@ -169,17 +165,7 @@ public final class RenameSymbolPopoverController: NSViewController,
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        glassView.applyChromeTheme(theme)
         headerLabel.textColor = .secondaryLabelColor
-    }
-
-    private static func nsColor(_ color: RGBAColor) -> NSColor {
-        NSColor(
-            srgbRed: CGFloat(color.r),
-            green: CGFloat(color.g),
-            blue: CGFloat(color.b),
-            alpha: CGFloat(color.a)
-        )
     }
 }
 
