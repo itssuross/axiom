@@ -1,26 +1,27 @@
-# Getting Started with Axiom v1.3.0
+# Getting Started with Axiom v1.3.1
 
 ## Requirements
 
 - macOS 26 (Tahoe) or later
 - Apple Silicon (`arm64`)
-- Swift 6.4 or later
+- Swift 6.4 or later for source builds
 
 Axiom uses Apple system frameworks and has zero third-party dependencies.
 
 ## Homebrew
 
-Homebrew builds Axiom from source using Xcode 27 or later. With Homebrew 7 or
-later, run `brew trust --formula itssuross/tap/axiom` before installing.
-
 ```sh
-brew install itssuross/tap/axiom
+brew tap itssuross/tap
+brew install --cask axiom
 ```
 
-Run `axiom` from the terminal, or open the installed app bundle.
+With Homebrew 7 or later, run `brew trust --cask itssuross/tap/axiom` after tapping and before installing. If you installed an earlier version with the formula, run `brew uninstall --formula axiom` before installing the cask.
+
+Homebrew installs the prebuilt app at `/Applications/Axiom.app` and links `axiom` into Homebrew's bin directory on your PATH. Open Axiom from Applications or run `axiom` in a terminal. Check the installed version with:
 
 ```sh
-open "$(brew --prefix axiom)/Axiom.app"
+axiom --version
+# Axiom 1.3.1
 ```
 
 ## Build, Test, and Bundle
@@ -34,7 +35,7 @@ swift test
 ./build/axiom --version
 ```
 
-The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.3.0` and exits with status `0`.
+The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.3.1` and exits with status `0`.
 
 ## Open Axiom
 
