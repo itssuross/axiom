@@ -1,4 +1,4 @@
-import AxiomTerminal
+@testable import AxiomTerminal
 import Darwin
 import Foundation
 import XCTest
@@ -290,6 +290,32 @@ final class AxiomTerminalTests: XCTestCase {
         XCTAssertTrue(grid.cursor.isVisible)
     }
 
+    func testParserCancelsOSCTitleAcrossFeeds() {
+        for cancel: UInt8 in [0x18, 0x1A] {
+            for beforeStringTerminator in [false, true] {
+                var grid = TerminalGrid(columns: 20, rows: 2)
+                var parser = ANSIVTParser()
+                parser.feed(Data("\u{1B}]2;Original\u{07}".utf8), into: &grid)
+                parser.feed(Data("\u{1B}]2;scratch".utf8), into: &grid)
+                if beforeStringTerminator {
+                    parser.feed(Data([0x1B]), into: &grid)
+                }
+                parser.feed(Data([cancel]), into: &grid)
+                parser.feed(Data("OK".utf8), into: &grid)
+                XCTAssertEqual(parser.title, "Original")
+                XCTAssertEqual(rowText(grid.visibleRow(0)), "OK")
+            }
+        }
+    }
+
+    func testParserRepliesToStandardAndDECCursorPositionQueries() {
+        var grid = TerminalGrid(columns: 20, rows: 6)
+        var parser = ANSIVTParser()
+        parser.feed(Data("\u{1B}[3;5H".utf8), into: &grid)
+        XCTAssertEqual(parser.feed(Data("\u{1B}[?6n".utf8), into: &grid), Data("\u{1B}[?3;5R".utf8))
+        XCTAssertEqual(parser.feed(Data("\u{1B}[6n".utf8), into: &grid), Data("\u{1B}[3;5R".utf8))
+    }
+
     func testParserConsumesControlStringsAndIntermediateEscapesAcrossFeeds() {
         var grid = TerminalGrid(columns: 20, rows: 2)
         var parser = ANSIVTParser()
@@ -384,6 +410,20 @@ final class AxiomTerminalTests: XCTestCase {
         )
         XCTAssertEqual(box.exitCode, 0)
         session.terminate()
+    }
+
+    func testPTYStartsChildWithSizeSetDuringStartup() throws {
+        let session = PTYSession(columns: 80, rows: 24, executable: "/bin/stty", arguments: ["size"])
+        let exited = expectation(description: "stty reports the starting window size")
+        session.onExit = { _ in exited.fulfill() }
+        try session.start {
+            session.resize(columns: 100, rows: 30)
+        }
+        wait(for: [exited], timeout: 5)
+        let snapshot = session.snapshot()
+        XCTAssertEqual(snapshot.rows, 30)
+        XCTAssertEqual(snapshot.columns, 100)
+        XCTAssertEqual(rowText(snapshot.cells[0]), "30 100")
     }
 
     func testPTYSessionResizeAndCleanTermination() throws {
