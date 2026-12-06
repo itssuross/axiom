@@ -19,8 +19,10 @@ cp -f "$ROOT_DIR/.build/release/AxiomApp" "$MACOS_DIR/axiom"
 chmod +x "$MACOS_DIR/axiom"
 
 ICONSET="$STAGING_DIR/AppIcon.iconset"
+XCASSETS="$STAGING_DIR/Assets.xcassets"
+APPICONSET="$XCASSETS/AppIcon.appiconset"
 ICON_MASTER="$STAGING_DIR/AppIcon.png"
-mkdir "$ICONSET"
+mkdir -p "$ICONSET" "$APPICONSET"
 
 swift -warnings-as-errors - "$ROOT_DIR/assets/AppIcon.png" "$ICON_MASTER" <<'SWIFT'
 import CoreGraphics
@@ -48,21 +50,31 @@ guard let source = CGImageSourceCreateWithURL(input as CFURL, nil),
 else { throw IconError.invalidImage }
 
 pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-var left = image.width
-var top = image.height
-var right = 0
-var bottom = 0
+let opaqueAlphaThreshold: UInt8 = 200
+let minSpan = max(1, min(image.width, image.height) / 64)
+var rowCounts = [Int](repeating: 0, count: image.height)
+var colCounts = [Int](repeating: 0, count: image.width)
 for y in 0..<image.height {
-    for x in 0..<image.width where data[y * pixels.bytesPerRow + x * 4 + 3] != 0 {
-        left = min(left, x)
-        top = min(top, y)
-        right = max(right, x + 1)
-        bottom = max(bottom, y + 1)
+    let rowOffset = y * pixels.bytesPerRow
+    for x in 0..<image.width where data[rowOffset + x * 4 + 3] >= opaqueAlphaThreshold {
+        rowCounts[y] += 1
+        colCounts[x] += 1
     }
 }
 
-guard left < right, top < bottom,
-      let trimmed = image.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)),
+guard let rawLeft = colCounts.firstIndex(where: { $0 >= minSpan }),
+      let rawRightIndex = colCounts.lastIndex(where: { $0 >= minSpan }),
+      let rawTop = rowCounts.firstIndex(where: { $0 >= minSpan }),
+      let rawBottomIndex = rowCounts.lastIndex(where: { $0 >= minSpan })
+else { throw IconError.invalidImage }
+
+let rawWidth = rawRightIndex - rawLeft + 1
+let rawHeight = rawBottomIndex - rawTop + 1
+let side = min(max(rawWidth, rawHeight), min(image.width, image.height))
+let cropX = min(max(0, rawLeft - (side - rawWidth) / 2), image.width - side)
+let cropY = min(max(0, rawTop - (side - rawHeight) / 2), image.height - side)
+
+guard let trimmed = image.cropping(to: CGRect(x: cropX, y: cropY, width: side, height: side)),
       let canvas = CGContext(
           data: nil, width: 1024, height: 1024, bitsPerComponent: 8,
           bytesPerRow: 0, space: colorSpace, bitmapInfo: bitmapInfo
@@ -71,7 +83,7 @@ else { throw IconError.invalidImage }
 
 canvas.clear(CGRect(x: 0, y: 0, width: 1024, height: 1024))
 canvas.interpolationQuality = .high
-canvas.draw(trimmed, in: CGRect(x: 100, y: 100, width: 824, height: 824))
+canvas.draw(trimmed, in: CGRect(x: 0, y: 0, width: 1024, height: 1024))
 guard let icon = canvas.makeImage(),
       let destination = CGImageDestinationCreateWithURL(output as CFURL, UTType.png.identifier as CFString, 1, nil)
 else { throw IconError.encodingFailed }
@@ -82,9 +94,49 @@ SWIFT
 
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$ICON_MASTER" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    cp "$ICONSET/icon_${size}x${size}.png" "$APPICONSET/icon_${size}x${size}.png"
     retina_size=$((size * 2))
     sips -z "$retina_size" "$retina_size" "$ICON_MASTER" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+    cp "$ICONSET/icon_${size}x${size}@2x.png" "$APPICONSET/icon_${size}x${size}@2x.png"
 done
+
+cat > "$XCASSETS/Contents.json" <<'JSON'
+{
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
+JSON
+
+cat > "$APPICONSET/Contents.json" <<'JSON'
+{
+  "images" : [
+    { "filename" : "icon_16x16.png", "idiom" : "mac", "scale" : "1x", "size" : "16x16" },
+    { "filename" : "icon_16x16@2x.png", "idiom" : "mac", "scale" : "2x", "size" : "16x16" },
+    { "filename" : "icon_32x32.png", "idiom" : "mac", "scale" : "1x", "size" : "32x32" },
+    { "filename" : "icon_32x32@2x.png", "idiom" : "mac", "scale" : "2x", "size" : "32x32" },
+    { "filename" : "icon_128x128.png", "idiom" : "mac", "scale" : "1x", "size" : "128x128" },
+    { "filename" : "icon_128x128@2x.png", "idiom" : "mac", "scale" : "2x", "size" : "128x128" },
+    { "filename" : "icon_256x256.png", "idiom" : "mac", "scale" : "1x", "size" : "256x256" },
+    { "filename" : "icon_256x256@2x.png", "idiom" : "mac", "scale" : "2x", "size" : "256x256" },
+    { "filename" : "icon_512x512.png", "idiom" : "mac", "scale" : "1x", "size" : "512x512" },
+    { "filename" : "icon_512x512@2x.png", "idiom" : "mac", "scale" : "2x", "size" : "512x512" }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
+JSON
+
+xcrun actool "$XCASSETS" \
+    --compile "$RESOURCES_DIR" \
+    --platform macosx \
+    --minimum-deployment-target 26.0 \
+    --app-icon AppIcon \
+    --output-partial-info-plist "$STAGING_DIR/assetcatalog_generated_info.plist" >/dev/null
+
 iconutil -c icns "$ICONSET" -o "$RESOURCES_DIR/AppIcon.icns"
 
 shopt -s nullglob
@@ -113,6 +165,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <key>CFBundleExecutable</key>
     <string>axiom</string>
     <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.itssuross.axiom</string>
