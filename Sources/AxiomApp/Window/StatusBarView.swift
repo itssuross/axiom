@@ -27,12 +27,13 @@ public final class StatusBarView: NSView {
         self.themeLabel = Self.makeLabel(alignment: .right)
 
         super.init(frame: frameRect)
-        glassView.translatesAutoresizingMaskIntoConstraints = false
+        glassView.frame = bounds
+        glassView.autoresizingMask = [.width, .height]
         addSubview(glassView)
         let content = NSView()
         content.autoresizingMask = [.width, .height]
         glassView.contentView = content
-        let cornerSafeArea = layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+        let cornerSafeArea = content.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
 
         gitBranchLabel.isHidden = true
         gitBranchLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
@@ -49,6 +50,7 @@ public final class StatusBarView: NSView {
         leftStack.spacing = 10
         leftStack.translatesAutoresizingMaskIntoConstraints = false
         leftStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leftStack.setVisibilityPriority(.detachOnlyIfNecessary, for: gitBranchLabel)
         content.addSubview(leftStack)
 
         diagnosticsLabel.isHidden = true
@@ -68,24 +70,21 @@ public final class StatusBarView: NSView {
         for label in [diagnosticsLabel, cursorLabel, indentationLabel, encodingLabel, themeLabel] {
             label.lineBreakMode = .byTruncatingTail
         }
-        themeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rightStack.setVisibilityPriority(.init(rawValue: 850), for: themeLabel)
+        rightStack.setVisibilityPriority(.init(rawValue: 875), for: encodingLabel)
+        rightStack.setVisibilityPriority(.detachOnlyIfNecessary, for: indentationLabel)
         rightStack.setContentHuggingPriority(.required, for: .horizontal)
         content.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
 
-            glassView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            glassView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            glassView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
-            glassView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
             leftStack.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor, constant: 12),
-            leftStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            leftStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
             rightStack.trailingAnchor.constraint(equalTo: cornerSafeArea.trailingAnchor, constant: -12),
-            rightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            rightStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
         ])
     }
 
