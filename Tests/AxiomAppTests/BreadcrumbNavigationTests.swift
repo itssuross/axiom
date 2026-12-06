@@ -156,4 +156,89 @@ final class BreadcrumbNavigationTests: XCTestCase {
         XCTAssertTrue(pane.documentSymbols.isEmpty)
         XCTAssertEqual(pane.breadcrumbBarView.displayedSegments.map(\.title), ["Sample.swift"])
     }
+
+    func testCaretMovesSkipTabBarRebuildLargeMenusBoundItemsAndNarrowPaneRevealsTrailingSymbol() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "axiom-breadcrumb-perf-\(UUID().uuidString)")
+        let deepDir = root
+            .appending(path: "Packages")
+            .appending(path: "CoreEngine")
+            .appending(path: "Implementation")
+            .appending(path: "Subsystems")
+        try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileURL = deepDir.appending(path: "VeryLongModuleControllerFile.swift")
+        let source = """
+        struct VeryLongOuterContainerTypeName {
+            func deeplyNestedActiveSymbolMethodName() {
+                let alpha = 1
+                let beta = 2
+            }
+        }
+        """
+        try source.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let workspace = WorkspaceController(config: .default)
+        try workspace.openDirectory(url: root)
+        try workspace.openFile(url: fileURL)
+
+        let windowController = EditorWindowController(workspace: workspace)
+        windowController.suppressWelcomeView = true
+        defer { windowController.window?.close() }
+        let pane = try XCTUnwrap(windowController.activePaneViewController)
+
+        var symbols: [LSPDocumentSymbol] = [
+            LSPDocumentSymbol(
+                name: "VeryLongOuterContainerTypeName",
+                kind: .struct,
+                range: LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 5, character: 1)),
+                selectionRange: LSPRange(start: LSPPosition(line: 0, character: 7), end: LSPPosition(line: 0, character: 37)),
+                depth: 0
+            ),
+            LSPDocumentSymbol(
+                name: "deeplyNestedActiveSymbolMethodName",
+                kind: .method,
+                range: LSPRange(start: LSPPosition(line: 1, character: 4), end: LSPPosition(line: 4, character: 5)),
+                selectionRange: LSPRange(start: LSPPosition(line: 1, character: 9), end: LSPPosition(line: 1, character: 43)),
+                containerName: "VeryLongOuterContainerTypeName",
+                depth: 1
+            ),
+        ]
+        for i in 0..<260 {
+            let line = 10 + i
+            symbols.append(LSPDocumentSymbol(
+                name: "Symbol\(i)",
+                kind: .function,
+                range: LSPRange(start: LSPPosition(line: line, character: 0), end: LSPPosition(line: line, character: 12)),
+                selectionRange: LSPRange(start: LSPPosition(line: line, character: 5), end: LSPPosition(line: line, character: 10)),
+                depth: 0
+            ))
+        }
+
+        let version = workspace.documentVersion(for: fileURL)
+        XCTAssertTrue(pane.applyDocumentSymbols(symbols, for: fileURL, version: version))
+
+        let baselineTabRebuilds = pane.tabBarView.rebuildCount
+        for line in 2...3 {
+            let offset = pane.editorView.controller.document.rope.byteOffset(for: TextPoint(line: line, utf8Column: 8))
+            pane.editorView.controller.document.selections = .caret(at: offset)
+            pane.syncMetadata()
+        }
+        XCTAssertEqual(pane.tabBarView.rebuildCount, baselineTabRebuilds)
+
+        pane.breadcrumbBarView.frame = NSRect(x: 0, y: 0, width: 220, height: BreadcrumbBarView.height)
+        pane.breadcrumbBarView.layoutSubtreeIfNeeded()
+        let lastFrame = try XCTUnwrap(pane.breadcrumbBarView.lastSegmentFrame)
+        let visibleRect = pane.breadcrumbBarView.visibleBreadcrumbRect
+        XCTAssertGreaterThan(visibleRect.minX, 0)
+        XCTAssertTrue(visibleRect.intersects(lastFrame))
+        XCTAssertLessThanOrEqual(lastFrame.maxX, visibleRect.maxX + 1.0)
+
+        let fileIndex = try XCTUnwrap(
+            pane.breadcrumbBarView.displayedSegments.firstIndex { $0.title == "VeryLongModuleControllerFile.swift" }
+        )
+        let menuItems = pane.breadcrumbBarView.menuItems(forSegmentAt: fileIndex)
+        XCTAssertTrue(menuItems.contains { !$0.isEnabled && $0.title.contains("more") })
+        XCTAssertLessThanOrEqual(menuItems.count, BreadcrumbBarView.maxMenuItems + 10)
+    }
 }
