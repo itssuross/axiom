@@ -211,7 +211,6 @@ public final class SymbolPalettePanelController: NSViewController,
         self.mode = mode
         self.workspaceManager = workspaceManager
         self.workspaceRootURL = workspaceRootURL
-        self.currentTheme = theme
         applyTheme(theme)
 
         searchField.stringValue = ""
@@ -573,12 +572,13 @@ public final class SymbolPalettePanelController: NSViewController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
-        glassView.tintColor = Self.nsColor(theme.background)
+        glassView.applyChromeTheme(theme)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
