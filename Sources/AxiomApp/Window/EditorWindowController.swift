@@ -2349,30 +2349,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private static func lspPosition(forPrimaryCaretIn document: TextDocument) -> LSPPosition {
-        let rope = document.rope
-        let head = min(max(document.selections.primary.head, 0), rope.byteCount)
-        let point = rope.point(forByteOffset: head)
-        let lineText = rope.line(at: point.line)
-        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
-        let utf16Col = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self).utf16.count
-        return LSPPosition(line: point.line, character: utf16Col)
+        WorkspaceController.lspPosition(forByteOffset: document.selections.primary.head, in: document.rope)
     }
 
     private static func textPoint(for position: LSPPosition, in rope: Rope) -> TextPoint {
-        let lineCount = max(1, rope.lineCount)
-        let line = max(0, min(lineCount - 1, position.line))
-        let lineText = rope.line(at: line)
-        let targetUTF16 = max(0, position.character)
-        var utf16Count = 0
-        var utf8Offset = 0
-        for scalar in lineText.unicodeScalars {
-            if utf16Count >= targetUTF16 {
-                break
-            }
-            utf16Count += scalar.utf16.count
-            utf8Offset += scalar.utf8.count
-        }
-        return TextPoint(line: line, utf8Column: utf8Offset)
+        rope.point(forByteOffset: WorkspaceController.byteOffset(for: position, in: rope))
     }
 
     public func showLineDiagnosticsAtCaret() {
