@@ -159,6 +159,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         metalLayer.device = renderer?.device ?? MTLCreateSystemDefaultDevice()
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = true
         metalLayer.displaySyncEnabled = true
         metalLayer.contentsScale = window?.backingScaleFactor ?? 2.0
         return metalLayer
