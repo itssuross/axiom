@@ -234,6 +234,49 @@ final class DiagnosticAndHunkNavigationTests: XCTestCase {
         XCTAssertEqual(pane.editorView.diagnostics(onLine: 0).count, 2)
     }
 
+    func testInlineDiagnosticHitRectClipsAtGutterAndSupportsLongLinesAndWideText() throws {
+        let workspace = WorkspaceController(config: .default)
+        let longLine = String(repeating: "a", count: 160)
+        let editor = makeEditor(in: workspace, text: "let x = 1\n\(longLine)\nlet y = 2")
+        editor.frame = NSRect(x: 0, y: 0, width: 380, height: 220)
+        editor.layout()
+
+        editor.diagnostics = [
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 4), end: LSPPosition(line: 0, character: 5)),
+                severity: .warning,
+                message: "Short line warning message"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 1, character: 10), end: LSPPosition(line: 1, character: 12)),
+                severity: .error,
+                message: "Long line error"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 2, character: 4), end: LSPPosition(line: 2, character: 5)),
+                severity: .error,
+                message: "漢字🚀寬字元"
+            ),
+        ]
+
+        let gutterWidth = editor.viewport.gutterWidth(lineCount: 3)
+        let longLineRect = try XCTUnwrap(editor.inlineDiagnosticRect(forLine: 1))
+        XCTAssertGreaterThanOrEqual(longLineRect.minX, gutterWidth)
+        XCTAssertLessThan(longLineRect.maxX, editor.bounds.width)
+
+        let wideRect = try XCTUnwrap(editor.inlineDiagnosticRect(forLine: 2))
+        XCTAssertGreaterThan(wideRect.width, CGFloat("漢字🚀寬字元".count) * editor.viewport.metrics.cellWidthPoints)
+
+        let horizontal = try XCTUnwrap(editor.subviews.compactMap { $0 as? NSScroller }
+            .first { $0.bounds.width > $0.bounds.height })
+        horizontal.doubleValue = 0.25
+        XCTAssertTrue(horizontal.sendAction(horizontal.action, to: horizontal.target))
+        if let scrolledRect = editor.inlineDiagnosticRect(forLine: 0) {
+            XCTAssertGreaterThanOrEqual(scrolledRect.minX, gutterWidth)
+            XCTAssertFalse(scrolledRect.contains(NSPoint(x: gutterWidth * 0.5, y: scrolledRect.midY)))
+        }
+    }
+
     private func press(
         _ key: String,
         characters: String? = nil,
