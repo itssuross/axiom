@@ -130,6 +130,10 @@ public struct Rope: Sendable, Equatable {
         root.byteOffset(forUTF16Offset: offset)
     }
 
+    public func sharesStorage(with other: Rope) -> Bool {
+        root === other.root
+    }
+
     public static func == (lhs: Rope, rhs: Rope) -> Bool {
         RopeNode.contentEquals(lhs.root, rhs.root)
     }
