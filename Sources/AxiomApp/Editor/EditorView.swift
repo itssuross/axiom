@@ -134,9 +134,11 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private var blinkTimer: Timer?
     private var needsRender: Bool = false
     private var preferImmediatePresentation: Bool = false
+    private var pendingCursorBlinkOnly: Bool = false
 
     internal var isCursorVisible: Bool { cursorVisible }
     internal var isCursorBlinkActive: Bool { blinkTimer?.isValid == true }
+    internal var lastRenderUsedCursorBlinkFastPath: Bool { renderer?.lastFrameWasCursorBlinkFastPath ?? false }
     internal var hasPendingRender: Bool { needsRender }
     internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
     internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
@@ -336,8 +338,23 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func requestRender(immediatePresentation: Bool) {
+        pendingCursorBlinkOnly = false
         if immediatePresentation {
             preferImmediatePresentation = true
+        }
+        needsRender = true
+        guard canRender else {
+            displayLinkPacer?.pause()
+            return
+        }
+        ensureDisplayLink()?.requestFrame()
+    }
+
+    private func requestCursorBlinkRender() {
+        if !needsRender, renderer?.canRenderCursorBlinkOnly == true {
+            pendingCursorBlinkOnly = true
+        } else {
+            pendingCursorBlinkOnly = false
         }
         needsRender = true
         guard canRender else {
@@ -630,12 +647,28 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func render(to drawable: CAMetalDrawable, presentationTimestamp: CFTimeInterval?) {
-        updateScrollbars()
         guard let renderer else {
             return
         }
+        let cursorBlinkOnly = pendingCursorBlinkOnly
+        pendingCursorBlinkOnly = false
         needsRender = false
         preferImmediatePresentation = false
+
+        if cursorBlinkOnly,
+           renderer.renderCursorBlinkOnly(
+               cursorVisible: cursorVisible,
+               viewportSize: viewport.viewportSize,
+               theme: controller.theme,
+               to: drawable,
+               presentationTimestamp: presentationTimestamp
+           )
+        {
+            renderedFrameCount += 1
+            return
+        }
+
+        updateScrollbars()
 
         let visibleRange = viewport.visibleLineRange(lineCount: controller.document.rope.lineCount)
         let syntaxTokens = highlighter.tokens(
@@ -684,7 +717,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                     return
                 }
                 self.cursorVisible.toggle()
-                self.requestRender()
+                self.requestCursorBlinkRender()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
