@@ -144,6 +144,7 @@ public actor LSPClient {
                     ]),
                     "publishDiagnostics": .object([
                         "relatedInformation": .bool(false),
+                        "versionSupport": .bool(true),
                     ]),
                     "completion": .object([
                         "completionItem": .object([
