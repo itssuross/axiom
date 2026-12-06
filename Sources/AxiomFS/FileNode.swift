@@ -55,4 +55,28 @@ public struct ProjectIndex: Sendable, Equatable {
         self.rootNode = rootNode
         self.allFiles = allFiles
     }
+
+    public func files(inDirectory directoryURL: URL) -> [URL]? {
+        let root = rootURL.standardizedFileURL
+        let target = directoryURL.standardizedFileURL
+        let rootPath = root.path.hasSuffix("/") ? String(root.path.dropLast()) : root.path
+        let targetPath = target.path.hasSuffix("/") ? String(target.path.dropLast()) : target.path
+
+        var current = rootNode
+        if targetPath != rootPath {
+            let prefix = rootPath + "/"
+            guard targetPath.hasPrefix(prefix) else { return nil }
+            let relative = targetPath.dropFirst(prefix.count)
+            for component in relative.split(separator: "/") {
+                let name = String(component)
+                guard let next = current.children.first(where: { $0.kind == .directory && $0.name == name }) else {
+                    return nil
+                }
+                current = next
+            }
+        }
+
+        let files = current.children.compactMap { $0.kind != .directory ? $0.url : nil }
+        return files.isEmpty ? nil : files
+    }
 }
