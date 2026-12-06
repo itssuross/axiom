@@ -1668,6 +1668,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         paneVC.onEditorStateChanged = { [weak self] _ in
             self?.syncWindowMetadata()
         }
+        paneVC.onSelectBreadcrumbFile = { [weak self] pane, url in
+            guard let self else { return }
+            self.workspace.focusPane(id: pane.paneID)
+            self.openFile(at: url)
+        }
         paneVC.onSelectionChanged = { [weak self] changedPane in
             guard let self else { return }
             guard changedPane.paneID == self.workspace.activePaneID else { return }
@@ -1685,6 +1690,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             let editedController = editedPane.editorView.controller
             if let url = editedController.fileURL {
                 self.workspace.notifyDocumentChanged(url: url, text: editedController.document.rope.toString())
+                editedPane.refreshDocumentSymbols(debounceMilliseconds: 180)
             }
             guard editedPane.paneID == self.workspace.activePaneID else { return }
             self.hoverPopoverController.dismiss()
