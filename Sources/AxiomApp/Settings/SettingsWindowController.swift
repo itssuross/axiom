@@ -526,8 +526,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     private func syncControls(with config: AxiomConfig) {
         let themes = availableThemeNames()
         themePopUp.removeAllItems()
-        themePopUp.addItems(withTitles: themes)
-        themePopUp.selectItem(withTitle: config.theme)
+        themePopUp.addItems(withTitles: ["auto"] + themes.filter { $0 != "auto" })
+        themePopUp.item(at: 0)?.toolTip = "Follow macOS appearance"
+        themePopUp.selectItem(withTitle: config.theme.isEmpty ? "auto" : config.theme)
 
         if let modeIndex = Self.sessionModes.firstIndex(where: { $0.mode == config.restoreSession }) {
             restoreSessionPopUp.selectItem(at: modeIndex)
