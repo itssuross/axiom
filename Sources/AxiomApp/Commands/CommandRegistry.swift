@@ -264,6 +264,9 @@ public final class CommandRegistry {
         register(id: "terminal.closeTab", title: "Close Terminal", category: "Terminal", defaultBinding: nil)
         register(id: "terminal.clear", title: "Clear Terminal", category: "Terminal", defaultBinding: nil)
         register(id: "terminal.clearScrollback", title: "Clear Scrollback", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+K"))
+        register(id: "terminal.find", title: "Find in Terminal…", category: "Terminal", defaultBinding: nil)
+        register(id: "terminal.previousPrompt", title: "Jump to Previous Prompt", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+Up"))
+        register(id: "terminal.nextPrompt", title: "Jump to Next Prompt", category: "Terminal", defaultBinding: KeystrokeBinding.parse("Cmd+Down"))
 
         register(id: "app.about", title: "About Axiom", category: "Axiom")
         register(id: "app.settings", title: "Settings…", category: "App", defaultBinding: KeystrokeBinding.parse("Cmd+,"))
