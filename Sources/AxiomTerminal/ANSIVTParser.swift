@@ -88,9 +88,9 @@ public struct ANSIVTParser: Sendable {
                 oscPayload.removeAll(keepingCapacity: true)
                 state = .ground
             } else if state == .osc {
-                processOSCByte(byte)
+                processOSCByte(byte, into: &grid)
             } else if byte == 0x5C {
-                dispatchOSC()
+                dispatchOSC(into: &grid)
                 state = .ground
             } else {
                 oscPayload.removeAll(keepingCapacity: true)
@@ -287,9 +287,9 @@ public struct ANSIVTParser: Sendable {
         state = .ground
     }
 
-    private mutating func processOSCByte(_ byte: UInt8) {
+    private mutating func processOSCByte(_ byte: UInt8, into grid: inout TerminalGrid) {
         if byte == 0x07 {
-            dispatchOSC()
+            dispatchOSC(into: &grid)
             state = .ground
             return
         }
@@ -302,18 +302,46 @@ public struct ANSIVTParser: Sendable {
         }
     }
 
-    private mutating func dispatchOSC() {
+    private mutating func dispatchOSC(into grid: inout TerminalGrid) {
         defer { oscPayload.removeAll(keepingCapacity: true) }
         guard let semicolonIndex = oscPayload.firstIndex(of: 0x3B) else {
             return
         }
         let commandBytes = oscPayload[..<semicolonIndex]
         let command = String(decoding: commandBytes, as: UTF8.self)
-        guard command == "0" || command == "2" else {
-            return
-        }
         let payloadStart = oscPayload.index(after: semicolonIndex)
-        title = String(decoding: oscPayload[payloadStart...], as: UTF8.self)
+        let remainder = oscPayload[payloadStart...]
+
+        switch command {
+        case "0", "2":
+            title = String(decoding: remainder, as: UTF8.self)
+        case "8":
+            // OSC 8 format: ESC ] 8 ; params ; uri ST
+            guard let secondSemicolon = remainder.firstIndex(of: 0x3B) else {
+                return
+            }
+            let uriStart = remainder.index(after: secondSemicolon)
+            let uri = String(decoding: remainder[uriStart...], as: UTF8.self)
+            grid.setActiveHyperlink(uri.isEmpty ? nil : uri)
+        case "133":
+            // OSC 133 semantic prompt marks: A (prompt start), B (command start), C (executed), D (finished).
+            let subPayload = String(decoding: remainder, as: UTF8.self)
+            let markerToken = subPayload.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first
+            switch markerToken {
+            case "A":
+                grid.recordPromptMark(.promptStart)
+            case "B":
+                grid.recordPromptMark(.commandStart)
+            case "C":
+                grid.recordPromptMark(.commandExecuted)
+            case "D":
+                grid.recordPromptMark(.commandFinished)
+            default:
+                break
+            }
+        default:
+            break
+        }
     }
 
     private mutating func dispatchCSI(finalByte: UInt8, into grid: inout TerminalGrid) {
