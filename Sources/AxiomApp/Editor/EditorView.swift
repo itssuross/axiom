@@ -96,7 +96,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             showSemanticTokens: config.semanticHighlighting
         )
         let rope = controller.document.rope
-        let lines = viewport.visibleLineRange(lineCount: rope.lineCount)
+        let lines = viewport.visibleWrappedLines(in: rope, tabWidth: controller.document.tabWidth).lines
         if document != intelligenceDocument {
             intelligenceDocument = document
             intelligenceRange = nil
@@ -256,6 +256,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private var dragAnchorOffset: Int?
     private var isOptionDrag: Bool = false
+    private var wordWrapOverride: WordWrapMode?
+    private var preferredWrappedVisualColumn: Int?
 
     private var markedTextByteRange: Range<Int>?
     private var markedRangeUTF16: NSRange = NSRange(location: NSNotFound, length: 0)
@@ -270,7 +272,9 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             metrics: initialMetrics,
             showLineNumbers: controller.config.showLineNumbers,
             highlightCurrentLine: controller.config.highlightCurrentLine,
-            bottomPadding: bottomContentInset
+            bottomPadding: bottomContentInset,
+            wordWrap: controller.config.wordWrap,
+            wordWrapColumn: controller.config.wordWrapColumn
         )
 
         if let context = try? MetalRenderContext.shared() {
@@ -491,12 +495,15 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public func reloadFromController() {
         highlighter.invalidate()
-        let lineCount = controller.document.rope.lineCount
+        preferredWrappedVisualColumn = nil
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         let columns = maxLineColumns()
         syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
-            lineCount: lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: columns
         )
         unmarkText()
@@ -514,15 +521,55 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             rebuildMetrics(scale: currentBackingScale)
         }
         viewport.highlightCurrentLine = config.highlightCurrentLine
+        viewport.wordWrap = wordWrapOverride ?? config.wordWrap
+        viewport.wordWrapColumn = config.wordWrapColumn
+        let rope = controller.document.rope
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: rope.lineCount)
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            viewport.scrollOffset,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
+            maxLineColumns: columns
+        )
+        updateScrollbars()
+    }
+
+    public func toggleWordWrap() {
+        let nextMode: WordWrapMode
+        if viewport.wordWrap == .off {
+            nextMode = controller.config.wordWrap == .off ? .viewport : controller.config.wordWrap
+        } else {
+            nextMode = .off
+        }
+        wordWrapOverride = nextMode
+        preferredWrappedVisualColumn = nil
+        viewport.wordWrap = nextMode
+        viewport.wordWrapColumn = controller.config.wordWrapColumn
+        let rope = controller.document.rope
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: rope.lineCount)
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            CGPoint(x: nextMode == .viewport ? 0 : viewport.scrollOffset.x, y: viewport.scrollOffset.y),
+            in: rope,
+            tabWidth: controller.document.tabWidth,
+            maxLineColumns: columns
+        )
+        ensurePrimaryCaretVisible()
+        updateScrollbars()
+        requestRender()
     }
 
     func scrollToTopLine(_ line: Int) {
-        let lineCount = controller.document.rope.lineCount
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         let clampedLine = min(max(line, 0), lineCount - 1)
-        let y = clampedLine == 0 ? 0 : viewport.topPadding + CGFloat(clampedLine) * viewport.metrics.lineHeightPoints
+        let visualRow = viewport.visualRowStart(forLine: clampedLine, in: rope, tabWidth: controller.document.tabWidth)
+        let y = visualRow == 0 ? 0 : viewport.topPadding + CGFloat(visualRow) * viewport.metrics.lineHeightPoints
         viewport.scrollOffset = viewport.clampedScrollOffset(
             CGPoint(x: viewport.scrollOffset.x, y: y),
-            lineCount: lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: maxLineColumns()
         )
         requestRender()
@@ -630,11 +677,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func caretViewRect(at point: TextPoint, in rope: Rope) -> NSRect {
-        let visualCol = viewport.visualColumn(at: point, in: rope, tabWidth: controller.document.tabWidth)
         let vpRect = viewport.screenRect(
-            forLine: point.line,
-            columnRange: visualCol..<(visualCol + 1),
-            lineCount: rope.lineCount
+            for: point,
+            in: rope,
+            tabWidth: controller.document.tabWidth
         )
         let y = isFlipped ? vpRect.y : bounds.height - (vpRect.y + vpRect.height)
         return NSRect(
@@ -766,14 +812,17 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private func rebuildMetrics(scale: CGFloat) {
         let newMetrics = FontMetrics(config: controller.config, backingScaleFactor: scale)
         renderer?.updateMetrics(newMetrics)
-        let lineCount = controller.document.rope.lineCount
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         var updated = EditorViewport(
             viewportSize: bounds.size,
             scrollOffset: viewport.scrollOffset,
             metrics: newMetrics,
             showLineNumbers: controller.config.showLineNumbers,
             highlightCurrentLine: controller.config.highlightCurrentLine,
-            bottomPadding: bottomContentInset
+            bottomPadding: bottomContentInset,
+            wordWrap: wordWrapOverride ?? controller.config.wordWrap,
+            wordWrapColumn: controller.config.wordWrapColumn
         )
         updated.inlayHints = viewport.inlayHints
         viewport = updated
@@ -781,19 +830,22 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
-            lineCount: lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: columns
         )
     }
 
     private func updateDrawableSize() {
         viewport.viewportSize = bounds.size
-        let lineCount = controller.document.rope.lineCount
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         let columns = maxLineColumns()
         syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
-            lineCount: lineCount,
+            in: rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: columns
         )
 
@@ -863,7 +915,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         updateScrollbars()
 
-        let visibleRange = viewport.visibleLineRange(lineCount: controller.document.rope.lineCount)
+        let visibleRange = viewport.visibleWrappedLines(
+            in: controller.document.rope,
+            tabWidth: controller.document.tabWidth
+        ).lines
         let syntaxTokens = highlighter.tokens(
             forVisibleLines: visibleRange,
             in: controller.document.rope,
@@ -988,12 +1043,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func scrollbarLimits() -> CGPoint {
-        let lineCount = controller.document.rope.lineCount
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         let columns = maxLineColumns()
         syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         return CGPoint(
             x: viewport.maxScrollX(maxLineColumns: columns, lineCount: lineCount),
-            y: viewport.maxScrollY(lineCount: lineCount)
+            y: viewport.maxScrollY(in: rope, tabWidth: controller.document.tabWidth)
         )
     }
 
@@ -1044,9 +1100,11 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     var onGitHunkClick: ((Int) -> Void)?
 
     func gitHunkAnchor(for line: Int) -> NSRect? {
-        let lineCount = controller.document.rope.lineCount
+        let rope = controller.document.rope
+        let lineCount = rope.lineCount
         guard (0..<lineCount).contains(line) else { return nil }
-        let row = viewport.screenRect(forLine: line, columnRange: 0..<1, lineCount: lineCount)
+        let visualRow = viewport.visualRowStart(forLine: line, in: rope, tabWidth: controller.document.tabWidth)
+        let row = viewport.screenRect(forLine: visualRow, columnRange: 0..<1, lineCount: lineCount)
         let gutter = viewport.gutterWidth(lineCount: lineCount)
         let rect = NSRect(x: max(0, gutter - 4), y: bounds.height - row.y - row.height, width: 4, height: row.height)
         return bounds.intersects(rect) ? rect : nil
@@ -1055,6 +1113,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         unmarkText()
+        preferredWrappedVisualColumn = nil
 
         let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
         let rope = controller.document.rope
@@ -1128,14 +1187,17 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let lineDiagnostics = diagnosticIndex.starting(on: line)
         guard !lineDiagnostics.isEmpty else { return nil }
 
-        let lineText = rope.line(at: line)
-        let lineColumns = viewport.visualColumn(
-            at: TextPoint(line: line, utf8Column: lineText.utf8.count),
+        let segments = viewport.wrappedSegments(forLine: line, in: rope, tabWidth: controller.document.tabWidth)
+        let baseRow = viewport.visualRowStart(forLine: line, in: rope, tabWidth: controller.document.tabWidth)
+        let lastSegment = segments.last
+        let visualLine = baseRow + (lastSegment?.rowIndexInLine ?? 0)
+        let lineColumns = lastSegment.map { max(0, $0.endVisualColumn - $0.startVisualColumn) } ?? viewport.visualColumn(
+            at: TextPoint(line: line, utf8Column: rope.line(at: line).utf8.count),
             in: rope, tabWidth: controller.document.tabWidth
         )
         guard let layout = FrameInstanceBuilder.inlineDiagnosticLayout(
             for: lineDiagnostics,
-            line: line,
+            line: visualLine,
             lineColumns: lineColumns,
             lineCount: rope.lineCount,
             viewport: viewport
@@ -1144,7 +1206,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
 
         let lineHeight = viewport.metrics.lineHeightPoints
-        let topY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+        let topY = viewport.topPadding + CGFloat(visualLine) * lineHeight - viewport.scrollOffset.y
         let viewY = bounds.height - topY - lineHeight
         return NSRect(x: layout.pillRect.x, y: viewY, width: layout.pillRect.width, height: lineHeight)
     }
@@ -1194,7 +1256,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         )
         let clamped = viewport.clampedScrollOffset(
             target,
-            lineCount: controller.document.rope.lineCount,
+            in: controller.document.rope,
+            tabWidth: controller.document.tabWidth,
             maxLineColumns: maxLineColumns()
         )
         guard clamped != viewport.scrollOffset else { return }
@@ -1362,13 +1425,33 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         case #selector(NSResponder.moveWordRightAndModifySelection(_:)):
             controller.document.moveWordRight(extendSelection: true)
         case #selector(NSResponder.moveUp(_:)):
-            controller.document.moveUp(extendingSelection: false)
+            if viewport.isSoftWrapEnabled {
+                moveSelectionsVertically(direction: -1, extendingSelection: false)
+            } else {
+                preferredWrappedVisualColumn = nil
+                controller.document.moveUp(extendingSelection: false)
+            }
         case #selector(NSResponder.moveUpAndModifySelection(_:)):
-            controller.document.moveUp(extendingSelection: true)
+            if viewport.isSoftWrapEnabled {
+                moveSelectionsVertically(direction: -1, extendingSelection: true)
+            } else {
+                preferredWrappedVisualColumn = nil
+                controller.document.moveUp(extendingSelection: true)
+            }
         case #selector(NSResponder.moveDown(_:)):
-            controller.document.moveDown(extendingSelection: false)
+            if viewport.isSoftWrapEnabled {
+                moveSelectionsVertically(direction: 1, extendingSelection: false)
+            } else {
+                preferredWrappedVisualColumn = nil
+                controller.document.moveDown(extendingSelection: false)
+            }
         case #selector(NSResponder.moveDownAndModifySelection(_:)):
-            controller.document.moveDown(extendingSelection: true)
+            if viewport.isSoftWrapEnabled {
+                moveSelectionsVertically(direction: 1, extendingSelection: true)
+            } else {
+                preferredWrappedVisualColumn = nil
+                controller.document.moveDown(extendingSelection: true)
+            }
         case #selector(NSResponder.moveToBeginningOfLine(_:)),
             #selector(NSResponder.moveToLeftEndOfLine(_:)),
             #selector(NSResponder.moveToBeginningOfParagraph(_:)):
@@ -1428,19 +1511,23 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             let primaryHead = controller.document.selections.primary.head
             controller.document.selections = .caret(at: primaryHead)
         case #selector(NSResponder.pageUp(_:)):
+            preferredWrappedVisualColumn = nil
             let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y - viewport.viewportSize.height)
             viewport.scrollOffset = viewport.clampedScrollOffset(
                 target,
-                lineCount: controller.document.rope.lineCount,
+                in: controller.document.rope,
+                tabWidth: controller.document.tabWidth,
                 maxLineColumns: maxLineColumns()
             )
             requestRender()
             return
         case #selector(NSResponder.pageDown(_:)):
+            preferredWrappedVisualColumn = nil
             let target = CGPoint(x: viewport.scrollOffset.x, y: viewport.scrollOffset.y + viewport.viewportSize.height)
             viewport.scrollOffset = viewport.clampedScrollOffset(
                 target,
-                lineCount: controller.document.rope.lineCount,
+                in: controller.document.rope,
+                tabWidth: controller.document.tabWidth,
                 maxLineColumns: maxLineColumns()
             )
             requestRender()
@@ -1450,6 +1537,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
 
         if handled {
+            let isVerticalMove = selector == #selector(NSResponder.moveUp(_:))
+                || selector == #selector(NSResponder.moveUpAndModifySelection(_:))
+                || selector == #selector(NSResponder.moveDown(_:))
+                || selector == #selector(NSResponder.moveDownAndModifySelection(_:))
+            if !isVerticalMove {
+                preferredWrappedVisualColumn = nil
+            }
             ensurePrimaryCaretVisible()
             resetCursorBlink()
             if didMutateDocument {
@@ -1463,7 +1557,40 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         }
     }
 
+    private func moveSelectionsVertically(direction: Int, extendingSelection: Bool) {
+        let rope = controller.document.rope
+        let tabWidth = controller.document.tabWidth
+        let clamped = controller.document.selections.clamped(to: rope.byteCount)
+        var updated: [Selection] = []
+        updated.reserveCapacity(clamped.selections.count)
+        var nextPreferredColumn = preferredWrappedVisualColumn
+
+        for (index, selection) in clamped.selections.enumerated() {
+            let headPoint = rope.point(forByteOffset: selection.head)
+            let preferred = index == clamped.primaryIndex ? preferredWrappedVisualColumn : nil
+            let moved = viewport.moveVertically(
+                from: headPoint,
+                direction: direction,
+                preferredVisualColumn: preferred,
+                in: rope,
+                tabWidth: tabWidth
+            )
+            if index == clamped.primaryIndex {
+                nextPreferredColumn = moved.visualColumn
+            }
+            let nextHead = rope.byteOffset(for: moved.point)
+            if extendingSelection {
+                updated.append(Selection(anchor: selection.anchor, head: nextHead))
+            } else {
+                updated.append(.caret(at: nextHead))
+            }
+        }
+        preferredWrappedVisualColumn = nextPreferredColumn
+        controller.document.selections = SelectionSet(updated, primaryIndex: clamped.primaryIndex)
+    }
+
     public func insertText(_ string: Any, replacementRange: NSRange) {
+        preferredWrappedVisualColumn = nil
         let text: String
         if let plain = string as? String {
             text = plain
