@@ -956,7 +956,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
 
         let task = Task { [weak self] in
-            let symbols = await manager.documentSymbols(for: url, expectedVersion: version)
+            let synchronized = await self?.workspace.synchronizedLSP(for: url, version: version)
+            let symbols = synchronized === manager
+                ? await manager.documentSymbols(for: url, expectedVersion: version) : []
             guard let self, !Task.isCancelled else { return }
             self.pendingDocumentSymbols = nil
             guard self.workspace.lspManager === manager,
