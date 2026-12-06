@@ -99,6 +99,34 @@ public indirect enum EditorSplitNode: Sendable, Equatable {
 public final class SplitContainerViewController: NSViewController {
     private static let minimumPaneThickness: CGFloat = 140.0
 
+    private final class PaneSplitController: NSSplitViewController {
+        var pendingRatio: Double?
+
+        var availableThickness: CGFloat {
+            let extent = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+            return extent - splitView.dividerThickness
+        }
+
+        var liveRatio: Double? {
+            guard pendingRatio == nil, availableThickness > 0,
+                  let first = splitView.arrangedSubviews.first else { return nil }
+            let size = splitView.isVertical ? first.frame.width : first.frame.height
+            guard size > 0, size < availableThickness else { return nil }
+            return size / availableThickness
+        }
+
+        override func viewDidLayout() {
+            super.viewDidLayout()
+            guard let ratio = pendingRatio,
+                  availableThickness >= 2 * SplitContainerViewController.minimumPaneThickness else { return }
+            let minimum = splitView.minPossiblePositionOfDivider(at: 0)
+            let maximum = splitView.maxPossiblePositionOfDivider(at: 0)
+            guard maximum > minimum else { return }
+            pendingRatio = nil
+            splitView.setPosition(min(max(availableThickness * ratio, minimum), maximum), ofDividerAt: 0)
+        }
+    }
+
     public let workspace: WorkspaceController
     public private(set) var rootNode: EditorSplitNode
     public var onConfigurePane: ((EditorPaneViewController) -> Void)? {
@@ -111,6 +139,7 @@ public final class SplitContainerViewController: NSViewController {
     }
 
     private var paneControllers: [UUID: EditorPaneViewController] = [:]
+    private var splitControllers: [UUID: PaneSplitController] = [:]
     private var mountedRootController: NSViewController?
 
     public init(
@@ -146,6 +175,7 @@ public final class SplitContainerViewController: NSViewController {
             orientation: orientation
         )
         guard result.didSplit else { return }
+        recordDividerRatios()
         rootNode = result.node
         _ = obtainPaneController(for: newPaneID)
         if isViewLoaded {
@@ -162,6 +192,7 @@ public final class SplitContainerViewController: NSViewController {
         guard result.didRemove, let collapsed = result.node else {
             return false
         }
+        recordDividerRatios()
         rootNode = collapsed
         if let removed = paneControllers.removeValue(forKey: paneID) {
             removed.view.removeFromSuperview()
@@ -171,6 +202,23 @@ public final class SplitContainerViewController: NSViewController {
             rebuildHierarchy()
         }
         return true
+    }
+
+    func recordDividerRatios() {
+        for (id, controller) in splitControllers {
+            if let ratio = controller.liveRatio {
+                workspace.recordSplitRatio(ratio, for: id)
+            }
+        }
+    }
+
+    func setTree(_ tree: EditorSplitNode, restoring: Bool = false) {
+        guard tree != rootNode else { return }
+        if !restoring { recordDividerRatios() }
+        rootNode = tree
+        let retained = Set(tree.orderedPaneIDs())
+        paneControllers = paneControllers.filter { retained.contains($0.key) }
+        if isViewLoaded { rebuildHierarchy() }
     }
 
     public func paneViewController(for paneID: UUID) -> EditorPaneViewController? {
@@ -212,6 +260,7 @@ public final class SplitContainerViewController: NSViewController {
             mountedRootController = nil
         }
 
+        splitControllers.removeAll(keepingCapacity: true)
         let newRoot = buildViewController(for: rootNode)
         addChild(newRoot)
         let rootView = newRoot.view
@@ -249,8 +298,10 @@ public final class SplitContainerViewController: NSViewController {
         case .leaf(let paneID):
             return obtainPaneController(for: paneID)
 
-        case .split(_, let orientation, let first, let second):
-            let splitVC = NSSplitViewController()
+        case .split(let id, let orientation, let first, let second):
+            let splitVC = PaneSplitController()
+            splitVC.pendingRatio = workspace.splitRatio(for: id) ?? 0.5
+            splitControllers[id] = splitVC
             splitVC.splitView.isVertical = (orientation == .vertical)
             splitVC.splitView.dividerStyle = .thin
 
