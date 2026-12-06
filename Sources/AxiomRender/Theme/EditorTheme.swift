@@ -93,6 +93,17 @@ public struct EditorTheme: Sendable, Equatable {
     public let gitAdded: RGBAColor
     public let gitModified: RGBAColor
     public let gitDeleted: RGBAColor
+    public struct SyntaxFontStyle: Sendable, Equatable {
+        public var isBold: Bool
+        public var isItalic: Bool
+
+        public init(isBold: Bool = false, isItalic: Bool = false) {
+            self.isBold = isBold
+            self.isItalic = isItalic
+        }
+    }
+
+    public let syntaxFontStyles: [SyntaxTokenKind: SyntaxFontStyle]
     public let syntaxColors: [SyntaxTokenKind: RGBAColor]
     public let terminalBackground: RGBAColor
     public let terminalForeground: RGBAColor
@@ -126,7 +137,8 @@ public struct EditorTheme: Sendable, Equatable {
         syntaxColors: [SyntaxTokenKind: RGBAColor]? = nil,
         terminalBackground: RGBAColor? = nil,
         terminalForeground: RGBAColor? = nil,
-        terminalPalette: [RGBAColor]? = nil
+        terminalPalette: [RGBAColor]? = nil,
+        syntaxFontStyles: [SyntaxTokenKind: SyntaxFontStyle] = [:]
     ) {
         self.name = name
         self.isDark = isDark
@@ -162,6 +174,7 @@ public struct EditorTheme: Sendable, Equatable {
             defaults[.plain] = foreground
             self.syntaxColors = defaults
         }
+        self.syntaxFontStyles = syntaxFontStyles
         self.terminalBackground = terminalBackground ?? background
         self.terminalForeground = terminalForeground ?? foreground
         let defaultPalette = isDark ? Self.defaultDarkTerminalPalette : Self.defaultLightTerminalPalette
@@ -319,9 +332,19 @@ public struct EditorTheme: Sendable, Equatable {
             ("label", .label),
         ]
 
+        var syntaxFontStyles = base.syntaxFontStyles
         for (key, kind) in syntaxKeys {
-            if let override = parseColor(syntaxTable?[key]) {
+            let value = syntaxTable?[key]
+            let attributes = value?.tableValue
+            if let override = parseColor(attributes?["color"] ?? value) {
                 syntaxColors[kind] = override
+            }
+            if let attributes {
+                let baseStyle = syntaxFontStyles[kind] ?? SyntaxFontStyle()
+                syntaxFontStyles[kind] = SyntaxFontStyle(
+                    isBold: attributes["bold"]?.boolValue ?? baseStyle.isBold,
+                    isItalic: attributes["italic"]?.boolValue ?? baseStyle.isItalic
+                )
             }
         }
 
@@ -357,7 +380,8 @@ public struct EditorTheme: Sendable, Equatable {
             syntaxColors: syntaxColors,
             terminalBackground: terminalBackground,
             terminalForeground: terminalForeground,
-            terminalPalette: terminalPalette
+            terminalPalette: terminalPalette,
+            syntaxFontStyles: syntaxFontStyles
         )
     }
 
