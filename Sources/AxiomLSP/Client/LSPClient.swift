@@ -84,14 +84,14 @@ public actor LSPClient {
     private var openDocumentTexts: [String: String] = [:]
     private var isInitialized = false
     private var isStopping = false
-    private var diagnosticsHandler: (@Sendable (PublishDiagnosticsParams) -> Void)?
+    private var diagnosticsHandler: (@Sendable (PublishDiagnosticsParams) async -> Void)?
     private var terminationHandler: (@Sendable (Int32) -> Void)?
 
     public init(spec: LSPServerSpec) {
         self.spec = spec
     }
 
-    public func setDiagnosticsHandler(_ handler: (@Sendable (PublishDiagnosticsParams) -> Void)?) {
+    public func setDiagnosticsHandler(_ handler: (@Sendable (PublishDiagnosticsParams) async -> Void)?) {
         diagnosticsHandler = handler
     }
 
@@ -699,10 +699,10 @@ public actor LSPClient {
         try await activeTransport.send(message)
     }
 
-    private func handleEvent(_ event: IncomingEvent) {
+    private func handleEvent(_ event: IncomingEvent) async {
         switch event {
         case .message(.success(let message)):
-            handleIncomingMessage(message)
+            await handleIncomingMessage(message)
         case .message(.failure):
             break
         case .exit(let status):
@@ -710,7 +710,7 @@ public actor LSPClient {
         }
     }
 
-    private func handleIncomingMessage(_ message: JSONRPCMessage) {
+    private func handleIncomingMessage(_ message: JSONRPCMessage) async {
         if message.isResponse, let id = message.id {
             guard let continuation = pendingRequests.removeValue(forKey: id) else {
                 return
@@ -729,7 +729,7 @@ public actor LSPClient {
         }
 
         if message.isNotification, let method = message.method {
-            handleServerNotification(method: method, params: message.params)
+            await handleServerNotification(method: method, params: message.params)
         }
     }
 
@@ -755,7 +755,7 @@ public actor LSPClient {
         }
     }
 
-    private func handleServerNotification(method: String, params: JSONValue?) {
+    private func handleServerNotification(method: String, params: JSONValue?) async {
         guard method == "textDocument/publishDiagnostics",
               let params,
               let handler = diagnosticsHandler,
@@ -763,7 +763,7 @@ public actor LSPClient {
         else {
             return
         }
-        handler(decoded)
+        await handler(decoded)
     }
 
     private func handleProcessExit(status: Int32) {
