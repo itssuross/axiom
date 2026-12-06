@@ -41,6 +41,7 @@ public final class EditorPaneViewController: NSViewController {
     private var documentSymbolsURL: URL?
     private var documentSymbolsVersion: Int?
     private var documentSymbolsManager: LSPWorkspaceManager?
+    private var documentSymbolsServerGeneration: UInt64 = 0
     private var documentSymbolsGeneration: UInt64 = 0
     private var cachedEnclosingState: (
         url: URL?,
@@ -221,7 +222,11 @@ public final class EditorPaneViewController: NSViewController {
         let activeVersion = activeURL.flatMap { workspace.documentVersion(for: $0) }
         let manager = workspace.lspManager
         let changedDocument = activeURL != documentSymbolsURL || documentSymbolsManager !== manager
+            || documentSymbolsServerGeneration != workspace.intelligenceGeneration
         if changedDocument {
+            documentSymbolsServerGeneration = workspace.intelligenceGeneration
+            pendingSymbolRefresh?.task.cancel()
+            pendingSymbolRefresh = nil
             documentSymbols = []
             documentSymbolsURL = activeURL
             documentSymbolsVersion = nil
