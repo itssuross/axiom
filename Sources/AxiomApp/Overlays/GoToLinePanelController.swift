@@ -3,7 +3,7 @@ import AxiomCore
 import AxiomRender
 
 @MainActor
-public final class GoToLinePanelController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
+public final class GoToLinePanelController: NSViewController, NSSearchFieldDelegate, NSWindowDelegate {
     private static let panelSize = NSSize(width: 460, height: 64)
 
     public var onJumpToLocation: ((Int, Int) -> Void)?
@@ -11,7 +11,7 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
 
     let panel: SymbolPalettePanel
     private let glassView = NSGlassEffectView(chromeCornerRadius: 16)
-    private let locationField = NSTextField(string: "")
+    public let locationField = NSSearchField()
     private var rope = Rope()
 
     public init() {
@@ -33,15 +33,19 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
         contentView.autoresizingMask = [.width, .height]
         glassView.contentView = contentView
 
-        locationField.font = .systemFont(ofSize: 15)
+        locationField.font = .systemFont(ofSize: 15, weight: .regular)
+        locationField.focusRingType = .none
+        locationField.sendsSearchStringImmediately = true
+        locationField.sendsWholeSearchString = false
         locationField.delegate = self
         locationField.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(locationField)
 
         NSLayoutConstraint.activate([
-            locationField.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
-            locationField.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            locationField.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            locationField.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
             locationField.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            locationField.heightAnchor.constraint(equalToConstant: 28),
         ])
         view = glassView
     }
@@ -68,9 +72,11 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
     }
 
     func applyTheme(_ theme: EditorTheme) {
-        panel.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        let appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        panel.appearance = appearance
+        view.appearance = appearance
         glassView.applyChromeTheme(theme)
-        locationField.textColor = NSColor(themeColor: theme.foreground)
+        locationField.textColor = .controlTextColor
     }
 
     public func dismiss() {
