@@ -208,6 +208,12 @@ final class ProjectSearchTests: XCTestCase {
 
         try writeFile("foo and foo and bar\nfoo\n", at: root, relativePath: "one.txt")
         try writeFile("another foo line\n", at: root, relativePath: "nested/two.txt")
+        let firstFile = root.appending(path: "one.txt")
+        let oldModificationDate = Date(timeIntervalSince1970: 1)
+        try FileManager.default.setAttributes(
+            [.modificationDate: oldModificationDate, .posixPermissions: 0o751],
+            ofItemAtPath: firstFile.path
+        )
 
         let index = try DirectoryScanner.scan(rootURL: root)
         let literalReport = try ProjectSearcher.replaceAll(
@@ -218,6 +224,9 @@ final class ProjectSearchTests: XCTestCase {
 
         XCTAssertEqual(literalReport.modifiedFileCount, 2)
         XCTAssertEqual(literalReport.replacementCount, 4)
+        let attributes = try FileManager.default.attributesOfItem(atPath: firstFile.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o751)
+        XCTAssertGreaterThan(try XCTUnwrap(attributes[.modificationDate] as? Date), oldModificationDate)
         XCTAssertEqual(
             try String(contentsOf: root.appendingPathComponent("one.txt"), encoding: .utf8),
             "qux and qux and bar\nqux\n"
