@@ -91,7 +91,15 @@ public actor LSPClient {
         self.spec = spec
     }
 
-    public func setDiagnosticsHandler(_ handler: (@Sendable (PublishDiagnosticsParams) async -> Void)?) {
+    public func setDiagnosticsHandler(_ handler: (@Sendable (PublishDiagnosticsParams) -> Void)?) {
+        guard let handler else {
+            diagnosticsHandler = nil
+            return
+        }
+        diagnosticsHandler = { handler($0) }
+    }
+
+    func setOrderedDiagnosticsHandler(_ handler: @escaping @Sendable (PublishDiagnosticsParams) async -> Void) {
         diagnosticsHandler = handler
     }
 
