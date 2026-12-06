@@ -29,6 +29,8 @@ public final class EditorPaneViewController: NSViewController {
     public var onKeyEventInterceptor: ((EditorPaneViewController, NSEvent) -> Bool)?
     public var onEditorStateChanged: ((EditorPaneViewController) -> Void)?
 
+    private let topChromeGlassContainer = NSGlassEffectContainerView()
+    private let topChromeContent = NSView()
     private let editorHostView = NSView()
     private var editorViewsByTabID: [ObjectIdentifier: EditorView] = [:]
     private var searchPattern: String = ""
@@ -63,22 +65,45 @@ public final class EditorPaneViewController: NSViewController {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 600))
         self.view = container
 
-        let bounds = container.bounds
-        tabBarView.frame = NSRect(
-            x: 0, y: bounds.height - TabBarView.height, width: bounds.width, height: TabBarView.height
-        )
-        tabBarView.autoresizingMask = [.width, .minYMargin]
-        statusBarView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: StatusBarView.height)
-        statusBarView.autoresizingMask = [.width]
-        editorHostView.frame = NSRect(
-            x: 0, y: StatusBarView.height, width: bounds.width,
-            height: bounds.height - TabBarView.height - StatusBarView.height
-        )
-        editorHostView.autoresizingMask = [.width, .height]
+        topChromeGlassContainer.translatesAutoresizingMaskIntoConstraints = false
+        topChromeContent.translatesAutoresizingMaskIntoConstraints = false
+        topChromeGlassContainer.contentView = topChromeContent
 
-        container.addSubview(tabBarView)
+        tabBarView.translatesAutoresizingMaskIntoConstraints = false
+        topChromeContent.addSubview(tabBarView)
+
+        editorHostView.translatesAutoresizingMaskIntoConstraints = false
+        statusBarView.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(topChromeGlassContainer)
         container.addSubview(editorHostView)
         container.addSubview(statusBarView)
+
+        NSLayoutConstraint.activate([
+            topChromeGlassContainer.topAnchor.constraint(equalTo: container.topAnchor),
+            topChromeGlassContainer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            topChromeGlassContainer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            topChromeContent.topAnchor.constraint(equalTo: topChromeGlassContainer.topAnchor),
+            topChromeContent.leadingAnchor.constraint(equalTo: topChromeGlassContainer.leadingAnchor),
+            topChromeContent.trailingAnchor.constraint(equalTo: topChromeGlassContainer.trailingAnchor),
+            topChromeContent.bottomAnchor.constraint(equalTo: topChromeGlassContainer.bottomAnchor),
+
+            tabBarView.topAnchor.constraint(equalTo: topChromeContent.topAnchor),
+            tabBarView.leadingAnchor.constraint(equalTo: topChromeContent.leadingAnchor),
+            tabBarView.trailingAnchor.constraint(equalTo: topChromeContent.trailingAnchor),
+            tabBarView.bottomAnchor.constraint(equalTo: topChromeContent.bottomAnchor),
+
+            editorHostView.topAnchor.constraint(equalTo: topChromeGlassContainer.bottomAnchor),
+            editorHostView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            editorHostView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            editorHostView.bottomAnchor.constraint(equalTo: statusBarView.topAnchor),
+
+            statusBarView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            statusBarView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            statusBarView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        container.layoutSubtreeIfNeeded()
 
         tabBarView.onSelectTab = { [weak self] index in
             guard let self else { return }
