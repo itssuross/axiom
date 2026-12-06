@@ -594,8 +594,6 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     private func applyTheme(_ theme: EditorTheme) {
-        view.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        controlsContainer.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
         controlsSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         rightBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         updateSummaryLabel()
