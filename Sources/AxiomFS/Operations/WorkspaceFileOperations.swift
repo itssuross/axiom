@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum WorkspaceFileOperationError: Error, Sendable, Equatable, LocalizedError {
@@ -68,10 +69,10 @@ public struct WorkspaceFileOperations: Sendable {
     ) throws -> URL {
         try validateItemName(newName)
         let standardizedSource = itemURL.standardizedFileURL
-        try validatePathInsideWorkspace(standardizedSource, workspaceRoot: workspaceRoot, allowRoot: false)
+        try validatePathInsideWorkspace(standardizedSource, workspaceRoot: workspaceRoot, allowRoot: false, followFinalSymlink: false)
 
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: standardizedSource.path) else {
+        guard entryExists(at: standardizedSource) else {
             throw WorkspaceFileOperationError.notFound
         }
 
@@ -88,7 +89,7 @@ public struct WorkspaceFileOperations: Sendable {
         }
 
         let isCaseOnlyRename = standardizedSource.path.caseInsensitiveCompare(destinationURL.path) == .orderedSame
-        if !isCaseOnlyRename && fileManager.fileExists(atPath: destinationURL.path) {
+        if !isCaseOnlyRename && entryExists(at: destinationURL) {
             throw WorkspaceFileOperationError.alreadyExists
         }
 
@@ -102,10 +103,10 @@ public struct WorkspaceFileOperations: Sendable {
         workspaceRoot: URL
     ) throws -> URL? {
         let standardizedItem = itemURL.standardizedFileURL
-        try validatePathInsideWorkspace(standardizedItem, workspaceRoot: workspaceRoot, allowRoot: false)
+        try validatePathInsideWorkspace(standardizedItem, workspaceRoot: workspaceRoot, allowRoot: false, followFinalSymlink: false)
 
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: standardizedItem.path) else {
+        guard entryExists(at: standardizedItem) else {
             throw WorkspaceFileOperationError.notFound
         }
 
@@ -137,18 +138,24 @@ public struct WorkspaceFileOperations: Sendable {
         try validatePathInsideWorkspace(directoryURL, workspaceRoot: workspaceRoot, allowRoot: true)
     }
 
+    private static func entryExists(at url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
     // Resolve symlinks on both workspaceRoot and the target path (or its parent for not-yet-created items)
     // so symlinked directories cannot escape the workspace root boundary.
     private static func validatePathInsideWorkspace(
         _ targetURL: URL,
         workspaceRoot: URL,
-        allowRoot: Bool
+        allowRoot: Bool,
+        followFinalSymlink: Bool = true
     ) throws {
         let resolvedRoot = workspaceRoot.standardizedFileURL.resolvingSymlinksInPath().path
         let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
 
         let resolvedTarget: String
-        if FileManager.default.fileExists(atPath: targetURL.path) {
+        if followFinalSymlink && FileManager.default.fileExists(atPath: targetURL.path) {
             resolvedTarget = targetURL.standardizedFileURL.resolvingSymlinksInPath().path
         } else {
             let resolvedParent = targetURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
