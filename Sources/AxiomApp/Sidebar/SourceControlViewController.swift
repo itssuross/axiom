@@ -255,7 +255,7 @@ public final class SourceControlViewController: NSViewController,
         diffScrollView.layer?.masksToBounds = true
         diffScrollView.documentView = diffTextView
         container.addSubview(diffScrollView)
-        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .vertical))
 
         rightBorder.translatesAutoresizingMaskIntoConstraints = false
         rightBorder.wantsLayer = true
