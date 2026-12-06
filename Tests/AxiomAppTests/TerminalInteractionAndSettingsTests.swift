@@ -245,6 +245,150 @@ final class TerminalInteractionAndSettingsTests: XCTestCase {
         XCTAssertEqual(matches.first?.category, "Terminal")
     }
 
+    func testTerminalFindBarCmdClickLinksAndOSC133PromptNavigation() throws {
+        let registry = CommandRegistry()
+        XCTAssertEqual(
+            registry.command(withID: "terminal.previousPrompt")?.defaultBinding,
+            KeystrokeBinding.parse("Cmd+Up")
+        )
+        XCTAssertEqual(
+            registry.command(withID: "terminal.nextPrompt")?.defaultBinding,
+            KeystrokeBinding.parse("Cmd+Down")
+        )
+
+        let panel = TerminalPanelViewController(theme: .axiomDark, config: .default)
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 220)
+        panel.view.frame = frame
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = panel.view
+        panel.view.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let terminal = panel.terminalView
+        let dims = terminal.currentGridDimensions()
+        let session = PTYSession(columns: dims.columns, rows: max(4, dims.rows))
+        terminal.session = session
+
+        var output = ""
+        for idx in 0..<25 {
+            output += "\u{1B}]133;A\u{07}prompt-\(idx)> \u{1B}]133;B\u{07}echo item-\(idx)\u{1B}]133;C\u{07}\r\n"
+            if idx == 2 {
+                output += "scrollback match token\r\n"
+            }
+            if idx == 24 {
+                output += "see \u{1B}]8;;https://axiom.example/osc8\u{07}osc8link\u{1B}]8;;\u{07} and https://axiom.example/plain token\r\n"
+            }
+        }
+        session.injectOutputForTesting(Data(output.utf8))
+
+        // Focus terminal and trigger Cmd+F to open the find bar.
+        XCTAssertTrue(window.makeFirstResponder(terminal))
+        let cmdF = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "f",
+            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3
+        ))
+        XCTAssertTrue(terminal.performKeyEquivalent(with: cmdF))
+        XCTAssertTrue(panel.isFindBarVisible)
+
+        panel.updateSearchQuery("token")
+        XCTAssertEqual(panel.searchMatches.count, 2)
+        XCTAssertEqual(panel.findMatchCountLabel.stringValue, "2/2")
+        XCTAssertEqual(terminal.searchMatches.count, 2)
+
+        // Stepping to next wraps to match 1 (in scrollback) and scrolls the terminal viewport up.
+        panel.findNextMatch()
+        XCTAssertEqual(panel.activeSearchMatchIndex, 0)
+        XCTAssertEqual(panel.findMatchCountLabel.stringValue, "1/2")
+        XCTAssertGreaterThan(terminal.scrollbackOffset, 0)
+
+        // Dismissing find bar hides it and clears highlights.
+        panel.dismissFindBar()
+        XCTAssertFalse(panel.isFindBarVisible)
+        XCTAssertTrue(terminal.searchMatches.isEmpty)
+        XCTAssertNil(terminal.activeSearchMatch)
+
+        // Scroll back to bottom and verify Cmd+Click opens both OSC 8 and plain HTTPS URLs.
+        session.scrollToBottom()
+        let snapshot = session.viewportSnapshot()
+        let linkRow = try XCTUnwrap(snapshot.cells.firstIndex { cells in
+            String(cells.filter { $0.width > 0 }.map { Character($0.scalar) }).contains("osc8link")
+        })
+
+        var openedURLs: [URL] = []
+        terminal.onOpenURL = { openedURLs.append($0) }
+
+        let osc8ClickPoint = NSPoint(
+            x: 8 + (4.5) * metrics.cellWidthPoints,
+            y: terminal.bounds.maxY - 8 - (CGFloat(linkRow) + 0.5) * metrics.lineHeightPoints
+        )
+        let osc8Event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: terminal.convert(osc8ClickPoint, to: nil),
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        terminal.mouseDown(with: osc8Event)
+        XCTAssertEqual(openedURLs.last, URL(string: "https://axiom.example/osc8"))
+
+        let plainURLCol = try XCTUnwrap(
+            String(snapshot.cells[linkRow].filter { $0.width > 0 }.map { Character($0.scalar) })
+                .range(of: "https://axiom.example/plain")
+                .map { range in
+                    String(snapshot.cells[linkRow].filter { $0.width > 0 }.map { Character($0.scalar) })
+                        .distance(from: String(snapshot.cells[linkRow].filter { $0.width > 0 }.map { Character($0.scalar) }).startIndex, to: range.lowerBound)
+                }
+        )
+        let plainClickPoint = NSPoint(
+            x: 8 + (CGFloat(plainURLCol) + 2.5) * metrics.cellWidthPoints,
+            y: terminal.bounds.maxY - 8 - (CGFloat(linkRow) + 0.5) * metrics.lineHeightPoints
+        )
+        let plainEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: terminal.convert(plainClickPoint, to: nil),
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        terminal.mouseDown(with: plainEvent)
+        XCTAssertEqual(openedURLs.last, URL(string: "https://axiom.example/plain"))
+
+        // Verify Cmd+Up and Cmd+Down jump between OSC 133 prompts in scrollback.
+        XCTAssertTrue(window.makeFirstResponder(terminal))
+        let upKey = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let downKey = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let cmdUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: upKey,
+            charactersIgnoringModifiers: upKey, isARepeat: false, keyCode: 126
+        ))
+        let cmdDown = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: downKey,
+            charactersIgnoringModifiers: downKey, isARepeat: false, keyCode: 125
+        ))
+        let initialOffset = terminal.scrollbackOffset
+        XCTAssertTrue(terminal.performKeyEquivalent(with: cmdUp))
+        let afterUpOffset = terminal.scrollbackOffset
+        XCTAssertGreaterThan(afterUpOffset, initialOffset)
+        XCTAssertTrue(terminal.performKeyEquivalent(with: cmdUp))
+        XCTAssertGreaterThan(terminal.scrollbackOffset, afterUpOffset)
+        XCTAssertTrue(terminal.performKeyEquivalent(with: cmdDown))
+        XCTAssertLessThan(terminal.scrollbackOffset, afterUpOffset + 50)
+    }
+
     func testTerminalPausesRenderingWhileHiddenAndResumesWhenUnhidden() async throws {
         let frame = NSRect(x: 0, y: 0, width: 320, height: 180)
         let host = NSView(frame: frame)
