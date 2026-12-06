@@ -411,6 +411,38 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(MappedFileScanner.scan(file: other, query: query).matches.map(\.matchByteRange), [0..<3])
     }
 
+    func testSearchCancellationStopsSnapshotReadsAndRejectsPartialResults() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile(String(repeating: "hit ", count: 160_000), at: root, relativePath: "first.txt")
+        try writeFile("hit", at: root, relativePath: "second.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let file = try XCTUnwrap(index.allFiles.first)
+        let query = ProjectSearchQuery(pattern: "hit")
+        let readCancellation = ProjectScanCancellation()
+        var reads = 0
+
+        let outcome = MappedFileScanner.scan(file: file, query: query, cancellation: readCancellation) { fd, buffer, offset in
+            reads += 1
+            let count = try MappedFileScanner.readChunk(fd: fd, buffer: buffer, offset: offset)
+            readCancellation.cancel()
+            return count
+        }
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(outcome.wasSearched)
+        XCTAssertTrue(outcome.matches.isEmpty)
+
+        let cancellation = ProjectScanCancellation()
+        XCTAssertThrowsError(try ProjectSearcher.search(query: query, in: index, cancellation: cancellation) { _, scan in
+            scan(0)
+            cancellation.cancel()
+            scan(1)
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try DirectoryScanner.scan(rootURL: root, cancellation: cancellation)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+    }
+
     func testReplacementPreviewBoundsLongLineContextAtUTF8Boundaries() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
