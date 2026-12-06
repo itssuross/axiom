@@ -10,6 +10,8 @@ public final class BreadcrumbBarView: NSView {
     public static let maxMenuItems = 200
 
     private final class BreadcrumbScrollView: NSScrollView {
+        var onUserScroll: ((CGFloat, CGFloat) -> Void)?
+
         override func scrollWheel(with event: NSEvent) {
             let delta = event.scrollingDeltaX == 0 ? event.scrollingDeltaY : event.scrollingDeltaX
             let clip = contentView
@@ -17,6 +19,7 @@ public final class BreadcrumbBarView: NSView {
             let nextX = min(max(clip.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 16), 0), maximum)
             clip.scroll(to: NSPoint(x: nextX, y: 0))
             reflectScrolledClipView(clip)
+            onUserScroll?(nextX, maximum)
         }
     }
 
@@ -52,12 +55,15 @@ public final class BreadcrumbBarView: NSView {
     private var allSymbols: [LSPDocumentSymbol] = []
     private var segmentButtons: [NSButton] = []
     private var shouldRevealTrailingSegment = false
+    private var isPinnedToTrailingEdge = true
     private var previousClipWidth: CGFloat = 0
 
     private static var iconCache: [String: NSImage] = [:]
 
     internal var visibleBreadcrumbRect: NSRect { scrollView.documentVisibleRect }
-    internal var lastSegmentFrame: NSRect? { segmentButtons.last?.frame }
+    internal var lastSegmentFrame: NSRect? {
+        segmentButtons.last.map { $0.convert($0.bounds, to: clipContainer) }
+    }
 
     public override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
@@ -80,6 +86,9 @@ public final class BreadcrumbBarView: NSView {
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         scrollView.documentView = clipContainer
+        scrollView.onUserScroll = { [weak self] nextX, maximum in
+            self?.isPinnedToTrailingEdge = nextX >= maximum - 1.0
+        }
         content.addSubview(scrollView)
 
         bottomBorder.translatesAutoresizingMaskIntoConstraints = false
@@ -116,23 +125,31 @@ public final class BreadcrumbBarView: NSView {
 
     public override func layout() {
         super.layout()
+        glassView.layoutSubtreeIfNeeded()
         let clip = scrollView.contentView
         let clipWidth = clip.bounds.width
-        let wasPinnedToEnd = previousClipWidth > 0
-            && clip.bounds.maxX >= clipContainer.frame.width - 1.0
-        let contentWidth = max(clipWidth, stackView.fittingSize.width)
+        clipContainer.layoutSubtreeIfNeeded()
+        let trailingEdge = segmentButtons.last.map { $0.convert($0.bounds, to: clipContainer).maxX } ?? 0
+        let contentWidth = max(clipWidth, stackView.fittingSize.width, stackView.frame.maxX, trailingEdge)
         let size = NSSize(width: contentWidth, height: clip.bounds.height)
         if clipContainer.frame.size != size {
             clipContainer.setFrameSize(size)
+            clipContainer.layoutSubtreeIfNeeded()
         }
-        clipContainer.layoutSubtreeIfNeeded()
 
         guard clipWidth > 0 else { return }
-        let maxOffsetX = max(0, contentWidth - clipWidth)
-        if shouldRevealTrailingSegment || (clipWidth != previousClipWidth && wasPinnedToEnd) {
+        let finalTrailing = segmentButtons.last.map { $0.convert($0.bounds, to: clipContainer).maxX } ?? contentWidth
+        let finalContentWidth = max(contentWidth, finalTrailing)
+        if clipContainer.frame.width < finalContentWidth {
+            clipContainer.setFrameSize(NSSize(width: finalContentWidth, height: clip.bounds.height))
+            clipContainer.layoutSubtreeIfNeeded()
+        }
+        let maxOffsetX = max(0, finalContentWidth - clipWidth)
+        if shouldRevealTrailingSegment || (clipWidth != previousClipWidth && isPinnedToTrailingEdge) {
             clip.scroll(to: NSPoint(x: maxOffsetX, y: 0))
             scrollView.reflectScrolledClipView(clip)
             shouldRevealTrailingSegment = false
+            isPinnedToTrailingEdge = true
         } else if clip.bounds.minX > maxOffsetX {
             clip.scroll(to: NSPoint(x: maxOffsetX, y: 0))
             scrollView.reflectScrolledClipView(clip)
@@ -169,6 +186,7 @@ public final class BreadcrumbBarView: NSView {
         displayedSegments = segments
         if segmentsChanged {
             shouldRevealTrailingSegment = true
+            isPinnedToTrailingEdge = true
         }
         rebuildButtons()
     }
@@ -288,6 +306,7 @@ public final class BreadcrumbBarView: NSView {
             button.image = Self.icon(for: segment.kind)
             button.setAccessibilityLabel(segment.title)
             button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
             stackView.addArrangedSubview(button)
             segmentButtons.append(button)
         }
