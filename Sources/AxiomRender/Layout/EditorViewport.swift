@@ -99,7 +99,11 @@ public struct EditorViewport: Sendable, Equatable {
     }
 
     public func maxScrollX(maxLineColumns: Int, lineCount: Int = 1) -> CGFloat {
-        let contentWidth = textAreaOriginX(lineCount: lineCount) + CGFloat(max(0, maxLineColumns) + 4) * metrics.cellWidthPoints
+        let extraColumns = inlayHints.values.lazy.map { hints in
+            hints.reduce(0) { $0 + visualColumn(in: Self.inlayText($1)) }
+        }.max() ?? 0
+        let contentWidth = textAreaOriginX(lineCount: lineCount)
+            + CGFloat(max(0, maxLineColumns) + extraColumns + 4) * metrics.cellWidthPoints
         return max(0, contentWidth - viewportSize.width)
     }
 
