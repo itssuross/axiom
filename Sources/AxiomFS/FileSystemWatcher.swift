@@ -174,7 +174,11 @@ public final class FileSystemWatcher: Sendable {
             if (flag & rescanMask) != 0 || path == context.rootPath {
                 requiresFullRescan = true
             }
-            changedPaths.append(path)
+            if (flag & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)) != 0 {
+                changedPaths.append(context.rootPath)
+            } else {
+                changedPaths.append(path)
+            }
         }
 
         if !changedPaths.isEmpty || requiresFullRescan {
