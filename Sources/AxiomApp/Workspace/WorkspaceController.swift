@@ -78,8 +78,8 @@ public final class WorkspaceController {
     private var appearanceObservation: NSKeyValueObservation?
     private var watchGeneration: UInt64 = 0
     private var directoryScanGeneration: UInt64 = 0
-    private var isDirectoryScanRunning = false
-    private var pendingDirectoryScan: (@Sendable () throws -> ProjectIndex)?
+    private var directoryScanCancellation: ProjectScanCancellation?
+    private var pendingDirectoryScan: (@Sendable (ProjectScanCancellation) throws -> ProjectIndex)?
     private var lspGeneration: UInt64 = 0
     private var diagnosticsTask: Task<Void, Never>?
     private var gitGeneration: UInt64 = 0
@@ -143,6 +143,7 @@ public final class WorkspaceController {
     }
 
     deinit {
+        directoryScanCancellation?.cancel()
         diagnosticsTask?.cancel()
     }
 
@@ -228,7 +229,8 @@ public final class WorkspaceController {
 
         watcher?.stop()
         watchGeneration &+= 1
-        isDirectoryScanRunning = false
+        directoryScanCancellation?.cancel()
+        directoryScanCancellation = nil
         pendingDirectoryScan = nil
         let generation = watchGeneration
 
@@ -262,10 +264,10 @@ public final class WorkspaceController {
             if hasWorkspaceFileChange {
                 Task { @MainActor [weak controller] in
                     guard let controller, controller.watchGeneration == generation else { return }
-                    controller.handleWatchedFileChanges(batch, under: standardized)
-                    controller.scheduleDirectoryRefresh {
-                        try DirectoryScanner.scan(rootURL: standardized)
+                    controller.scheduleDirectoryRefresh { cancellation in
+                        try DirectoryScanner.scan(rootURL: standardized, cancellation: cancellation)
                     }
+                    controller.handleWatchedFileChanges(batch, under: standardized)
                 }
             } else {
                 Task { @MainActor [weak controller] in
@@ -284,24 +286,26 @@ public final class WorkspaceController {
         onWorkspaceChanged?()
     }
 
-    func scheduleDirectoryRefresh(_ scan: @escaping @Sendable () throws -> ProjectIndex) {
+    func scheduleDirectoryRefresh(_ scan: @escaping @Sendable (ProjectScanCancellation) throws -> ProjectIndex) {
         directoryScanGeneration &+= 1
+        directoryScanCancellation?.cancel()
         pendingDirectoryScan = scan
         startPendingDirectoryScan()
     }
 
     private func startPendingDirectoryScan() {
-        guard !isDirectoryScanRunning, let scan = pendingDirectoryScan else { return }
+        guard directoryScanCancellation == nil, let scan = pendingDirectoryScan else { return }
         pendingDirectoryScan = nil
-        isDirectoryScanRunning = true
+        let cancellation = ProjectScanCancellation()
+        directoryScanCancellation = cancellation
         let generation = directoryScanGeneration
         let session = watchGeneration
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let updated = try? scan()
+            let updated = try? scan(cancellation)
             Task { @MainActor [weak self] in
                 guard let self, self.watchGeneration == session else { return }
-                self.isDirectoryScanRunning = false
+                self.directoryScanCancellation = nil
                 if generation == self.directoryScanGeneration, let updated {
                     self.projectIndex = updated
                     self.refreshGitState()
@@ -315,6 +319,7 @@ public final class WorkspaceController {
     private func refreshDirectoryIndex() {
         guard let rootURL, let updated = try? DirectoryScanner.scan(rootURL: rootURL) else { return }
         directoryScanGeneration &+= 1
+        directoryScanCancellation?.cancel()
         pendingDirectoryScan = nil
         projectIndex = updated
     }
@@ -1375,7 +1380,8 @@ public final class WorkspaceController {
             watcher?.stop()
             watcher = nil
             watchGeneration &+= 1
-            isDirectoryScanRunning = false
+            directoryScanCancellation?.cancel()
+            directoryScanCancellation = nil
             pendingDirectoryScan = nil
             rootURL = nil
             updateExternalDirectoryWatchers()
