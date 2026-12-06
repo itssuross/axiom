@@ -19,6 +19,7 @@ public final class EditorFrameCache {
         let textOriginX: CGFloat
         let scrollOffsetX: CGFloat
         let viewportWidth: CGFloat
+        let topPadding: CGFloat
         let wordWrap: WordWrapMode
         let wrapLimit: Int?
         let showIndentGuides: Bool
@@ -32,9 +33,22 @@ public final class EditorFrameCache {
         let hints: [LSPInlayHint]
         let tokens: [SyntaxToken]
         let layout: FrameInstanceBuilder.LineLayout
+        let leadingIndentColumns: Int
+        let isBlank: Bool
+        let usedAtlasPages: [Int]
         var baseVisualRow: Int
         var glyphs: [GlyphInstance]
         var needsTextCheck: Bool
+    }
+
+    private struct CachedInlineDiagnostic {
+        let diagnostics: [LSPDiagnostic]
+        let visualLine: Int
+        let lastRowColumns: Int
+        let isCompactBadge: Bool
+        let pillRect: RectInstance
+        var glyphs: [GlyphInstance]
+        let usedAtlasPages: [Int]
     }
 
     private struct TextStyle: Equatable {
@@ -55,6 +69,7 @@ public final class EditorFrameCache {
     private var header: CacheHeader?
     private var cachedRope: Rope?
     private var lineCache: [Int: CachedLine] = [:]
+    private var inlineDiagnosticCache: [Int: CachedInlineDiagnostic] = [:]
 
     private var textGlyphsScratch: [GlyphInstance] = []
     private var overlayBadgeGlyphsScratch: [GlyphInstance] = []
@@ -76,6 +91,7 @@ public final class EditorFrameCache {
         header = nil
         cachedRope = nil
         lineCache.removeAll(keepingCapacity: true)
+        inlineDiagnosticCache.removeAll(keepingCapacity: true)
     }
 
     public func build(
@@ -103,10 +119,17 @@ public final class EditorFrameCache {
         let rope = document.rope
         let lineCount = rope.lineCount
         let tabWidth = max(1, document.tabWidth)
-        let wrappedVisible = viewport.visibleWrappedLines(in: rope, tabWidth: tabWidth)
-        let visibleRange = wrappedVisible.lines
-        let visualRowStarts = wrappedVisible.visualRowStarts
         let wrapLimit = viewport.wrapColumnLimit(lineCount: lineCount)
+        let visibleRange: Range<Int>
+        let visualRowStarts: [Int: Int]
+        if wrapLimit == nil {
+            visibleRange = viewport.visibleLineRange(lineCount: lineCount)
+            visualRowStarts = [:]
+        } else {
+            let wrappedVisible = viewport.visibleWrappedLines(in: rope, tabWidth: tabWidth)
+            visibleRange = wrappedVisible.lines
+            visualRowStarts = wrappedVisible.visualRowStarts
+        }
         let metrics = viewport.metrics
         let scale = metrics.backingScaleFactor
         let cellWidth = metrics.cellWidthPoints
@@ -125,6 +148,7 @@ public final class EditorFrameCache {
             textOriginX: textOriginX,
             scrollOffsetX: viewport.scrollOffset.x,
             viewportWidth: viewport.viewportSize.width,
+            topPadding: viewport.topPadding,
             wordWrap: viewport.wordWrap,
             wrapLimit: wrapLimit,
             showIndentGuides: showIndentGuides,
@@ -134,10 +158,12 @@ public final class EditorFrameCache {
         )
         if header != nextHeader {
             lineCache.removeAll(keepingCapacity: true)
+            inlineDiagnosticCache.removeAll(keepingCapacity: true)
             cachedRope = nil
             header = nextHeader
         } else if let previousRope = cachedRope, !previousRope.sharesStorage(with: rope) {
             remapLineCache(from: previousRope, to: rope, lineHeight: Float(lineHeight))
+            inlineDiagnosticCache.removeAll(keepingCapacity: true)
         }
         cachedRope = rope
 
@@ -163,6 +189,10 @@ public final class EditorFrameCache {
         var rebuiltLines = 0
         var visibleLayouts: [Int: FrameInstanceBuilder.LineLayout] = [:]
         visibleLayouts.reserveCapacity(visibleRange.count)
+        var visibleIndents: [Int: (columns: Int, isBlank: Bool)] = [:]
+        if showIndentGuides {
+            visibleIndents.reserveCapacity(visibleRange.count)
+        }
         var ephemeralLineGlyphs: [Int: [GlyphInstance]] = [:]
         var syncedAtlasWidth = atlas.texture.width
         var syncedAtlasHeight = atlas.texture.height
@@ -182,6 +212,9 @@ public final class EditorFrameCache {
                 for key in lineCache.keys {
                     lineCache[key]?.glyphs.rescaleAllUVs(by: uvScale)
                 }
+                for key in inlineDiagnosticCache.keys {
+                    inlineDiagnosticCache[key]?.glyphs.rescaleAllUVs(by: uvScale)
+                }
                 for key in ephemeralLineGlyphs.keys {
                     ephemeralLineGlyphs[key]?.rescaleAllUVs(by: uvScale)
                 }
@@ -196,8 +229,13 @@ public final class EditorFrameCache {
                     overlayBadgeGlyphsScratch.removeAll { $0.atlasPage == page }
                     gutterGlyphsScratch.removeAll { $0.atlasPage == page }
                     for key in Array(lineCache.keys) {
-                        if lineCache[key]?.glyphs.contains(where: { $0.atlasPage == page }) == true {
+                        if lineCache[key]?.usedAtlasPages.contains(slice) == true {
                             lineCache.removeValue(forKey: key)
+                        }
+                    }
+                    for key in Array(inlineDiagnosticCache.keys) {
+                        if inlineDiagnosticCache[key]?.usedAtlasPages.contains(slice) == true {
+                            inlineDiagnosticCache.removeValue(forKey: key)
                         }
                     }
                     for key in Array(ephemeralLineGlyphs.keys) {
@@ -216,6 +254,7 @@ public final class EditorFrameCache {
                     textOriginX: current.textOriginX,
                     scrollOffsetX: current.scrollOffsetX,
                     viewportWidth: current.viewportWidth,
+                    topPadding: current.topPadding,
                     wordWrap: current.wordWrap,
                     wrapLimit: current.wrapLimit,
                     showIndentGuides: current.showIndentGuides,
@@ -242,10 +281,13 @@ public final class EditorFrameCache {
                         cached.baseVisualRow = currentBaseRow
                         lineCache[line] = cached
                     }
-                    for glyph in cached.glyphs {
-                        atlas.markSliceUsed(Int(glyph.atlasPage))
+                    for page in cached.usedAtlasPages {
+                        atlas.markSliceUsed(page)
                     }
                     visibleLayouts[line] = cached.layout
+                    if showIndentGuides {
+                        visibleIndents[line] = (cached.leadingIndentColumns, cached.isBlank)
+                    }
                     reusedLines += 1
                     continue
                 }
@@ -260,10 +302,13 @@ public final class EditorFrameCache {
                     }
                     cached.needsTextCheck = false
                     lineCache[line] = cached
-                    for glyph in cached.glyphs {
-                        atlas.markSliceUsed(Int(glyph.atlasPage))
+                    for page in cached.usedAtlasPages {
+                        atlas.markSliceUsed(page)
                     }
                     visibleLayouts[line] = cached.layout
+                    if showIndentGuides {
+                        visibleIndents[line] = (cached.leadingIndentColumns, cached.isBlank)
+                    }
                     reusedLines += 1
                     continue
                 }
@@ -505,6 +550,10 @@ public final class EditorFrameCache {
                 hintColumns: hintColumns,
                 wrappedSegments: resolvedSegments
             )
+            let indentInfo = FrameInstanceBuilder.leadingIndentColumns(lineText, tabWidth: tabWidth)
+            if showIndentGuides {
+                visibleIndents[line] = indentInfo
+            }
             if lineAffectedByEviction {
                 lineCache.removeValue(forKey: line)
                 ephemeralLineGlyphs[line] = lineGlyphs
@@ -514,6 +563,9 @@ public final class EditorFrameCache {
                     hints: viewport.inlayHints[line, default: []],
                     tokens: lineTokens,
                     layout: layout,
+                    leadingIndentColumns: indentInfo.columns,
+                    isBlank: indentInfo.isBlank,
+                    usedAtlasPages: distinctAtlasPages(in: lineGlyphs),
                     baseVisualRow: baseVisualRow,
                     glyphs: lineGlyphs,
                     needsTextCheck: false
@@ -593,7 +645,8 @@ public final class EditorFrameCache {
                 lineCount: lineCount,
                 theme: theme,
                 flags: scrollFlag,
-                applyVerticalScroll: false
+                applyVerticalScroll: false,
+                cachedIndents: visibleIndents
             ))
         }
 
@@ -747,11 +800,30 @@ public final class EditorFrameCache {
         if showInlineDiagnostics && !index.diagnostics.isEmpty {
             for line in visibleRange {
                 let lineDiagnostics = index.starting(on: line)
-                guard let layout = visibleLayouts[line] else { continue }
+                guard !lineDiagnostics.isEmpty, let layout = visibleLayouts[line] else { continue }
                 let baseRow = visualRowStarts[line] ?? line
                 let lastSegment = layout.wrappedSegments.last
                 let visualLine = baseRow + (lastSegment?.rowIndexInLine ?? 0)
                 let lastRowColumns = lastSegment.map { max(0, $0.endVisualColumn - $0.startVisualColumn) } ?? layout.totalColumns
+
+                if let cached = inlineDiagnosticCache[line],
+                   cached.visualLine == visualLine,
+                   cached.lastRowColumns == lastRowColumns,
+                   cached.diagnostics == lineDiagnostics
+                {
+                    for page in cached.usedAtlasPages {
+                        atlas.markSliceUsed(page)
+                    }
+                    if cached.isCompactBadge {
+                        overlayBadgeRectsScratch.append(cached.pillRect)
+                        overlayBadgeGlyphsScratch.append(contentsOf: cached.glyphs)
+                    } else {
+                        backgroundRectsScratch.append(cached.pillRect)
+                        textGlyphsScratch.append(contentsOf: cached.glyphs)
+                    }
+                    continue
+                }
+
                 guard let inlineLayout = FrameInstanceBuilder.inlineDiagnosticLayout(
                           for: lineDiagnostics,
                           line: visualLine,
@@ -760,6 +832,7 @@ public final class EditorFrameCache {
                           viewport: viewport
                       )
                 else {
+                    inlineDiagnosticCache.removeValue(forKey: line)
                     continue
                 }
 
@@ -770,6 +843,7 @@ public final class EditorFrameCache {
                 let pillRect = inlineLayout.pillRect
                 let docPillY = docLineTopY + 1
 
+                let pillInstance: RectInstance
                 if summary.isCompactBadge {
                     let bg = theme.background
                     let tint: Float = 0.22
@@ -779,26 +853,25 @@ public final class EditorFrameCache {
                         bg.b * (1 - tint) + severityColor.b * tint,
                         0.96
                     )
-                    overlayBadgeRectsScratch.append(
-                        RectInstance(
-                            origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
-                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
-                            color: badgeBg,
-                            flags: scrollFlag
-                        )
+                    pillInstance = RectInstance(
+                        origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
+                        size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
+                        color: badgeBg,
+                        flags: scrollFlag
                     )
                 } else {
                     let pillColor = SIMD4<Float>(severityColor.r, severityColor.g, severityColor.b, 0.11)
-                    backgroundRectsScratch.append(
-                        RectInstance(
-                            origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
-                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
-                            color: pillColor,
-                            flags: scrollFlag
-                        )
+                    pillInstance = RectInstance(
+                        origin: SIMD2<Float>(Float(pillRect.x), Float(docPillY)),
+                        size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
+                        color: pillColor,
+                        flags: scrollFlag
                     )
                 }
 
+                var diagGlyphs: [GlyphInstance] = []
+                diagGlyphs.reserveCapacity(summary.text.count)
+                var diagAffectedByEviction = false
                 var colOffset = 0
                 for character in summary.text {
                     let text = String(character)
@@ -809,7 +882,18 @@ public final class EditorFrameCache {
                     )
                     let growthBefore = atlas.growthGeneration
                     let (entry, page) = atlas.rasterizedGlyph(for: key)
-                    syncAtlasGrowth(from: growthBefore)
+                    let change = syncAtlasGrowth(from: growthBefore)
+                    if let uvScale = change.uvScale {
+                        diagGlyphs.rescaleAllUVs(by: uvScale)
+                    }
+                    for slice in change.evictedSlices {
+                        let evictedPage = UInt32(slice)
+                        let before = diagGlyphs.count
+                        diagGlyphs.removeAll { $0.atlasPage == evictedPage }
+                        if diagGlyphs.count != before {
+                            diagAffectedByEviction = true
+                        }
+                    }
                     if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
                         let cellX = inlineLayout.textOriginX + CGFloat(colOffset) * cellWidth
                         let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
@@ -817,24 +901,42 @@ public final class EditorFrameCache {
                         let glyphW = CGFloat(entry.pixelWidth) / scale
                         let glyphH = CGFloat(entry.pixelHeight) / scale
                         if glyphX >= inlineLayout.clipMinX && glyphX + glyphW <= inlineLayout.clipMaxX {
-                            let instance = GlyphInstance(
-                                origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
-                                size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                                uvMin: entry.uvMin,
-                                uvMax: entry.uvMax,
-                                color: severityColor.simd,
-                                isColorGlyph: entry.isColorGlyph ? 1 : 0,
-                                atlasPage: UInt32(page),
-                                flags: 1
+                            diagGlyphs.append(
+                                GlyphInstance(
+                                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                                    uvMin: entry.uvMin,
+                                    uvMax: entry.uvMax,
+                                    color: severityColor.simd,
+                                    isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                                    atlasPage: UInt32(page),
+                                    flags: 1
+                                )
                             )
-                            if summary.isCompactBadge {
-                                overlayBadgeGlyphsScratch.append(instance)
-                            } else {
-                                textGlyphsScratch.append(instance)
-                            }
                         }
                     }
                     colOffset += max(1, viewport.visualColumn(in: text))
+                }
+
+                if summary.isCompactBadge {
+                    overlayBadgeRectsScratch.append(pillInstance)
+                    overlayBadgeGlyphsScratch.append(contentsOf: diagGlyphs)
+                } else {
+                    backgroundRectsScratch.append(pillInstance)
+                    textGlyphsScratch.append(contentsOf: diagGlyphs)
+                }
+                if diagAffectedByEviction {
+                    inlineDiagnosticCache.removeValue(forKey: line)
+                } else {
+                    inlineDiagnosticCache[line] = CachedInlineDiagnostic(
+                        diagnostics: lineDiagnostics,
+                        visualLine: visualLine,
+                        lastRowColumns: lastRowColumns,
+                        isCompactBadge: summary.isCompactBadge,
+                        pillRect: pillInstance,
+                        glyphs: diagGlyphs,
+                        usedAtlasPages: distinctAtlasPages(in: diagGlyphs)
+                    )
                 }
             }
         }
@@ -1026,11 +1128,30 @@ public final class EditorFrameCache {
     }
 
     private func pruneLineCache(around visibleRange: Range<Int>) {
-        guard lineCache.count > Self.maxCachedLines else { return }
-        let margin = max(64, visibleRange.count * 2)
-        let keepLower = max(0, visibleRange.lowerBound - margin)
-        let keepUpper = visibleRange.upperBound + margin
-        lineCache = lineCache.filter { $0.key >= keepLower && $0.key < keepUpper }
+        if lineCache.count > Self.maxCachedLines {
+            let margin = max(64, visibleRange.count * 2)
+            let keepLower = max(0, visibleRange.lowerBound - margin)
+            let keepUpper = visibleRange.upperBound + margin
+            lineCache = lineCache.filter { $0.key >= keepLower && $0.key < keepUpper }
+        }
+        if inlineDiagnosticCache.count > Self.maxCachedLines {
+            let margin = max(64, visibleRange.count * 2)
+            let keepLower = max(0, visibleRange.lowerBound - margin)
+            let keepUpper = visibleRange.upperBound + margin
+            inlineDiagnosticCache = inlineDiagnosticCache.filter { $0.key >= keepLower && $0.key < keepUpper }
+        }
+    }
+
+    private func distinctAtlasPages(in glyphs: [GlyphInstance]) -> [Int] {
+        var pages: [Int] = []
+        pages.reserveCapacity(2)
+        for glyph in glyphs {
+            let page = Int(glyph.atlasPage)
+            if !pages.contains(page) {
+                pages.append(page)
+            }
+        }
+        return pages
     }
 
     private func snapToPixelGrid(_ value: CGFloat, scale: CGFloat) -> CGFloat {
