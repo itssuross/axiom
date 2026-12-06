@@ -2,16 +2,18 @@ import Dispatch
 import Foundation
 import Synchronization
 
-public enum ProjectSearchError: Error, Sendable, Equatable, LocalizedError {
+public enum ProjectSearchError: Error, Sendable, Equatable {
     case emptyPattern
     case invalidRegex(String)
+}
+
+public enum ProjectReplaceError: Error, Sendable, Equatable, LocalizedError {
     case staleResult(String)
 
     public var errorDescription: String? {
         switch self {
-        case .emptyPattern: return "The search pattern is empty."
-        case .invalidRegex(let message): return message
-        case .staleResult(let path): return "Search results for \(path) are stale. Run the search again before replacing."
+        case .staleResult(let path):
+            return "Search results for \(path) are stale. Run the search again before replacing."
         }
     }
 }
@@ -157,7 +159,7 @@ public struct ProjectSearcher: Sendable {
             for match in result.matches.reversed() {
                 let range = match.matchByteRange
                 guard range.lowerBound >= 0, range.upperBound <= lastLowerBound else {
-                    throw ProjectSearchError.staleResult(result.relativePath)
+                    throw ProjectReplaceError.staleResult(result.relativePath)
                 }
 
                 if report.query.isRegex {
@@ -181,7 +183,7 @@ public struct ProjectSearcher: Sendable {
         guard let snapshot = result.snapshot,
               let data = MappedFileScanner.readSnapshot(at: result.fileURL, maxFileBytes: snapshot.byteCount),
               SearchSnapshot(data) == snapshot
-        else { throw ProjectSearchError.staleResult(result.relativePath) }
+        else { throw ProjectReplaceError.staleResult(result.relativePath) }
         return data
     }
 
