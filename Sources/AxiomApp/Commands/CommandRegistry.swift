@@ -230,6 +230,7 @@ public final class CommandRegistry {
             )
         }
         register(id: "view.toggleTheme", title: "Toggle Theme", category: "View")
+        register(id: "view.toggleWordWrap", title: "Toggle Word Wrap", category: "View", defaultBinding: KeystrokeBinding.parse("Option+Z"))
         register(id: "view.zoomIn", title: "Zoom In", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+="))
         register(id: "view.zoomOut", title: "Zoom Out", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+-"))
         register(id: "view.resetZoom", title: "Actual Size", category: "View", defaultBinding: KeystrokeBinding.parse("Cmd+0"))
