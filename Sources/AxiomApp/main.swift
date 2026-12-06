@@ -22,9 +22,13 @@ if arguments.contains("--help") || arguments.contains("-h") {
 let paths = arguments.filter { !$0.hasPrefix("-") }.map {
     URL(fileURLWithPath: $0).standardizedFileURL
 }
-let bundleURL = Bundle.main.bundleURL.resolvingSymlinksInPath()
+let executableURL = Bundle.main.executableURL?.resolvingSymlinksInPath()
+let bundleURL = executableURL?.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let launchGuard = "AXIOM_LAUNCHED_BY_LAUNCH_SERVICES"
-if bundleURL.pathExtension == "app", getppid() != 1, ProcessInfo.processInfo.environment[launchGuard] != "1" {
+if let bundleURL, bundleURL.pathExtension == "app",
+   Bundle(url: bundleURL)?.executableURL?.resolvingSymlinksInPath() == executableURL,
+   getppid() != 1, ProcessInfo.processInfo.environment[launchGuard] != "1"
+{
     let launch = Process()
     launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     var options = ["-a", bundleURL.path, "--env", "\(launchGuard)=1"]
