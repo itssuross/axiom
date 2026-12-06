@@ -58,7 +58,10 @@ public final class WorkspaceController {
     public private(set) var splitTree: EditorSplitNode
     public private(set) var activePaneID: UUID
     public private(set) var lspManager: LSPWorkspaceManager
-    public private(set) var diagnosticsByURL: [URL: [LSPDiagnostic]] = [:]
+    private var diagnosticIndicesByURL: [URL: LSPDiagnosticIndex] = [:]
+    public var diagnosticsByURL: [URL: [LSPDiagnostic]] {
+        diagnosticIndicesByURL.mapValues(\.diagnostics)
+    }
     public private(set) var gitStatus: GitRepositoryStatus?
     public private(set) var gitLineStatusesByURL: [URL: [Int: GitLineStatus]] = [:]
     public var config: AxiomConfig
@@ -614,11 +617,11 @@ public final class WorkspaceController {
         }
         updateExternalDirectoryWatchers()
 
-        let staleDiagKeys = diagnosticsByURL.keys.filter { key in
+        let staleDiagKeys = diagnosticIndicesByURL.keys.filter { key in
             key == oldStandardized || key.path.hasPrefix(oldPrefix)
         }
         for key in staleDiagKeys {
-            diagnosticsByURL.removeValue(forKey: key)
+            diagnosticIndicesByURL.removeValue(forKey: key)
         }
 
         refreshDirectoryIndex()
@@ -675,11 +678,11 @@ public final class WorkspaceController {
             notifyDocumentClosedIfUnused(url: closedURL)
         }
 
-        let staleDiagKeys = diagnosticsByURL.keys.filter { key in
+        let staleDiagKeys = diagnosticIndicesByURL.keys.filter { key in
             key == standardized || key.path.hasPrefix(dirPrefix)
         }
         for key in staleDiagKeys {
-            diagnosticsByURL.removeValue(forKey: key)
+            diagnosticIndicesByURL.removeValue(forKey: key)
         }
 
         refreshDirectoryIndex()
@@ -691,7 +694,11 @@ public final class WorkspaceController {
     }
 
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
-        diagnosticsByURL[url.standardizedFileURL] ?? []
+        diagnosticIndex(for: url).diagnostics
+    }
+
+    package func diagnosticIndex(for url: URL) -> LSPDiagnosticIndex {
+        diagnosticIndicesByURL[url.standardizedFileURL] ?? .empty
     }
 
     public func documentVersion(for url: URL) -> Int? {
@@ -1181,7 +1188,7 @@ public final class WorkspaceController {
         if let version = documentVersionsByURL.removeValue(forKey: standardized) {
             closedDocumentVersionsByURL[standardized] = version
         }
-        diagnosticsByURL.removeValue(forKey: standardized)
+        diagnosticIndicesByURL.removeValue(forKey: standardized)
         let manager = lspManager
         Task {
             await manager.documentClosed(url: standardized)
@@ -1266,7 +1273,7 @@ public final class WorkspaceController {
 
         lspGeneration &+= 1
         let generation = lspGeneration
-        diagnosticsByURL.removeAll()
+        diagnosticIndicesByURL.removeAll()
         documentVersionsByURL.removeAll()
         closedDocumentVersionsByURL.removeAll()
 
@@ -1288,19 +1295,19 @@ public final class WorkspaceController {
 
     private func attachLSPDiagnosticsHandler(to manager: LSPWorkspaceManager, generation: UInt64) {
         diagnosticsTask?.cancel()
-        let (updates, continuation) = AsyncStream<(String, [LSPDiagnostic])>.makeStream()
+        let (updates, continuation) = AsyncStream<(String, LSPDiagnosticIndex)>.makeStream()
         diagnosticsTask = Task { [weak self] in
             defer { continuation.finish() }
-            await manager.setDiagnosticsUpdateHandler { uri, diagnostics in
-                continuation.yield((uri, diagnostics))
+            await manager.setDiagnosticIndexUpdateHandler { uri, index in
+                continuation.yield((uri, index))
             }
-            for await (uri, diagnostics) in updates {
+            for await (uri, index) in updates {
                 guard let self, self.lspGeneration == generation else { break }
                 guard let url = LSPURI.toFileURL(uri)?.standardizedFileURL else { continue }
-                if diagnostics.isEmpty {
-                    self.diagnosticsByURL.removeValue(forKey: url)
+                if index.diagnostics.isEmpty {
+                    self.diagnosticIndicesByURL.removeValue(forKey: url)
                 } else {
-                    self.diagnosticsByURL[url] = diagnostics
+                    self.diagnosticIndicesByURL[url] = index
                 }
                 self.onWorkspaceChanged?()
             }
