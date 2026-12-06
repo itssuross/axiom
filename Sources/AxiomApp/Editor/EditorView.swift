@@ -16,20 +16,45 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private final class EditorScroller: NSScroller {
         var vertical = false
+        private var grabOffset: CGFloat?
 
         override func mouseDown(with event: NSEvent) {
-            if testPart(event.locationInWindow) == .knob {
-                super.mouseDown(with: event)
-                return
+            let coordinate = axisPosition(of: convert(event.locationInWindow, from: nil))
+            let knob = axisRange(of: rect(for: .knob))
+            if knob.contains(coordinate) {
+                grabOffset = coordinate - knob.lowerBound
+            } else {
+                let center = (knob.upperBound - knob.lowerBound) / 2
+                grabOffset = center
+                moveKnob(to: coordinate - center)
             }
-            let point = convert(event.locationInWindow, from: nil)
-            let track = rect(for: .knobSlot)
-            let knob = rect(for: .knob)
-            let travel = vertical ? track.height - knob.height : track.width - knob.width
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let grabOffset else { return }
+            moveKnob(to: axisPosition(of: convert(event.locationInWindow, from: nil)) - grabOffset)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            grabOffset = nil
+        }
+
+        private func axisPosition(of point: NSPoint) -> CGFloat {
+            if !vertical { return point.x }
+            return isFlipped ? point.y : -point.y
+        }
+
+        private func axisRange(of rect: NSRect) -> Range<CGFloat> {
+            if !vertical { return rect.minX..<rect.maxX }
+            return isFlipped ? rect.minY..<rect.maxY : -rect.maxY ..< -rect.minY
+        }
+
+        private func moveKnob(to position: CGFloat) {
+            let track = axisRange(of: rect(for: .knobSlot))
+            let knob = axisRange(of: rect(for: .knob))
+            let travel = (track.upperBound - track.lowerBound) - (knob.upperBound - knob.lowerBound)
             guard travel > 0 else { return }
-            let y = isFlipped ? point.y - track.minY : track.maxY - point.y
-            let distance = vertical ? y - knob.height / 2 : point.x - track.minX - knob.width / 2
-            doubleValue = min(max(distance / travel, 0), 1)
+            doubleValue = min(max((position - track.lowerBound) / travel, 0), 1)
             _ = sendAction(action, to: target)
         }
     }
@@ -606,6 +631,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         ] {
             scroller.isHidden = limit <= 0 || visibleExtent <= 0
             guard !scroller.isHidden else { continue }
+            scroller.knobStyle = controller.theme.isDark ? .light : .dark
             scroller.knobProportion = visibleExtent / (visibleExtent + limit)
             scroller.doubleValue = min(max(offset / limit, 0), 1)
         }
