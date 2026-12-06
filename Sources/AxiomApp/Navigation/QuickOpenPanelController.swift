@@ -6,7 +6,7 @@ import AxiomRender
 @MainActor
 public final class QuickOpenPanelController: NSWindowController,
     NSWindowDelegate,
-    NSTextFieldDelegate,
+    NSSearchFieldDelegate,
     NSTableViewDataSource,
     NSTableViewDelegate
 {
@@ -36,7 +36,7 @@ public final class QuickOpenPanelController: NSWindowController,
 
     private let glassView = NSGlassEffectView(chromeCornerRadius: 16)
     private let containerView = NSView()
-    private let searchField = NSTextField()
+    public let searchField = NSSearchField()
     private let dividerView = NSView()
     private let scrollView = NSScrollView()
     private let tableView = NSTableView()
@@ -157,9 +157,9 @@ public final class QuickOpenPanelController: NSWindowController,
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.placeholderString = "Type a file name to open…"
         searchField.font = NSFont.systemFont(ofSize: 15, weight: .regular)
-        searchField.isBordered = false
-        searchField.drawsBackground = false
         searchField.focusRingType = .none
+        searchField.sendsSearchStringImmediately = true
+        searchField.sendsWholeSearchString = false
         searchField.delegate = self
         containerView.addSubview(searchField)
 
@@ -194,7 +194,7 @@ public final class QuickOpenPanelController: NSWindowController,
             searchField.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 12),
             searchField.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 14),
             searchField.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -14),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(equalToConstant: 28),
 
             dividerView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
             dividerView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
@@ -318,11 +318,12 @@ public final class QuickOpenPanelController: NSWindowController,
     func applyTheme(_ theme: EditorTheme) {
         currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
-        window?.appearance = NSAppearance(named: appearanceName)
+        let appearance = NSAppearance(named: appearanceName)
+        window?.appearance = appearance
+        glassView.appearance = appearance
         glassView.applyChromeTheme(theme)
         tableView.reloadData()
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        searchField.textColor = Self.nsColor(theme.foreground)
     }
 
     private static func parentDirectoryPath(of relativePath: String) -> String {
