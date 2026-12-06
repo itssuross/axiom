@@ -32,6 +32,88 @@ final class LSPClientTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testSignatureAndInlayRequestsDecodeAndCancel() async throws {
+        let log = workspaceURL.appending(path: "inlay-request-log")
+        let spec = LSPServerSpec(language: .swift, executableURL: serverURL, arguments: ["--inlay-log", log.path])
+        let client = LSPClient(spec: spec)
+        try await client.start(rootURL: workspaceURL)
+        defer { Task { await client.stop() } }
+        let uri = LSPURI.fromFileURL(workspaceURL.appending(path: "call.swift"))
+        let position = LSPPosition(line: 0, character: 2)
+        let signature = try await client.signatureHelp(uri: uri, position: position, trigger: "(")
+        XCTAssertEqual(signature?.signatures.first?.parameters?.first?.label, .offsets(2, 8))
+        let unsupported = try await client.signatureHelp(uri: uri, position: position, trigger: "x")
+        XCTAssertNil(unsupported)
+
+        let hints = try await client.inlayHints(uri: uri, range: LSPRange(start: position, end: position))
+        XCTAssertEqual(hints.first?.label, "value: ")
+        XCTAssertEqual(hints.first?.kind, .parameter)
+        XCTAssertEqual(hints.first?.paddingLeft, true)
+        let pending = Task {
+            try await client.inlayHints(uri: uri, range: LSPRange(start: position, end: LSPPosition(line: 1, character: 0)))
+        }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: log.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: log.path))
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            XCTFail("Expected request cancellation")
+        } catch is CancellationError {}
+        for _ in 0..<200 {
+            if (try? String(contentsOf: log, encoding: .utf8))?.contains("cancelled") == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "pending\ncancelled\n")
+    }
+
+    func testSemanticRequestsUseFullDeltaAndRange() async throws {
+        let uri = LSPURI.fromFileURL(workspaceURL.appending(path: "tokens.swift"))
+        let position = LSPPosition(line: 0, character: 0)
+        let range = LSPRange(start: position, end: LSPPosition(line: 1, character: 0))
+        let client = LSPClient(spec: LSPServerSpec(language: .swift, executableURL: serverURL))
+        try await client.start(rootURL: workspaceURL)
+        defer { Task { await client.stop() } }
+        let initial = try await client.semanticTokens(uri: uri, range: range)
+        XCTAssertEqual(initial?.data, [0, 0, 1, 0, 0])
+        XCTAssertEqual(initial?.isFull, true)
+        let delta = try await client.semanticTokens(uri: uri, range: range)
+        XCTAssertEqual(delta?.data, [0, 0, 2, 0, 0])
+
+        let rangeClient = LSPClient(spec: LSPServerSpec(
+            language: .swift, executableURL: serverURL, arguments: ["--range-only"]
+        ))
+        try await rangeClient.start(rootURL: workspaceURL)
+        defer { Task { await rangeClient.stop() } }
+        let ranged = try await rangeClient.semanticTokens(uri: uri, range: range)
+        XCTAssertEqual(ranged?.data, [0, 1, 1, 0, 0])
+        XCTAssertEqual(ranged?.isFull, false)
+    }
+
+    func testSemanticTokensDecodeUTF16BoundariesAndRejectStaleVersion() async throws {
+        let rope = Rope("a😀Type\r\n   call\n")
+        let tokens = LSPSemanticTokenDecoder.decode(
+            [0, 1, 1, 0, 0, 0, 2, 4, 0, 0, 1, 3, 4, 1, 0],
+            legend: ["class", "method"], rope: rope
+        )
+        XCTAssertEqual(tokens[0], [SyntaxToken(byteRange: 5..<9, kind: .type)])
+        XCTAssertEqual(tokens[1], [SyntaxToken(byteRange: 3..<7, kind: .function)])
+
+        let config = AxiomConfig(lspServers: ["swift": [serverURL.path]])
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        let url = workspaceURL.appending(path: "tokens.swift")
+        await manager.documentOpened(url: url, language: .swift, text: rope.toString())
+        await manager.documentChanged(url: url, text: rope.toString() + " ")
+        let zero = LSPPosition(line: 0, character: 0)
+        let range = LSPRange(start: zero, end: zero)
+        let stale = await manager.semanticTokens(for: url, version: 1, range: range, rope: rope)
+        XCTAssertNil(stale)
+        let current = await manager.semanticTokens(for: url, version: 2, range: range, rope: rope)
+        XCTAssertEqual(current?.tokens[0], [SyntaxToken(byteRange: 0..<1, kind: .type)])
+        await manager.shutdownAll()
+    }
+
     func testInitializeHandshakeAndCapabilities() async throws {
         let spec = LSPServerSpec(language: .swift, executableURL: serverURL)
         let client = LSPClient(spec: spec)
@@ -936,6 +1018,7 @@ final class LSPClientTests: XCTestCase {
 
     var ackedProgress = false
     var ackedConfig = false
+    var pendingInlayID: Int?
     var heldDiagnostics: [String: Int] = [:]
 
     while let message = readMessage() {
@@ -982,6 +1065,13 @@ final class LSPClientTests: XCTestCase {
                     "capabilities": [
                         "textDocumentSync": syncCapability,
                         "completionProvider": ["triggerCharacters": ["."], "resolveProvider": false],
+                        "signatureHelpProvider": ["triggerCharacters": ["("]],
+                        "inlayHintProvider": ["resolveProvider": false],
+                        "semanticTokensProvider": [
+                            "legend": ["tokenTypes": ["class"], "tokenModifiers": []],
+                            "range": true,
+                            "full": args.contains("--range-only") ? false as Any : ["delta": true] as Any,
+                        ],
                         "hoverProvider": true,
                         "definitionProvider": ["workDoneProgress": true],
                     ],
@@ -1068,6 +1158,39 @@ final class LSPClientTests: XCTestCase {
                     publishDiagnostics(uri: diagURI, message: nil)
                 }
             }
+
+        case "textDocument/signatureHelp":
+            sendMessage(["jsonrpc": "2.0", "id": id ?? 0, "result": [
+                "signatures": [["label": "f(value: Int)", "parameters": [["label": [2, 8]]]]],
+                "activeParameter": 0,
+            ]])
+        case "textDocument/inlayHint":
+            let range = params?["range"] as? [String: Any]
+            let end = range?["end"] as? [String: Int]
+            if end?["line"] == 1, let log = argValue("--inlay-log") {
+                pendingInlayID = id as? Int
+                appendLine("pending", to: log)
+            } else {
+                sendMessage(["jsonrpc": "2.0", "id": id ?? 0, "result": [[
+                    "position": ["line": 0, "character": 2],
+                    "label": [["value": "value"], ["value": ": "]],
+                    "kind": 2,
+                    "paddingLeft": true,
+                ]]])
+            }
+        case "$/cancelRequest":
+            if let pendingInlayID, params?["id"] as? Int == pendingInlayID, let log = argValue("--inlay-log") {
+                appendLine("cancelled", to: log)
+            }
+        case "textDocument/semanticTokens/full":
+            sendMessage(["jsonrpc": "2.0", "id": id ?? 0, "result": ["resultId": "initial", "data": [0, 0, 1, 0, 0]]])
+        case "textDocument/semanticTokens/full/delta":
+            let data = params?["previousResultId"] as? String == "initial" ? [2] : [9]
+            sendMessage(["jsonrpc": "2.0", "id": id ?? 0, "result": [
+                "resultId": "updated", "edits": [["start": 2, "deleteCount": 1, "data": data]],
+            ]])
+        case "textDocument/semanticTokens/range":
+            sendMessage(["jsonrpc": "2.0", "id": id ?? 0, "result": ["data": [0, 1, 1, 0, 0]]])
 
         case "textDocument/completion":
             sendMessage([
