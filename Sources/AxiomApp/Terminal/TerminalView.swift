@@ -55,6 +55,26 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     public var onDidBecomeFirstResponder: (() -> Void)?
     public var onSessionOutput: (() -> Void)?
     public var onOpenFileLocation: ((FileLineLocation) -> Void)?
+    public var onOpenURL: ((URL) -> Void)?
+    public var onRequestFind: (() -> Void)?
+    public var onFindNext: (() -> Void)?
+    public var onFindPrevious: (() -> Void)?
+
+    public var searchMatches: [TerminalSearchMatch] = [] {
+        didSet {
+            if oldValue != searchMatches {
+                requestRender()
+            }
+        }
+    }
+
+    public var activeSearchMatch: TerminalSearchMatch? = nil {
+        didSet {
+            if oldValue != activeSearchMatch {
+                requestRender()
+            }
+        }
+    }
 
     public var scrollbackOffset: Int {
         session?.viewportScrollOffset ?? 0
@@ -73,6 +93,8 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     private var appLifecycleObservers: [NSObjectProtocol] = []
     private var isWindowMiniaturizedState: Bool = false
     private var isApplicationHiddenState: Bool = false
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isShowingLinkCursor: Bool = false
 
     internal var hasPendingRender: Bool { needsRender }
     internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
@@ -235,6 +257,22 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         scrollAccumulatorY = 0
         clearSelection()
         requestRender()
+    }
+
+    @discardableResult
+    public func jumpToPreviousPrompt() -> Bool {
+        guard let session, session.jumpToPreviousPrompt() else { return false }
+        scrollAccumulatorY = 0
+        requestRender()
+        return true
+    }
+
+    @discardableResult
+    public func jumpToNextPrompt() -> Bool {
+        guard let session, session.jumpToNextPrompt() else { return false }
+        scrollAccumulatorY = 0
+        requestRender()
+        return true
     }
 
     public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -429,9 +467,19 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         requestRender()
 
         let point = convert(event.locationInWindow, from: nil)
-        if event.modifierFlags.contains(.command), let location = fileLineLocation(at: point) {
-            onOpenFileLocation?(location)
-            return
+        if event.modifierFlags.contains(.command) {
+            if let url = urlLink(at: point) {
+                if let onOpenURL {
+                    onOpenURL(url)
+                } else {
+                    NSWorkspace.shared.open(url)
+                }
+                return
+            }
+            if let location = fileLineLocation(at: point) {
+                onOpenFileLocation?(location)
+                return
+            }
         }
 
         guard let snapshot = session?.viewportSnapshot(),
@@ -512,8 +560,71 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         cell.width == 0 || CharacterSet.whitespacesAndNewlines.contains(cell.scalar) == isSpace
     }
 
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updateHoverCursor(at: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
+    }
+
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        if let window {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            updateHoverCursor(at: point, modifiers: event.modifierFlags)
+        }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if isShowingLinkCursor {
+            isShowingLinkCursor = false
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func updateHoverCursor(at localPoint: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        let shouldShowHand = bounds.contains(localPoint)
+            && modifiers.contains(.command)
+            && (urlLink(at: localPoint) != nil || fileLineLocation(at: localPoint) != nil)
+        if shouldShowHand != isShowingLinkCursor {
+            isShowingLinkCursor = shouldShowHand
+            if shouldShowHand {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+    }
+
     private func viewportRow(at point: NSPoint) -> Int {
         Int(floor((bounds.maxY - point.y - Self.padding) / lineHeight))
+    }
+
+    private func viewportColumn(at point: NSPoint) -> Int {
+        let cellWidth = max(1.0, renderer?.metrics.cellWidthPoints ?? 8.0)
+        return Int(floor((point.x - bounds.minX - Self.padding) / cellWidth))
+    }
+
+    public func urlLink(at localPoint: NSPoint) -> URL? {
+        guard let snapshot = session?.viewportSnapshot() else { return nil }
+        let rowIndex = viewportRow(at: localPoint)
+        guard snapshot.cells.indices.contains(rowIndex) else { return nil }
+        let cells = snapshot.cells[rowIndex]
+        let col = viewportColumn(at: localPoint)
+        guard col >= 0 && col < cells.count else { return nil }
+        return TerminalGrid.detectURL(in: cells, at: col, hyperlinks: snapshot.hyperlinks)
     }
 
     public func fileLineLocation(at localPoint: NSPoint) -> FileLineLocation? {
@@ -531,7 +642,36 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard window?.firstResponder === self, modifiers == .control,
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if modifiers == .command {
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if key == "f" {
+                onRequestFind?()
+                return true
+            }
+            if key == "g" {
+                onFindNext?()
+                return true
+            }
+            if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first {
+                if Int(scalar.value) == NSUpArrowFunctionKey {
+                    _ = jumpToPreviousPrompt()
+                    return true
+                }
+                if Int(scalar.value) == NSDownArrowFunctionKey {
+                    _ = jumpToNextPrompt()
+                    return true
+                }
+            }
+        } else if modifiers == [.command, .shift],
+                  event.charactersIgnoringModifiers?.lowercased() == "g"
+        {
+            onFindPrevious?()
+            return true
+        }
+        guard modifiers == .control,
               let session, let encoded = encodedInput(for: event)
         else { return super.performKeyEquivalent(with: event) }
         sendInput(encoded, to: session)
@@ -725,6 +865,8 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             backingScaleFactor: currentBackingScale,
             showCursor: isFocused && offset == 0,
             selection: visibleSelection,
+            searchMatches: searchMatches,
+            activeSearchMatch: activeSearchMatch,
             in: metalLayer,
             drawable: explicitDrawable,
             presentationTimestamp: presentationTimestamp
