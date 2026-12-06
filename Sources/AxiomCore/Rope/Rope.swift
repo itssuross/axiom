@@ -134,6 +134,33 @@ public struct Rope: Sendable, Equatable {
         root === other.root
     }
 
+    public func sharedPrefixLineCount(with other: Rope) -> Int {
+        var left = [root]
+        var right = [other.root]
+        var lines = 0
+
+        while let lhs = left.last, let rhs = right.last {
+            if lhs === rhs {
+                left.removeLast()
+                right.removeLast()
+                lines += lhs.summary.newlineCount
+                continue
+            }
+            if lhs.height == 0 && rhs.height == 0 {
+                break
+            }
+            if lhs.height >= rhs.height, case .branch(let children) = lhs.content {
+                left.removeLast()
+                left.append(contentsOf: children.reversed())
+            }
+            if rhs.height >= lhs.height, case .branch(let children) = rhs.content {
+                right.removeLast()
+                right.append(contentsOf: children.reversed())
+            }
+        }
+        return lines
+    }
+
     public static func == (lhs: Rope, rhs: Rope) -> Bool {
         RopeNode.contentEquals(lhs.root, rhs.root)
     }
