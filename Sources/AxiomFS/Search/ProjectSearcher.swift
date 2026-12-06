@@ -200,10 +200,11 @@ public struct ProjectSearcher: Sendable {
                 )
             } else {
                 let staleMatches = result.matches.map { match in
-                    SearchMatchReplacementPreview(
+                    let context = previewPrefix(match.linePreview, maxBytes: 480)
+                    return SearchMatchReplacementPreview(
                         match: match,
-                        beforeLine: match.linePreview,
-                        afterLine: match.linePreview,
+                        beforeLine: context,
+                        afterLine: context,
                         replacementText: replacement
                     )
                 }
@@ -275,32 +276,51 @@ public struct ProjectSearcher: Sendable {
         replacementText: String,
         in data: Data
     ) -> (before: String, after: String) {
+        let contextBytes = 120
+        let matchBytes = 240
         let count = data.count
         let lineStart = min(max(0, match.lineByteRange.lowerBound), count)
         let lineEnd = min(max(lineStart, match.lineByteRange.upperBound), count)
         let matchStart = min(max(lineStart, match.matchByteRange.lowerBound), count)
         let matchEnd = min(max(matchStart, match.matchByteRange.upperBound), count)
 
-        var spanEnd = max(lineEnd, matchEnd)
-        while spanEnd < count && data[spanEnd] != 0x0A {
-            spanEnd += 1
-        }
-        if spanEnd > lineStart && spanEnd > matchEnd && data[spanEnd - 1] == 0x0D {
-            spanEnd -= 1
+        func scalarBoundary(at offset: Int, limit: Int) -> Int {
+            var boundary = offset
+            while boundary < min(limit, offset + 3), data[boundary] & 0xC0 == 0x80 {
+                boundary += 1
+            }
+            return boundary
         }
 
-        let beforeSlice = data[lineStart..<spanEnd]
-        let beforeLine = String(decoding: beforeSlice, as: UTF8.self)
-
-        var afterData = Data()
-        afterData.reserveCapacity(beforeSlice.count + replacementText.utf8.count)
-        afterData.append(data[lineStart..<matchStart])
-        afterData.append(contentsOf: replacementText.utf8)
-        if matchEnd < spanEnd {
-            afterData.append(data[matchEnd..<spanEnd])
+        let start = scalarBoundary(at: max(lineStart, matchStart - contextBytes), limit: matchStart)
+        let suffixLimit = min(count, matchEnd + contextBytes + 1)
+        var end = matchEnd
+        while end < suffixLimit && data[end] != 0x0A {
+            end += 1
         }
-        let afterLine = String(decoding: afterData, as: UTF8.self)
-        return (beforeLine, afterLine)
+        let hasMoreSuffix = end == suffixLimit && end < count
+            && (end < lineEnd || data[end] != 0x0A)
+        if end > matchEnd && data[end - 1] == 0x0D && !hasMoreSuffix {
+            end -= 1
+        }
+        end = scalarBoundary(at: end, limit: count)
+        let matchPreviewEnd = scalarBoundary(at: min(matchEnd, matchStart + matchBytes), limit: matchEnd)
+
+        let prefix = (start > lineStart ? "…" : "") + String(decoding: data[start..<matchStart], as: UTF8.self)
+        let suffix = String(decoding: data[matchEnd..<end], as: UTF8.self) + (hasMoreSuffix ? "…" : "")
+        let before = String(decoding: data[matchStart..<matchPreviewEnd], as: UTF8.self)
+            + (matchPreviewEnd < matchEnd ? "…" : "")
+        return (prefix + before + suffix, prefix + previewPrefix(replacementText, maxBytes: matchBytes) + suffix)
+    }
+
+    private static func previewPrefix(_ text: String, maxBytes: Int) -> String {
+        let bytes = text.utf8
+        var prefix = bytes.prefix(maxBytes)
+        guard prefix.endIndex != bytes.endIndex else { return text }
+        while !prefix.isEmpty && bytes[prefix.endIndex] & 0xC0 == 0x80 {
+            prefix = prefix.dropLast()
+        }
+        return String(decoding: prefix, as: UTF8.self) + "…"
     }
 
     static func replaceAll(
