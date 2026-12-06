@@ -95,37 +95,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspace.activeEditor
     }
 
-    private final class WorkspaceContentView: NSView {
-        private let splitView: NSView
-        private let glassContainer = NSGlassEffectContainerView()
-        private let content = NSView()
-
-        init(frame: NSRect, splitView: NSView) {
-            self.splitView = splitView
-            super.init(frame: frame)
-            glassContainer.frame = bounds
-            content.frame = bounds
-            glassContainer.contentView = content
-            splitView.frame = bounds
-            content.addSubview(splitView)
-            addSubview(glassContainer)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) is not supported")
-        }
-
-        override func layout() {
-            super.layout()
-            glassContainer.frame = bounds
-            content.frame = bounds
-            var workspaceFrame = bounds
-            workspaceFrame.size.height = max(0, bounds.height - safeAreaInsets.top)
-            splitView.frame = workspaceFrame
-        }
-    }
-
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
     private let editorTerminalSplitViewController: NSSplitViewController
@@ -247,9 +216,14 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         editorArea.view = NSView(frame: NSRect(origin: .zero, size: Self.defaultWindowSize))
         editorArea.addChild(splitContainerViewController)
         let splitContainerView = splitContainerViewController.view
-        splitContainerView.frame = editorArea.view.bounds
-        splitContainerView.autoresizingMask = [.width, .height]
+        splitContainerView.translatesAutoresizingMaskIntoConstraints = false
         editorArea.view.addSubview(splitContainerView)
+        NSLayoutConstraint.activate([
+            splitContainerView.topAnchor.constraint(equalTo: editorArea.view.safeAreaLayoutGuide.topAnchor),
+            splitContainerView.leadingAnchor.constraint(equalTo: editorArea.view.leadingAnchor),
+            splitContainerView.trailingAnchor.constraint(equalTo: editorArea.view.trailingAnchor),
+            splitContainerView.bottomAnchor.constraint(equalTo: editorArea.view.bottomAnchor),
+        ])
         self.editorAreaController = editorArea
 
         let editorTopItem = NSSplitViewItem(viewController: editorArea)
@@ -265,7 +239,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         rightSplitVC.addSplitViewItem(terminalItem)
 
         let splitVC = NSSplitViewController()
-        let sidebarItem = NSSplitViewItem(viewController: sidebarContainerViewController)
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarContainerViewController)
+        sidebarItem.allowsFullHeightLayout = true
         sidebarItem.canCollapse = true
         sidebarItem.minimumThickness = FileTreeSidebarViewController.minimumWidth
         sidebarItem.maximumThickness = FileTreeSidebarViewController.maximumWidth
@@ -281,17 +256,13 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         self.editorTerminalSplitViewController = rightSplitVC
         self.terminalSplitItem = terminalItem
 
-        let workspaceHost = NSViewController()
-        workspaceHost.addChild(splitVC)
-        workspaceHost.view = WorkspaceContentView(frame: initialRect, splitView: splitVC.view)
-
         let window = NSWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.contentViewController = workspaceHost
+        window.contentViewController = splitVC
         window.setContentSize(Self.defaultWindowSize)
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
@@ -303,6 +274,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         window.delegate = self
         let toolbar = NSToolbar(identifier: "AxiomWorkspaceToolbar")
         toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
 
@@ -2016,7 +1988,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             host.addSubview(welcome.view)
             welcome.view.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                welcome.view.topAnchor.constraint(equalTo: host.topAnchor),
+                welcome.view.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor),
                 welcome.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
                 welcome.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
                 welcome.view.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -StatusBarView.height),
@@ -2394,14 +2366,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 }
 
 extension EditorWindowController: NSToolbarDelegate {
-    private static let sidebarToolbarItem = NSToolbarItem.Identifier("AxiomToggleSidebar")
-
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarToolbarItem, .flexibleSpace]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace]
     }
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarToolbarItem, .flexibleSpace]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace]
     }
 
     public func toolbar(
@@ -2409,13 +2379,6 @@ extension EditorWindowController: NSToolbarDelegate {
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
-        guard itemIdentifier == Self.sidebarToolbarItem else { return nil }
-        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.label = "Toggle Sidebar"
-        item.toolTip = item.label
-        item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: item.label)
-        item.target = self
-        item.action = #selector(toggleSidebar(_:))
-        return item
+        nil
     }
 }
