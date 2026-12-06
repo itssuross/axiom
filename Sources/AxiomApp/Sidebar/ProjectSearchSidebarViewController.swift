@@ -55,6 +55,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
 
     public var onSelectMatch: ((SearchMatch) -> Void)?
     public var onDidReplaceAll: (() -> Void)?
+    public private(set) var activeReplacePreviewController: ProjectReplacePreviewPanelController?
 
     private var projectIndex: ProjectIndex?
     private var currentTheme: EditorTheme = .axiomDark
@@ -322,27 +323,44 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     @objc private func replaceAllClicked(_ sender: Any?) {
+        presentReplacePreview()
+    }
+
+    public func presentReplacePreview() {
         guard let report = currentReport,
               report.totalMatchCount > 0
         else {
             return
         }
 
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Replace \(report.totalMatchCount) results in \(report.fileResults.count) files?"
-        alert.informativeText = "This will overwrite matching files on disk."
-        alert.addButton(withTitle: "Replace All")
-        alert.addButton(withTitle: "Cancel")
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
         let replacement = replaceField.stringValue
+        let preview = ProjectSearcher.previewReplacements(in: report, replacement: replacement)
+        let previewController = ProjectReplacePreviewPanelController(
+            preview: preview,
+            theme: currentTheme,
+            onConfirm: { [weak self] confirmedPreview, includedMatchIDs in
+                guard let self else { return }
+                self.activeReplacePreviewController = nil
+                self.applyConfirmedReplacement(preview: confirmedPreview, includedMatchIDs: includedMatchIDs)
+            },
+            onCancel: { [weak self] in
+                self?.activeReplacePreviewController = nil
+            }
+        )
+        activeReplacePreviewController = previewController
+        previewController.present(relativeTo: view.window)
+    }
+
+    private func applyConfirmedReplacement(
+        preview: ProjectReplacePreview,
+        includedMatchIDs: Set<String>
+    ) {
+        guard !includedMatchIDs.isEmpty else { return }
         replaceAllButton.isEnabled = false
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                _ = try ProjectSearcher.replaceAll(in: report, replacement: replacement)
+                _ = try ProjectSearcher.applyReplacementPreview(preview, includedMatchIDs: includedMatchIDs)
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.onDidReplaceAll?()
@@ -361,6 +379,20 @@ public final class ProjectSearchSidebarViewController: NSViewController,
                 }
             }
         }
+    }
+
+    internal func setReplacementTextForTesting(_ text: String) {
+        _ = view
+        replaceField.stringValue = text
+    }
+
+    internal func setReportForTesting(_ report: ProjectSearchReport) {
+        _ = view
+        currentReport = report
+        fileGroups = report.fileResults.map(FileGroupItem.init)
+        replaceAllButton.isEnabled = report.totalMatchCount > 0
+        updateSummaryLabel()
+        outlineView.reloadData()
     }
 
     private func activateSelectedRow() {
