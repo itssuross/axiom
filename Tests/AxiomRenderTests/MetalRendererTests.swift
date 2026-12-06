@@ -236,6 +236,82 @@ final class MetalRendererTests: XCTestCase {
         XCTAssertEqual(oversized.glyph(for: key).pixelWidth, 0)
     }
 
+    @MainActor
+    func testMultiPageAtlasRetainsCacheWithinPageBudgetAndUsesGPUBlitUploads() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 600, height: 120),
+            metrics: metrics,
+            showLineNumbers: false
+        )
+
+        let multiPageAtlas = GlyphAtlas(
+            device: device,
+            metrics: metrics,
+            initialDimension: 64,
+            maxDimension: 64,
+            maxPages: 4
+        )
+        let twoPageDoc = TextDocument(text: "ABCDEFGHIJKLMN")
+        let firstFrame = FrameInstanceBuilder.build(
+            document: twoPageDoc,
+            viewport: viewport,
+            theme: .axiomDark,
+            atlas: multiPageAtlas
+        )
+        XCTAssertGreaterThan(firstFrame.atlasTextures.count, 1)
+        XCTAssertLessThanOrEqual(firstFrame.atlasTextures.count, 4)
+        let cachedAfterFirst = multiPageAtlas.cachedGlyphCount
+        let pagesAfterFirst = multiPageAtlas.textures.count
+
+        _ = FrameInstanceBuilder.build(
+            document: twoPageDoc,
+            viewport: viewport,
+            theme: .axiomDark,
+            atlas: multiPageAtlas,
+            cursorVisible: false
+        )
+        XCTAssertEqual(multiPageAtlas.textures.count, pagesAfterFirst)
+        XCTAssertEqual(multiPageAtlas.cachedGlyphCount, cachedAfterFirst)
+
+        let overflowDoc = TextDocument(
+            text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz漢字語界天地"
+        )
+        let overflowFrame = FrameInstanceBuilder.build(
+            document: overflowDoc,
+            viewport: viewport,
+            theme: .axiomDark,
+            atlas: multiPageAtlas
+        )
+        XCTAssertGreaterThan(overflowFrame.atlasTextures.count, 4)
+        let afterReset = FrameInstanceBuilder.build(
+            document: TextDocument(text: "A"),
+            viewport: viewport,
+            theme: .axiomDark,
+            atlas: multiPageAtlas
+        )
+        XCTAssertEqual(afterReset.atlasTextures.count, 1)
+
+        let growingAtlas = GlyphAtlas(
+            device: device,
+            metrics: metrics,
+            initialDimension: 64,
+            maxDimension: 256,
+            maxPages: 4
+        )
+        let renderer = try MetalEditorRenderer(device: device, atlas: growingAtlas)
+        let rendered = renderer.renderOffscreen(
+            document: TextDocument(text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
+            viewport: viewport,
+            theme: .axiomDark
+        )
+        XCTAssertNotNil(rendered)
+        XCTAssertGreaterThan(growingAtlas.gpuBlitCopyCount, 0)
+        XCTAssertGreaterThan(growingAtlas.gpuBlitUploadCount, 0)
+        XCTAssertEqual(growingAtlas.pendingOperationCount, 0)
+    }
+
     private func glyphPixels(in texture: MTLTexture, min: SIMD2<Float>, max: SIMD2<Float>) -> [UInt8] {
         let dimension = Float(texture.width)
         let x = Int((min.x * dimension).rounded())
