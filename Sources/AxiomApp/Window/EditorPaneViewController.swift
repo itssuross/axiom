@@ -91,6 +91,10 @@ public final class EditorPaneViewController: NSViewController {
             self.workspace.selectTab(at: index, inPane: self.paneID)
             self.focusEditor()
         }
+        tabBarView.onMoveTab = { [weak self] source, destination in
+            guard let self else { return }
+            self.workspace.moveTab(from: source, to: destination, inPane: self.paneID)
+        }
         tabBarView.onCloseTab = { [weak self] index in
             guard let self else { return }
             if let onCloseTab = self.onCloseTab {
