@@ -21,6 +21,8 @@ public struct TerminalSnapshot: Sendable, Equatable {
     public let viewportScrollOffset: Int
     public let isAlternateScreen: Bool
     public let liveRow: Int
+    public let hyperlinks: [UInt32: String]
+    public let promptRows: [Int]
 
     public init(
         columns: Int,
@@ -32,7 +34,9 @@ public struct TerminalSnapshot: Sendable, Equatable {
         bracketedPasteEnabled: Bool,
         viewportScrollOffset: Int = 0,
         isAlternateScreen: Bool = false,
-        liveRow: Int = 0
+        liveRow: Int = 0,
+        hyperlinks: [UInt32: String] = [:],
+        promptRows: [Int] = []
     ) {
         self.columns = columns
         self.rows = rows
@@ -44,6 +48,8 @@ public struct TerminalSnapshot: Sendable, Equatable {
         self.viewportScrollOffset = viewportScrollOffset
         self.isAlternateScreen = isAlternateScreen
         self.liveRow = liveRow
+        self.hyperlinks = hyperlinks
+        self.promptRows = promptRows
     }
 }
 
@@ -356,6 +362,36 @@ public final class PTYSession: Sendable {
         state.withLock { $0.grid.clearScrollback() }
     }
 
+    public func search(_ query: String, caseSensitive: Bool = false) -> [TerminalSearchMatch] {
+        state.withLock { $0.grid.search(query, caseSensitive: caseSensitive) }
+    }
+
+    public func promptRows() -> [Int] {
+        state.withLock { $0.grid.promptRows }
+    }
+
+    public func scrollToHistoryRow(_ historyRow: Int) {
+        state.withLock { $0.grid.scrollToHistoryRow(historyRow) }
+    }
+
+    @discardableResult
+    public func jumpToPreviousPrompt() -> Bool {
+        state.withLock { $0.grid.jumpToPreviousPrompt() }
+    }
+
+    @discardableResult
+    public func jumpToNextPrompt() -> Bool {
+        state.withLock { $0.grid.jumpToNextPrompt() }
+    }
+
+    package func injectOutputForTesting(_ data: Data) {
+        let callback: (@Sendable () -> Void)? = state.withLock { s in
+            _ = s.parser.feed(data, into: &s.grid)
+            return s.onOutput
+        }
+        callback?()
+    }
+
     public func snapshot(scrollbackOffset: Int = 0) -> TerminalSnapshot {
         state.withLock { Self.makeSnapshot($0, scrollbackOffset: scrollbackOffset) }
     }
@@ -396,7 +432,9 @@ public final class PTYSession: Sendable {
             bracketedPasteEnabled: state.parser.bracketedPasteEnabled,
             viewportScrollOffset: offset,
             isAlternateScreen: grid.isAlternateScreen,
-            liveRow: grid.liveRow
+            liveRow: grid.liveRow,
+            hyperlinks: grid.allHyperlinks,
+            promptRows: grid.promptRows
         )
     }
 
