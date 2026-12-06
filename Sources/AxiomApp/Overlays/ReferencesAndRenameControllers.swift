@@ -85,7 +85,6 @@ public final class RenameSymbolPopoverController: NSViewController,
 
     public func configure(initialName: String, theme: EditorTheme = .axiomDark) {
         loadViewIfNeeded()
-        currentTheme = theme
         applyTheme(theme)
         nameField.stringValue = initialName
         preferredContentSize = Self.popoverSize
@@ -164,12 +163,13 @@ public final class RenameSymbolPopoverController: NSViewController,
         window.makeFirstResponder(anchor)
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        glassView.tintColor = Self.nsColor(theme.background)
+        glassView.applyChromeTheme(theme)
         headerLabel.textColor = .secondaryLabelColor
     }
 
@@ -334,7 +334,6 @@ public final class ReferencesPaletteController: NSViewController,
         theme: EditorTheme = .axiomDark
     ) {
         loadViewIfNeeded()
-        currentTheme = theme
         applyTheme(theme)
 
         var fileLinesCache: [URL: [Substring]] = [:]
@@ -578,12 +577,13 @@ public final class ReferencesPaletteController: NSViewController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
-        glassView.tintColor = Self.nsColor(theme.background)
+        glassView.applyChromeTheme(theme)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
