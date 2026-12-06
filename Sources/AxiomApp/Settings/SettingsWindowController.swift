@@ -62,6 +62,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let tabWidthPopUp: NSPopUpButton
     public let insertSpacesCheckbox: NSButton
     public let showLineNumbersCheckbox: NSButton
+    public let showInlineDiagnosticsCheckbox: NSButton
     public let highlightCurrentLineCheckbox: NSButton
     public let autoCloseBracketsCheckbox: NSButton
     public let formatOnSaveCheckbox: NSButton
@@ -106,6 +107,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.tabWidthPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         self.insertSpacesCheckbox = NSButton(checkboxWithTitle: "Insert spaces instead of tabs", target: nil, action: nil)
         self.showLineNumbersCheckbox = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
+        self.showInlineDiagnosticsCheckbox = NSButton(checkboxWithTitle: "Show inline diagnostics", target: nil, action: nil)
         self.highlightCurrentLineCheckbox = NSButton(checkboxWithTitle: "Highlight current line", target: nil, action: nil)
         self.autoCloseBracketsCheckbox = NSButton(checkboxWithTitle: "Auto-close brackets and quotes", target: nil, action: nil)
         self.formatOnSaveCheckbox = NSButton(checkboxWithTitle: "Format on save", target: nil, action: nil)
@@ -311,6 +313,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         showLineNumbersCheckbox.target = self
         showLineNumbersCheckbox.action = #selector(checkboxChanged(_:))
 
+        showInlineDiagnosticsCheckbox.target = self
+        showInlineDiagnosticsCheckbox.action = #selector(checkboxChanged(_:))
+
         highlightCurrentLineCheckbox.target = self
         highlightCurrentLineCheckbox.action = #selector(checkboxChanged(_:))
 
@@ -447,6 +452,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             [makeLabel("Tab Width:"), tabWidthPopUp],
             [makeLabel("Options:"), insertSpacesCheckbox],
             [NSGridCell.emptyContentView, showLineNumbersCheckbox],
+            [NSGridCell.emptyContentView, showInlineDiagnosticsCheckbox],
             [NSGridCell.emptyContentView, highlightCurrentLineCheckbox],
             [NSGridCell.emptyContentView, autoCloseBracketsCheckbox],
             [NSGridCell.emptyContentView, formatOnSaveCheckbox],
@@ -554,6 +560,7 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
 
         insertSpacesCheckbox.state = config.insertSpaces ? .on : .off
         showLineNumbersCheckbox.state = config.showLineNumbers ? .on : .off
+        showInlineDiagnosticsCheckbox.state = config.showInlineDiagnostics ? .on : .off
         highlightCurrentLineCheckbox.state = config.highlightCurrentLine ? .on : .off
         autoCloseBracketsCheckbox.state = config.autoCloseBrackets ? .on : .off
         formatOnSaveCheckbox.state = config.formatOnSave ? .on : .off
@@ -692,6 +699,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             applyUserMutation { $0.insertSpaces = enabled }
         } else if sender === showLineNumbersCheckbox {
             applyUserMutation { $0.showLineNumbers = enabled }
+        } else if sender === showInlineDiagnosticsCheckbox {
+            applyUserMutation { $0.showInlineDiagnostics = enabled }
         } else if sender === highlightCurrentLineCheckbox {
             applyUserMutation { $0.highlightCurrentLine = enabled }
         } else if sender === autoCloseBracketsCheckbox {
