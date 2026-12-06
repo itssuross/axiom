@@ -330,4 +330,68 @@ final class TextDocumentTests: XCTestCase {
 
         XCTAssertNil(history.undo(currentRope: Rope("1"), currentSelections: .caret(at: 1)))
     }
+    func testOverlappingWordDeletionsRestoreBothCaretsOnUndo() {
+        let original = SelectionSet([.caret(at: 1), .caret(at: 3)])
+
+        var backward = TextDocument(text: "abcde!")
+        backward.selections = original
+        backward.deleteWordBackward()
+        XCTAssertEqual(backward.rope.toString(), "de!")
+        XCTAssertEqual(backward.selections, .caret(at: 0))
+        XCTAssertTrue(backward.undo())
+        XCTAssertEqual(backward.rope.toString(), "abcde!")
+        XCTAssertEqual(backward.selections, original)
+
+        var forward = TextDocument(text: "abcde!")
+        forward.selections = original
+        forward.deleteWordForward()
+        XCTAssertEqual(forward.rope.toString(), "a!")
+        XCTAssertEqual(forward.selections, .caret(at: 1))
+        XCTAssertTrue(forward.undo())
+        XCTAssertEqual(forward.rope.toString(), "abcde!")
+        XCTAssertEqual(forward.selections, original)
+    }
+
+    func testLineEndAndReturnPreserveExistingTerminators() {
+        for newline in ["\r\n", "\n"] {
+            var document = TextDocument(text: "a\(newline)b")
+            document.moveToLineEnd()
+            document.insertText("X")
+            document.moveToDocumentEnd()
+            document.insertNewline()
+            XCTAssertEqual(Array(document.rope.toString().utf8), Array("aX\(newline)b\(newline)".utf8))
+        }
+    }
+
+    func testMovingSelectionBreaksTypingUndoCoalescing() {
+        let movedSelections: [SelectionSet] = [
+            .caret(at: 4),
+            SelectionSet([Selection(anchor: 3, head: 4)]),
+        ]
+        for selection in movedSelections {
+            var document = TextDocument(text: "abc")
+            document.insertText("X", timestampNanoseconds: 1)
+            document.selections = selection
+            document.insertText("Y", timestampNanoseconds: 2)
+            XCTAssertTrue(document.undo())
+            XCTAssertEqual(document.rope.toString(), "Xabc")
+            XCTAssertEqual(document.selections, selection)
+            XCTAssertTrue(document.undo())
+            XCTAssertEqual(document.rope.toString(), "abc")
+        }
+    }
+
+    func testSingleRegexReplacementUsesTheSameCapturesAsReplaceAll() throws {
+        let pattern = #"([a-z]+)([0-9]+)(z)?"#
+        let replacement = "$2-$1-$0-$3"
+        let options = BufferSearchOptions(isRegex: true)
+        var single = TextDocument(text: "abc123")
+        var all = single
+        let match = try XCTUnwrap(BufferSearcher.findAll(pattern: pattern, in: single.rope, options: options).first)
+        try single.replaceMatch(match, with: replacement, isRegex: true)
+        XCTAssertEqual(try all.replaceAllMatches(pattern: pattern, with: replacement, options: options), 1)
+        XCTAssertEqual(single.rope.toString(), "123-abc-abc123-")
+        XCTAssertEqual(single.rope.toString(), all.rope.toString())
+    }
+
 }
