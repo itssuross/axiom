@@ -1,6 +1,7 @@
 import AxiomCore
 import AxiomTerminal
 import Foundation
+import Synchronization
 import XCTest
 
 final class TerminalScrollbackAndEnvTests: XCTestCase {
@@ -99,5 +100,39 @@ final class TerminalScrollbackAndEnvTests: XCTestCase {
         }
         try session.start()
         wait(for: [exited], timeout: 5)
+    }
+
+    func testPTYBurstCoalescesOutputNotificationsAndExposesLightweightMetadata() throws {
+        let script = #"""
+        printf '\033]0;build-title\007\033[?2004h'
+        seq 1 40000
+        """#
+        let session = PTYSession(
+            columns: 80,
+            rows: 24,
+            executable: "/bin/sh",
+            arguments: ["-c", script],
+            environment: [:]
+        )
+        defer { session.terminate() }
+
+        let callbacks = Mutex(0)
+        session.onOutput = {
+            callbacks.withLock { $0 += 1 }
+        }
+        let exited = expectation(description: "Burst command finishes")
+        session.onExit = { code in
+            XCTAssertEqual(code, 0)
+            exited.fulfill()
+        }
+
+        try session.start()
+        wait(for: [exited], timeout: 10)
+
+        let notificationCount = callbacks.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(notificationCount, 1)
+        XCTAssertLessThan(notificationCount, 200)
+        XCTAssertEqual(session.title, "build-title")
+        XCTAssertTrue(session.bracketedPasteEnabled)
     }
 }
