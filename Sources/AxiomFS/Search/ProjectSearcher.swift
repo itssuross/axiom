@@ -2,9 +2,18 @@ import Dispatch
 import Foundation
 import Synchronization
 
-public enum ProjectSearchError: Error, Sendable, Equatable {
+public enum ProjectSearchError: Error, Sendable, Equatable, LocalizedError {
     case emptyPattern
     case invalidRegex(String)
+    case staleResult(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyPattern: return "The search pattern is empty."
+        case .invalidRegex(let message): return message
+        case .staleResult(let path): return "Search results for \(path) are stale. Run the search again before replacing."
+        }
+    }
 }
 
 public struct ProjectSearcher: Sendable {
@@ -96,11 +105,13 @@ public struct ProjectSearcher: Sendable {
                     acceptedMatches = outcome.matches
                 }
 
-                acc.results[idx] = FileSearchResult(
+                var result = FileSearchResult(
                     fileURL: file.url,
                     relativePath: file.relativePath,
                     matches: acceptedMatches
                 )
+                result.snapshot = outcome.snapshot
+                acc.results[idx] = result
                 acc.totalMatches += acceptedMatches.count
             }
         }
@@ -124,72 +135,60 @@ public struct ProjectSearcher: Sendable {
         maxFileBytes: Int = 16 * 1024 * 1024
     ) throws -> ProjectReplaceReport {
         let report = try search(query: query, in: index, maxFileBytes: maxFileBytes)
-        guard !report.fileResults.isEmpty else {
-            return ProjectReplaceReport(modifiedFileCount: 0, replacementCount: 0)
+        return try replaceAll(in: report, replacement: replacement)
+    }
+
+    public static func replaceAll(
+        in report: ProjectSearchReport,
+        replacement: String
+    ) throws -> ProjectReplaceReport {
+        for result in report.fileResults {
+            _ = try verifiedSnapshot(for: result)
         }
 
-        let compiledRegex: Regex<AnyRegexOutput>? = query.isRegex
-            ? try MappedFileScanner.compileRegex(
-                pattern: query.pattern,
-                isCaseSensitive: query.isCaseSensitive
-            )
-            : nil
-        let literalReplacementData = Data(replacement.utf8)
-
+        let literalReplacement = Data(replacement.utf8)
         var modifiedFileCount = 0
-        var totalReplacementCount = 0
+        var replacementCount = 0
 
-        for fileResult in report.fileResults {
-            var data = try Data(contentsOf: fileResult.fileURL)
-            let originalContent: String? = compiledRegex != nil
-                ? String(bytes: data, encoding: .utf8)
-                : nil
-
-            var lastLowerBound = data.count
-            var fileReplacements = 0
-
-            for match in fileResult.matches.reversed() {
+        for result in report.fileResults where !result.matches.isEmpty {
+            let original = try verifiedSnapshot(for: result)
+            var updated = original
+            var lastLowerBound = original.count
+            for match in result.matches.reversed() {
                 let range = match.matchByteRange
-                guard range.lowerBound >= 0,
-                      range.upperBound <= lastLowerBound else {
-                    continue
+                guard range.lowerBound >= 0, range.upperBound <= lastLowerBound else {
+                    throw ProjectSearchError.staleResult(result.relativePath)
                 }
 
-                if let regex = compiledRegex, let content = originalContent {
-                    let startIdx = content.utf8.index(content.startIndex, offsetBy: range.lowerBound)
-                    let endIdx = content.utf8.index(content.startIndex, offsetBy: range.upperBound)
-                    let expanded: String
-                    if let regexMatch = content[startIdx..<endIdx].wholeMatch(of: regex)
-                        ?? content[startIdx...].firstMatch(of: regex) {
-                        expanded = expandRegexReplacement(replacement, match: regexMatch)
-                    } else {
-                        expanded = replacement
-                    }
-                    data.replaceSubrange(range, with: Data(expanded.utf8))
+                if report.query.isRegex {
+                    let expanded = expandRegexReplacement(replacement, captures: match.captures, in: original)
+                    updated.replaceSubrange(range, with: expanded.utf8)
                 } else {
-                    data.replaceSubrange(range, with: literalReplacementData)
+                    updated.replaceSubrange(range, with: literalReplacement)
                 }
-
                 lastLowerBound = range.lowerBound
-                fileReplacements += 1
             }
 
-            if fileReplacements > 0 {
-                try data.write(to: fileResult.fileURL, options: .atomic)
-                modifiedFileCount += 1
-                totalReplacementCount += fileReplacements
-            }
+            try updated.write(to: result.fileURL, options: .atomic)
+            modifiedFileCount += 1
+            replacementCount += result.matches.count
         }
 
-        return ProjectReplaceReport(
-            modifiedFileCount: modifiedFileCount,
-            replacementCount: totalReplacementCount
-        )
+        return ProjectReplaceReport(modifiedFileCount: modifiedFileCount, replacementCount: replacementCount)
+    }
+
+    private static func verifiedSnapshot(for result: FileSearchResult) throws -> Data {
+        guard let snapshot = result.snapshot,
+              let data = MappedFileScanner.readSnapshot(at: result.fileURL, maxFileBytes: snapshot.byteCount),
+              SearchSnapshot(data) == snapshot
+        else { throw ProjectSearchError.staleResult(result.relativePath) }
+        return data
     }
 
     private static func expandRegexReplacement(
         _ template: String,
-        match: Regex<AnyRegexOutput>.Match
+        captures: [SearchCapture],
+        in data: Data
     ) -> String {
         var output = ""
         output.reserveCapacity(template.count)
@@ -217,12 +216,12 @@ public struct ProjectSearcher: Sendable {
                 let tokenStart = template.index(after: nextIndex)
                 if let closeBrace = template[tokenStart...].firstIndex(of: "}") {
                     let token = String(template[tokenStart..<closeBrace])
-                    if let groupIndex = Int(token), groupIndex >= 0, groupIndex < match.output.count {
-                        if let sub = match.output[groupIndex].substring {
-                            output.append(contentsOf: sub)
+                    if let groupIndex = Int(token), groupIndex >= 0, groupIndex < captures.count {
+                        if let range = captures[groupIndex].byteRange {
+                            output.append(String(decoding: data[range], as: UTF8.self))
                         }
-                    } else if let named = match.output[token]?.substring {
-                        output.append(contentsOf: named)
+                    } else if let range = captures.first(where: { $0.name == token })?.byteRange {
+                        output.append(String(decoding: data[range], as: UTF8.self))
                     }
                     index = template.index(after: closeBrace)
                 } else {
@@ -236,15 +235,15 @@ public struct ProjectSearcher: Sendable {
                       template[scan].isASCII,
                       let digit = template[scan].wholeNumberValue {
                     let candidate = groupIndex * 10 + digit
-                    if candidate < match.output.count {
+                    if candidate < captures.count {
                         groupIndex = candidate
                         scan = template.index(after: scan)
                     } else {
                         break
                     }
                 }
-                if groupIndex < match.output.count, let sub = match.output[groupIndex].substring {
-                    output.append(contentsOf: sub)
+                if groupIndex < captures.count, let range = captures[groupIndex].byteRange {
+                    output.append(String(decoding: data[range], as: UTF8.self))
                 }
                 index = scan
             } else {
