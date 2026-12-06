@@ -112,6 +112,46 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(controller.window?.appearance?.name, .aqua)
     }
 
+    func testEditorAndTerminalRecoverAfterNilMetalDrawable() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+
+        let editor = EditorView(controller: EditorController(config: .default), frame: frame)
+        let editorWindow = NSWindow(
+            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        editorWindow.isReleasedWhenClosed = false
+        editorWindow.contentView = editor
+        defer { editorWindow.close() }
+
+        var editorAttempts = 0
+        editor.nextDrawableProvider = { layer in
+            editorAttempts += 1
+            return editorAttempts <= 2 ? nil : layer.nextDrawable()
+        }
+        editor.layout()
+        XCTAssertGreaterThanOrEqual(editorAttempts, 1)
+        XCTAssertTrue(editor.hasPendingRender)
+        try await waitUntil { editorAttempts >= 3 && !editor.hasPendingRender }
+
+        let terminal = TerminalView(theme: .axiomDark, config: .default, frame: frame)
+        let terminalWindow = NSWindow(
+            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        terminalWindow.isReleasedWhenClosed = false
+        terminalWindow.contentView = terminal
+        defer { terminalWindow.close() }
+
+        var terminalAttempts = 0
+        terminal.nextDrawableProvider = { layer in
+            terminalAttempts += 1
+            return terminalAttempts <= 2 ? nil : layer.nextDrawable()
+        }
+        terminal.layout()
+        XCTAssertGreaterThanOrEqual(terminalAttempts, 1)
+        XCTAssertTrue(terminal.hasPendingRender)
+        try await waitUntil { terminalAttempts >= 3 && !terminal.hasPendingRender }
+    }
+
     private func writeTheme(to url: URL, accent: String, tint: String) throws {
         try """
             [theme]
