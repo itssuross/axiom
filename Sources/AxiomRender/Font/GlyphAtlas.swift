@@ -68,6 +68,7 @@ public final class GlyphAtlas {
 
     private enum PendingOperation {
         case copySlices(source: MTLTexture, destination: MTLTexture, sliceCount: Int, width: Int, height: Int)
+        case clearSlice(texture: MTLTexture, slice: Int, width: Int, height: Int)
         case upload(
             texture: MTLTexture,
             slice: Int,
@@ -93,6 +94,20 @@ public final class GlyphAtlas {
     internal private(set) var growthGeneration: UInt64 = 0
     internal private(set) var lastGrowthUVScale: SIMD2<Float> = SIMD2<Float>(1, 1)
     internal var pendingOperationCount: Int { pendingOperations.count }
+
+    private var evictionLogBase: Int = 0
+    private var evictionLog: [Int] = []
+
+    internal func evictedSlices(since previousEvictionCount: Int) -> ArraySlice<Int> {
+        let start = max(0, previousEvictionCount - evictionLogBase)
+        guard start < evictionLog.count else { return [] }
+        return evictionLog[start...]
+    }
+
+    internal func markSliceUsed(_ slice: Int) {
+        guard sliceStates.indices.contains(slice) else { return }
+        sliceStates[slice].lastUsedFrame = currentFrameIndex
+    }
 
     internal func uvScale(fromWidth previousWidth: Int, height previousHeight: Int) -> SIMD2<Float> {
         SIMD2<Float>(
@@ -193,6 +208,8 @@ public final class GlyphAtlas {
     func beginFrame() {
         pruneCompletedReads()
         currentFrameIndex &+= 1
+        evictionLogBase = evictionCount
+        evictionLog.removeAll(keepingCapacity: true)
     }
 
     func beginDeferredUploads() {
@@ -210,16 +227,28 @@ public final class GlyphAtlas {
     func encodePendingOperations(to commandBuffer: MTLCommandBuffer) {
         guard !pendingOperations.isEmpty else { return }
 
-        var totalStagingBytes = 0
+        var clearStripBytes = 0
+        var totalUploadBytes = 0
         for operation in pendingOperations {
-            if case .upload(_, _, _, _, _, _, _, let pixels) = operation {
-                totalStagingBytes += pixels.count
+            switch operation {
+            case .copySlices:
+                break
+            case .clearSlice(_, _, let width, let height):
+                let bytesPerRow = width * 4
+                let stripRows = Self.clearStripRows(bytesPerRow: bytesPerRow, height: height)
+                clearStripBytes = max(clearStripBytes, bytesPerRow * stripRows)
+            case .upload(_, _, _, _, _, _, _, let pixels):
+                totalUploadBytes += pixels.count
             }
         }
 
+        let totalStagingBytes = clearStripBytes + totalUploadBytes
         let stagingBuffer: MTLBuffer?
         if totalStagingBytes > 0 {
             stagingBuffer = acquireUploadBuffer(byteCount: totalStagingBytes, for: commandBuffer)
+            if clearStripBytes > 0, let stagingBuffer {
+                memset(stagingBuffer.contents(), 0, clearStripBytes)
+            }
         } else {
             stagingBuffer = nil
         }
@@ -228,7 +257,7 @@ public final class GlyphAtlas {
             return
         }
 
-        var stagingOffset = 0
+        var stagingOffset = clearStripBytes
         for operation in pendingOperations {
             switch operation {
             case .copySlices(let source, let destination, let sliceCount, let width, let height):
@@ -247,6 +276,28 @@ public final class GlyphAtlas {
                     )
                 }
                 gpuBlitCopyCount += 1
+
+            case .clearSlice(let destination, let slice, let width, let height):
+                guard let stagingBuffer, slice < destination.arrayLength else { continue }
+                let bytesPerRow = width * 4
+                let stripRows = Self.clearStripRows(bytesPerRow: bytesPerRow, height: height)
+                var row = 0
+                while row < height {
+                    let rows = min(stripRows, height - row)
+                    blit.copy(
+                        from: stagingBuffer,
+                        sourceOffset: 0,
+                        sourceBytesPerRow: bytesPerRow,
+                        sourceBytesPerImage: bytesPerRow * rows,
+                        sourceSize: MTLSize(width: width, height: rows, depth: 1),
+                        to: destination,
+                        destinationSlice: slice,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: row, z: 0)
+                    )
+                    row += rows
+                }
+                gpuBlitUploadCount += 1
 
             case .upload(let destination, let slice, let x, let y, let width, let height, let bytesPerRow, let pixels):
                 guard let stagingBuffer else { continue }
@@ -322,6 +373,8 @@ public final class GlyphAtlas {
         unshapedKeys.removeAll(keepingCapacity: true)
         sliceStates = [SliceState(lastUsedFrame: currentFrameIndex)]
         activeSlice = 0
+        evictionLogBase = evictionCount
+        evictionLog.removeAll(keepingCapacity: true)
         atlasGeneration &+= 1
     }
 
@@ -765,8 +818,47 @@ public final class GlyphAtlas {
         cache = cache.filter { $0.value.page != victim }
         sliceStates[victim] = SliceState(lastUsedFrame: currentFrameIndex)
         activeSlice = victim
+        clearSlice(victim)
+        evictionLog.append(victim)
         evictionCount += 1
         atlasGeneration &+= 1
+    }
+
+    private func clearSlice(_ slice: Int) {
+        let width = arrayTexture.width
+        let height = arrayTexture.height
+        if shouldDeferGPUWrites {
+            pendingOperations.append(
+                .clearSlice(texture: arrayTexture, slice: slice, width: width, height: height)
+            )
+            return
+        }
+
+        let bytesPerRow = width * 4
+        let stripRows = Self.clearStripRows(bytesPerRow: bytesPerRow, height: height)
+        var zeros = [UInt8](repeating: 0, count: bytesPerRow * stripRows)
+        zeros.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            var row = 0
+            while row < height {
+                let rows = min(stripRows, height - row)
+                arrayTexture.replace(
+                    region: MTLRegionMake2D(0, row, width, rows),
+                    mipmapLevel: 0,
+                    slice: slice,
+                    withBytes: baseAddress,
+                    bytesPerRow: bytesPerRow,
+                    bytesPerImage: bytesPerRow * rows
+                )
+                row += rows
+            }
+        }
+    }
+
+    private static func clearStripRows(bytesPerRow: Int, height: Int) -> Int {
+        guard bytesPerRow > 0 else { return height }
+        let maxStripBytes = 256 * 1024
+        return min(height, max(1, maxStripBytes / bytesPerRow))
     }
 
     private func copyExistingSlices(
