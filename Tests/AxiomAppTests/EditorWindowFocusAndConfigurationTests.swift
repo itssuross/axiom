@@ -1,5 +1,5 @@
 import AppKit
-import AxiomApp
+@testable import AxiomApp
 import AxiomCore
 import AxiomTerminal
 import XCTest
@@ -115,6 +115,37 @@ final class EditorWindowFocusAndConfigurationTests: XCTestCase {
             XCTAssertTrue(controller.validateMenuItem(join))
             XCTAssertTrue(controller.executeCommand(id: "editor.joinLines"))
             XCTAssertEqual(editor.controller.document.rope.toString(), "first second")
+        }
+    }
+
+    func testUnfocusedSplitPaneDoesNotBlinkOrShowCaretAfterSplitOrReload() throws {
+        try withEditorWindow { controller, window, _ in
+            let leftEditor = controller.editorView
+            XCTAssertTrue(window.makeFirstResponder(leftEditor))
+            XCTAssertTrue(leftEditor.isCursorVisible)
+            XCTAssertTrue(leftEditor.isCursorBlinkActive)
+
+            controller.splitRight()
+            let rightEditor = controller.editorView
+            XCTAssertFalse(leftEditor === rightEditor)
+            XCTAssertTrue(window.firstResponder === rightEditor)
+            XCTAssertTrue(rightEditor.isCursorVisible)
+            XCTAssertTrue(rightEditor.isCursorBlinkActive)
+            XCTAssertFalse(leftEditor.isCursorVisible)
+            XCTAssertFalse(leftEditor.isCursorBlinkActive)
+
+            leftEditor.reloadFromController()
+            rightEditor.reloadFromController()
+            XCTAssertFalse(leftEditor.isCursorVisible)
+            XCTAssertFalse(leftEditor.isCursorBlinkActive)
+            XCTAssertTrue(rightEditor.isCursorVisible)
+            XCTAssertTrue(rightEditor.isCursorBlinkActive)
+
+            XCTAssertTrue(window.makeFirstResponder(leftEditor))
+            XCTAssertTrue(leftEditor.isCursorVisible)
+            XCTAssertTrue(leftEditor.isCursorBlinkActive)
+            XCTAssertFalse(rightEditor.isCursorVisible)
+            XCTAssertFalse(rightEditor.isCursorBlinkActive)
         }
     }
 
