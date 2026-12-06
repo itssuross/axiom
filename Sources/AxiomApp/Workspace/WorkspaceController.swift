@@ -1004,18 +1004,27 @@ public final class WorkspaceController {
         let start = startLine == rope.lineCount ? rope.byteCount : rope.lineByteRange(at: startLine).lowerBound
         let end = endLine == rope.lineCount ? rope.byteCount : rope.lineByteRange(at: endLine).lowerBound
         let range = start..<end
-        guard rope.slice(byteRange: range).utf8.elementsEqual(hunk.newText.utf8) else {
+        guard case .text(let knownText) = knownDiskContent[url],
+              let disk = try? Data(contentsOf: url), disk == Data(knownText.utf8) else {
+            throw GitRepositoryError.commandFailed("The file changed on disk. Reload it before reverting the hunk.")
+        }
+        guard disk.prefix(start).elementsEqual(rope.slice(byteRange: 0..<start).utf8) else {
+            throw GitRepositoryError.commandFailed("Unsaved edits before the hunk changed its position.")
+        }
+        let selected = rope.slice(byteRange: range)
+        let selectedLF = selected.replacingOccurrences(of: "\r\n", with: "\n")
+        let expectedLF = hunk.newText.replacingOccurrences(of: "\r\n", with: "\n")
+        guard selectedLF.utf8.elementsEqual(expectedLF.utf8) else {
             throw GitRepositoryError.commandFailed("The hunk no longer matches the editor.")
         }
-        if !original.isDirty {
-            guard try Data(contentsOf: url) == Data(rope.toString().utf8) else {
-                throw GitRepositoryError.commandFailed("The file changed on disk. Reload it before reverting the hunk.")
-            }
-        }
+        let usesCRLF = selected.contains("\r\n") || (selected.isEmpty && knownText.contains("\r\n"))
+        let oldText = hunk.oldText
+        let replacement = usesCRLF && !oldText.contains("\r\n")
+            ? oldText.replacingOccurrences(of: "\n", with: "\r\n") : oldText
         let match = BufferMatch(byteRange: range, textRange: TextRange(
             start: rope.point(forByteOffset: start), end: rope.point(forByteOffset: end)
         ))
-        try editor.document.replaceMatch(match, with: hunk.oldText)
+        try editor.document.replaceMatch(match, with: replacement)
         let updatedText = editor.document.rope.toString()
         if !original.isDirty {
             do { try editor.save() } catch {
@@ -1030,7 +1039,6 @@ public final class WorkspaceController {
         }
         notifyDocumentChanged(url: url, text: updatedText)
         editor.notifyStateChanged()
-        refreshGitState()
     }
 
     public func refreshGitState() {
