@@ -216,16 +216,24 @@ final class AxiomFSTests: XCTestCase {
         let parent = root.appending(path: "parent")
         let child = parent.appending(path: "child")
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
-        let expectedPath = child.resolvingSymlinksInPath().path
+        let expectedPath = child.standardizedFileURL.resolvingSymlinksInPath().path
+        let ready = expectation(description: "FSEvents is observing the child directory")
+        ready.assertForOverFulfill = false
         let changed = expectation(description: "FSEvents reports the original watch root")
         changed.assertForOverFulfill = false
         let watcher = FileSystemWatcher(rootURL: child) { batch in
+            if batch.changedPaths.contains(where: { $0.hasSuffix("/ready.txt") }) {
+                ready.fulfill()
+            }
             if batch.requiresFullRescan && batch.changedPaths.contains(expectedPath) {
                 changed.fulfill()
             }
         }
         watcher.start()
         defer { watcher.stop() }
+
+        try Data().write(to: child.appending(path: "ready.txt"))
+        wait(for: [ready], timeout: 5)
 
         let move = Process()
         move.executableURL = URL(fileURLWithPath: "/bin/mv")
