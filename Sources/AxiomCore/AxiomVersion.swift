@@ -1,3 +1,3 @@
 public enum AxiomVersion: Sendable {
-    public static let current = "1.0.3"
+    public static let current = "1.0.4"
 }
