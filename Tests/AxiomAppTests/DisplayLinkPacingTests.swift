@@ -96,6 +96,85 @@ final class DisplayLinkPacingTests: XCTestCase {
         XCTAssertEqual(editor.renderedFrameCount, detachedFrames)
     }
 
+    func testTerminalUpdatesMetalLayerDrawableSizeSynchronouslyOnResizeAndScaleChanges() async throws {
+        let initialFrame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        let terminal = TerminalView(theme: .axiomDark, config: .default, frame: initialFrame)
+        let window = NSWindow(
+            contentRect: initialFrame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = terminal
+        defer { window.close() }
+
+        let layer = try XCTUnwrap(terminal.layer as? CAMetalLayer)
+        let scale = max(1.0, window.backingScaleFactor)
+        XCTAssertEqual(layer.contentsScale, scale)
+        XCTAssertEqual(
+            layer.drawableSize,
+            CGSize(width: round(initialFrame.width * scale), height: round(initialFrame.height * scale))
+        )
+
+        try await waitUntil { !terminal.hasPendingRender && terminal.isDisplayLinkPaused }
+
+        let resizedFrame = NSRect(x: 0, y: 0, width: 480, height: 260)
+        window.setContentSize(resizedFrame.size)
+        terminal.frame = resizedFrame
+        terminal.layout()
+
+        let expectedResized = CGSize(
+            width: round(resizedFrame.width * scale),
+            height: round(resizedFrame.height * scale)
+        )
+        XCTAssertEqual(layer.drawableSize, expectedResized)
+        var presentedSize: CGSize?
+        terminal.nextDrawableProvider = { drawable in
+            presentedSize = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+            return drawable
+        }
+        try await waitUntil { !terminal.hasPendingRender && terminal.isDisplayLinkPaused }
+        XCTAssertEqual(presentedSize, expectedResized)
+
+        layer.contentsScale = 1.0
+        layer.drawableSize = CGSize(width: 100, height: 100)
+        terminal.viewDidChangeBackingProperties()
+        XCTAssertEqual(layer.contentsScale, scale)
+        XCTAssertEqual(layer.drawableSize, expectedResized)
+        try await waitUntil { !terminal.hasPendingRender && terminal.isDisplayLinkPaused }
+    }
+
+    func testTerminalRequestsFollowUpFrameWhenExplicitDrawableSizeIsStale() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        let terminal = TerminalView(theme: .axiomDark, config: .default, frame: frame)
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = terminal
+        defer { window.close() }
+
+        let layer = try XCTUnwrap(terminal.layer as? CAMetalLayer)
+        let staleLayer = CAMetalLayer()
+        staleLayer.device = layer.device
+        staleLayer.pixelFormat = .bgra8Unorm
+        staleLayer.drawableSize = CGSize(width: 64, height: 64)
+
+        var injectedStale = false
+        var observedTicks = 0
+        terminal.nextDrawableProvider = { actual in
+            observedTicks += 1
+            if !injectedStale, let staleDrawable = staleLayer.nextDrawable() {
+                injectedStale = true
+                return staleDrawable
+            }
+            return actual
+        }
+
+        terminal.requestRender()
+        try await waitUntil { !terminal.hasPendingRender && terminal.isDisplayLinkPaused }
+        XCTAssertTrue(injectedStale)
+        XCTAssertGreaterThanOrEqual(observedTicks, 2)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline {
