@@ -220,7 +220,7 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
             .withSymbolConfiguration(config)
         cell.imageView?.contentTintColor = isDirectory
             ? Self.nsColor(currentTheme.cursor)
-            : Self.nsColor(currentTheme.lineNumber)
+            : .secondaryLabelColor
 
         cell.textField?.stringValue = node.fileNode.name
         cell.textField?.textColor = Self.nsColor(currentTheme.foreground)
