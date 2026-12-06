@@ -53,6 +53,7 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
     private let replaceButton = NSButton()
     private let replaceAllButton = NSButton()
 
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 14)
     private var currentTheme: EditorTheme = .axiomDark
 
     public override init(frame frameRect: NSRect) {
@@ -146,26 +147,28 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
     }
 
     private func setupViews() {
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.borderWidth = 1
-        layer?.masksToBounds = false
-        layer?.shadowOpacity = 0.28
-        layer?.shadowRadius = 8
-        layer?.shadowOffset = CGSize(width: 0, height: -2)
+        glassView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glassView)
+        let content = NSView()
+        content.autoresizingMask = [.width, .height]
+        glassView.contentView = content
 
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 6
         rootStack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(rootStack)
+        content.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: topAnchor),
-            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassView.topAnchor.constraint(equalTo: topAnchor),
+            glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rootStack.topAnchor.constraint(equalTo: content.topAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
         findRow.orientation = .horizontal
@@ -301,6 +304,8 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
         button.isBordered = true
         button.controlSize = .small
         button.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 8
         button.target = self
         button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -342,13 +347,12 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
     }
 
     private func applyTheme(_ theme: EditorTheme) {
-        layer?.backgroundColor = nsColor(theme.gutterBackground).cgColor
-        layer?.borderColor = nsColor(theme.gutterSeparator).cgColor
-        layer?.shadowColor = NSColor.black.cgColor
-
-        let activeTint = nsColor(theme.cursor)
+        glassView.applyChromeTheme(theme)
+        let activeTint = NSColor(themeColor: theme.uiAccent)
         for button in [caseSensitiveButton, wholeWordButton, regexButton] {
-            button.contentTintColor = button.state == .on ? activeTint : nsColor(theme.foreground)
+            let isActive = button.state == .on
+            button.contentTintColor = isActive ? activeTint : NSColor(themeColor: theme.foreground)
+            button.layer?.backgroundColor = isActive ? activeTint.withAlphaComponent(0.16).cgColor : nil
         }
         for button in [replaceToggleButton, previousButton, nextButton, closeButton] {
             button.contentTintColor = nsColor(theme.foreground)
