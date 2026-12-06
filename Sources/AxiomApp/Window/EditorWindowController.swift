@@ -1658,6 +1658,30 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         onWindowWillClose?(self)
     }
 
+    public func windowDidMiniaturize(_ notification: Notification) {
+        for paneID in splitContainerViewController.orderedPaneIDs() {
+            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
+                  paneVC.isViewLoaded
+            else {
+                continue
+            }
+            paneVC.editorView.suspendForWindowState()
+        }
+        terminalPanelController.terminalView.suspendForWindowState()
+    }
+
+    public func windowDidDeminiaturize(_ notification: Notification) {
+        for paneID in splitContainerViewController.orderedPaneIDs() {
+            guard let paneVC = splitContainerViewController.paneViewController(for: paneID),
+                  paneVC.isViewLoaded
+            else {
+                continue
+            }
+            paneVC.editorView.resumeFromWindowState()
+        }
+        terminalPanelController.terminalView.resumeFromWindowState()
+    }
+
     private func splitActivePane(orientation: NSUserInterfaceLayoutOrientation) {
         dismissIntelligencePopups()
         _ = workspace.splitActivePane(orientation: orientation)
