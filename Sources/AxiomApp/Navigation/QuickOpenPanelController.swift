@@ -34,6 +34,7 @@ public final class QuickOpenPanelController: NSWindowController,
     private var results: [RankedResult] = []
     private var currentTheme: EditorTheme = .axiomDark
 
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 16)
     private let containerView = NSView()
     private let searchField = NSTextField()
     private let dividerView = NSView()
@@ -70,7 +71,6 @@ public final class QuickOpenPanelController: NSWindowController,
     }
 
     public func present(relativeTo parentWindow: NSWindow?, projectIndex: ProjectIndex?, theme: EditorTheme) {
-        currentTheme = theme
         allFiles = projectIndex?.allFiles ?? []
         searchField.stringValue = ""
         applyTheme(theme)
@@ -148,12 +148,11 @@ public final class QuickOpenPanelController: NSWindowController,
     }
 
     private func setupUI(in panel: NSPanel) {
-        containerView.frame = NSRect(origin: .zero, size: Self.panelSize)
-        containerView.wantsLayer = true
-        containerView.layer?.cornerRadius = 10
-        containerView.layer?.masksToBounds = true
-        containerView.layer?.borderWidth = 1
-        panel.contentView = containerView
+        glassView.frame = NSRect(origin: .zero, size: Self.panelSize)
+        containerView.frame = glassView.bounds
+        containerView.autoresizingMask = [.width, .height]
+        glassView.contentView = containerView
+        panel.contentView = glassView
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.placeholderString = "Type a file name to open…"
@@ -316,11 +315,12 @@ public final class QuickOpenPanelController: NSWindowController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         window?.appearance = NSAppearance(named: appearanceName)
-        containerView.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        containerView.layer?.borderColor = Self.nsColor(theme.gutterSeparator).cgColor
+        glassView.applyChromeTheme(theme)
+        tableView.reloadData()
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         searchField.textColor = Self.nsColor(theme.foreground)
     }
