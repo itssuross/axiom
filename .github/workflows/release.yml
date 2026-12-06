@@ -17,15 +17,22 @@ jobs:
     runs-on: macos-26
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Set up Swift 6.4
+        id: swift
         uses: SwiftyLab/setup-swift@v1
         with:
           swift-version: "6.4"
           check-latest: true
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v6
+        with:
+          path: .build
+          key: swiftpm-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.swift-version }}-${{ hashFiles('Package.swift', '.github/workflows/release.yml') }}
 
       - name: Build with SwiftPM
         run: swift build
