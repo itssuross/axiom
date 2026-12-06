@@ -202,7 +202,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private var completionGeneration: UInt64 = 0
     private var hoverGeneration: UInt64 = 0
     private var definitionGeneration: UInt64 = 0
-    private var symbolGeneration: UInt64 = 0
+    private var pendingDocumentSymbols: (
+        url: URL, version: Int?, manager: LSPWorkspaceManager, task: Task<Void, Never>
+    )?
     private var codeActionGeneration: UInt64 = 0
     private var renameGeneration: UInt64 = 0
     private var referencesGeneration: UInt64 = 0
@@ -937,9 +939,14 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     public func showDocumentSymbols() {
+        let url = workspace.activeEditor.fileURL?.standardizedFileURL
+        let version = url.flatMap { workspace.documentVersion(for: $0) }
+        let manager = workspace.lspManager
+        if let pendingDocumentSymbols, pendingDocumentSymbols.url == url,
+           pendingDocumentSymbols.version == version, pendingDocumentSymbols.manager === manager { return }
+
         dismissIntelligencePopups()
-        let active = workspace.activeEditor
-        guard let url = active.fileURL else {
+        guard let url else {
             symbolPaletteForPresentation().present(
                 mode: .documentSymbols([]),
                 relativeTo: window,
@@ -948,26 +955,21 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             return
         }
 
-        let manager = workspace.lspManager
-        symbolGeneration &+= 1
-        let generation = symbolGeneration
-
-        Task { [weak self] in
-            let symbols = await manager.documentSymbols(for: url)
-            await MainActor.run {
-                guard let self,
-                      self.symbolGeneration == generation,
-                      self.workspace.activeEditor.fileURL?.standardizedFileURL == url.standardizedFileURL
-                else {
-                    return
-                }
-                self.symbolPaletteForPresentation().present(
-                    mode: .documentSymbols(symbols),
-                    relativeTo: self.window,
-                    theme: self.workspace.theme
-                )
-            }
+        let task = Task { [weak self] in
+            let symbols = await manager.documentSymbols(for: url, expectedVersion: version)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingDocumentSymbols = nil
+            guard self.workspace.lspManager === manager,
+                  self.workspace.documentVersion(for: url) == version,
+                  self.workspace.activeEditor.fileURL?.standardizedFileURL == url
+            else { return }
+            self.symbolPaletteForPresentation().present(
+                mode: .documentSymbols(symbols),
+                relativeTo: self.window,
+                theme: self.workspace.theme
+            )
         }
+        pendingDocumentSymbols = (url, version, manager, task)
     }
 
     public func showWorkspaceSymbols() {
@@ -2087,7 +2089,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private func dismissIntelligencePopups() {
         completionGeneration &+= 1
         hoverGeneration &+= 1
-        symbolGeneration &+= 1
+        pendingDocumentSymbols?.task.cancel()
+        pendingDocumentSymbols = nil
         codeActionGeneration &+= 1
         renameGeneration &+= 1
         referencesGeneration &+= 1
