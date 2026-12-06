@@ -156,6 +156,94 @@ final class GitRepositoryClientTests: XCTestCase {
         }
     }
 
+
+    func testStatusRoundTripsUnquotedPathsAndRenameRecords() async throws {
+        let repo = try makeTemporaryRepository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let client = GitRepositoryClient(repositoryRoot: repo)
+        let original = "?? has\ttab \nü.txt"
+        let destination = "destination -> \"表\".txt"
+        try Data("original\n".utf8).write(to: repo.appending(path: original))
+
+        let status = try await client.status()
+        let returned = try XCTUnwrap(status.untracked.first?.relativePath)
+        XCTAssertEqual(Array(returned.utf8), Array(original.utf8))
+        try await client.stage(relativePaths: [returned])
+        let staged = try await client.status()
+        XCTAssertEqual(staged.staged.map(\.relativePath), [original])
+        _ = try await client.commit(message: "Add rename fixture")
+
+        try runGit(["mv", "--", original, destination], in: repo)
+        try Data().write(to: repo.appending(path: "unrelated"))
+        let renamed = try await client.status()
+        XCTAssertEqual(renamed.staged, [GitFileChange(relativePath: destination, kind: .renamed, isStaged: true)])
+        XCTAssertEqual(renamed.untracked.map(\.relativePath), ["unrelated"])
+    }
+
+    func testSelectedGitOperationsTreatWildcardsAndLeadingDashesLiterally() async throws {
+        let repo = try makeTemporaryRepository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let client = GitRepositoryClient(repositoryRoot: repo)
+        let selected = "-note*.txt"
+        let neighbor = "-note1.txt"
+        let selectedURL = repo.appending(path: selected)
+        let neighborURL = repo.appending(path: neighbor)
+        try Data("original selected\n".utf8).write(to: selectedURL)
+        try Data("original neighbor\n".utf8).write(to: neighborURL)
+
+        try await client.stage(relativePaths: [selected])
+        let staged = try await client.status()
+        XCTAssertEqual(staged.staged.map(\.relativePath), [selected])
+        XCTAssertEqual(staged.untracked.map(\.relativePath), [neighbor])
+        try await client.stage(relativePaths: [neighbor])
+        try await client.unstage(relativePaths: [selected])
+        let unborn = try await client.status()
+        XCTAssertEqual(unborn.staged.map(\.relativePath), [neighbor])
+
+        try await client.stageAll()
+        _ = try await client.commit(message: "Add pathspec fixtures")
+        try Data("changed selected\n".utf8).write(to: selectedURL)
+        try Data("changed neighbor\n".utf8).write(to: neighborURL)
+
+        let diff = try await client.diff(relativePath: selected, staged: false)
+        XCTAssertTrue(diff.contains("+changed selected"))
+        XCTAssertFalse(diff.contains("changed neighbor"))
+        try await client.stageAll()
+        let stagedDiff = try await client.diff(relativePath: selected, staged: true)
+        XCTAssertTrue(stagedDiff.contains("+changed selected"))
+        XCTAssertFalse(stagedDiff.contains("changed neighbor"))
+        try await client.unstage(relativePaths: [selected])
+        let unstaged = try await client.status()
+        XCTAssertEqual(unstaged.staged.map(\.relativePath), [neighbor])
+        XCTAssertEqual(unstaged.unstaged.map(\.relativePath), [selected])
+        try await client.unstage(relativePaths: [neighbor])
+        try await client.discardChanges(relativePath: selected, isUntracked: false)
+        XCTAssertEqual(try String(contentsOf: selectedURL, encoding: .utf8), "original selected\n")
+        XCTAssertEqual(try String(contentsOf: neighborURL, encoding: .utf8), "changed neighbor\n")
+    }
+
+    func testUntrackedDirectoryListsFilesAndDiscardKeepsSibling() async throws {
+        let repo = try makeTemporaryRepository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let client = GitRepositoryClient(repositoryRoot: repo)
+        let folder = repo.appending(path: "notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(path: "first"))
+        try Data().write(to: folder.appending(path: "second"))
+
+        let status = try await client.status()
+        XCTAssertEqual(status.untracked.map(\.relativePath), ["notes/first", "notes/second"])
+        do {
+            try await client.discardChanges(relativePath: "notes/", isUntracked: true)
+            XCTFail("Discard accepted a directory")
+        } catch {
+            XCTAssertTrue(error is GitRepositoryError)
+        }
+        try await client.discardChanges(relativePath: "notes/first", isUntracked: true)
+        let remaining = try await client.status()
+        XCTAssertEqual(remaining.untracked.map(\.relativePath), ["notes/second"])
+    }
+
     private func makeTemporaryRepository() throws -> URL {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "axiom-git-client-tests-\(UUID().uuidString)")
