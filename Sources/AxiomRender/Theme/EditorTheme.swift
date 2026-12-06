@@ -166,7 +166,7 @@ public struct EditorTheme: Sendable, Equatable {
         self.diagnosticError = diagnosticError
             ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
         self.diagnosticWarning = diagnosticWarning
-            ?? (isDark ? RGBAColor(hex: "#E3B341")! : RGBAColor(hex: "#BF8700")!)
+            ?? (isDark ? RGBAColor(hex: "#E3B341")! : RGBAColor(hex: "#8A5B00")!)
         self.gitAdded = gitAdded
             ?? (isDark ? RGBAColor(hex: "#3FB950")! : RGBAColor(hex: "#1A7F37")!)
         self.gitModified = gitModified
@@ -207,7 +207,7 @@ public struct EditorTheme: Sendable, Equatable {
         foreground: RGBAColor(hex: "#E6EAF2")!,
         gutterBackground: RGBAColor(hex: "#101216")!,
         gutterSeparator: RGBAColor(hex: "#252934")!,
-        lineNumber: RGBAColor(hex: "#5B6275")!,
+        lineNumber: RGBAColor(hex: "#7B8499")!,
         activeLineNumber: RGBAColor(hex: "#C7D0E0")!,
         currentLineHighlight: RGBAColor(hex: "#1C2029")!,
         selection: RGBAColor(hex: "#2B4C7E8C")!,
@@ -233,7 +233,7 @@ public struct EditorTheme: Sendable, Equatable {
         foreground: RGBAColor(hex: "#1D222B")!,
         gutterBackground: RGBAColor(hex: "#F2F4F8")!,
         gutterSeparator: RGBAColor(hex: "#DCE1EA")!,
-        lineNumber: RGBAColor(hex: "#8D96A8")!,
+        lineNumber: RGBAColor(hex: "#60697A")!,
         activeLineNumber: RGBAColor(hex: "#2B3240")!,
         currentLineHighlight: RGBAColor(hex: "#EDF1F8")!,
         selection: RGBAColor(hex: "#3B82F647")!,
@@ -242,7 +242,7 @@ public struct EditorTheme: Sendable, Equatable {
         activeSearchMatchHighlight: RGBAColor(hex: "#F0883E8C")!,
         bracketMatchHighlight: RGBAColor(hex: "#0969DA38")!,
         diagnosticError: RGBAColor(hex: "#CF222E")!,
-        diagnosticWarning: RGBAColor(hex: "#BF8700")!,
+        diagnosticWarning: RGBAColor(hex: "#8A5B00")!,
         gitAdded: RGBAColor(hex: "#1A7F37")!,
         gitModified: RGBAColor(hex: "#0969DA")!,
         gitDeleted: RGBAColor(hex: "#CF222E")!,
@@ -461,7 +461,7 @@ public struct EditorTheme: Sendable, Equatable {
         .function: RGBAColor(hex: "#D2A8FF")!,
         .string: RGBAColor(hex: "#A5D6FF")!,
         .number: RGBAColor(hex: "#FFA657")!,
-        .comment: RGBAColor(hex: "#7D8590")!,
+        .comment: RGBAColor(hex: "#8B949E")!,
         .preprocessor: RGBAColor(hex: "#F778BA")!,
         .operator: RGBAColor(hex: "#C9D1D9")!,
         .attribute: RGBAColor(hex: "#E3B341")!,
@@ -474,13 +474,13 @@ public struct EditorTheme: Sendable, Equatable {
         .plain: RGBAColor(hex: "#1D222B")!,
         .keyword: RGBAColor(hex: "#CF222E")!,
         .type: RGBAColor(hex: "#0550AE")!,
-        .function: RGBAColor(hex: "#8250DF")!,
+        .function: RGBAColor(hex: "#6E40C9")!,
         .string: RGBAColor(hex: "#0A3069")!,
-        .number: RGBAColor(hex: "#BC4C00")!,
-        .comment: RGBAColor(hex: "#6E7781")!,
-        .preprocessor: RGBAColor(hex: "#BF3989")!,
+        .number: RGBAColor(hex: "#9A3E00")!,
+        .comment: RGBAColor(hex: "#57606A")!,
+        .preprocessor: RGBAColor(hex: "#A62673")!,
         .operator: RGBAColor(hex: "#24292F")!,
-        .attribute: RGBAColor(hex: "#9A6700")!,
+        .attribute: RGBAColor(hex: "#8A5B00")!,
         .register: RGBAColor(hex: "#116329")!,
         .instruction: RGBAColor(hex: "#CF222E")!,
         .label: RGBAColor(hex: "#953800")!,
@@ -489,7 +489,7 @@ public struct EditorTheme: Sendable, Equatable {
     private static let xtermCubeLevels: [UInt8] = [0, 95, 135, 175, 215, 255]
 
     private static let defaultDarkTerminalPalette: [RGBAColor] = [
-        RGBAColor(hex: "#1C2029")!,
+        RGBAColor(hex: "#768091")!,
         RGBAColor(hex: "#F85149")!,
         RGBAColor(hex: "#3FB950")!,
         RGBAColor(hex: "#E3B341")!,
@@ -497,7 +497,7 @@ public struct EditorTheme: Sendable, Equatable {
         RGBAColor(hex: "#BC8CFF")!,
         RGBAColor(hex: "#39C5CF")!,
         RGBAColor(hex: "#C7D0E0")!,
-        RGBAColor(hex: "#6E7681")!,
+        RGBAColor(hex: "#8B949E")!,
         RGBAColor(hex: "#FF7B72")!,
         RGBAColor(hex: "#56D364")!,
         RGBAColor(hex: "#F2CC60")!,
@@ -511,18 +511,18 @@ public struct EditorTheme: Sendable, Equatable {
         RGBAColor(hex: "#24292F")!,
         RGBAColor(hex: "#CF222E")!,
         RGBAColor(hex: "#1A7F37")!,
-        RGBAColor(hex: "#9A6700")!,
+        RGBAColor(hex: "#8A5B00")!,
         RGBAColor(hex: "#0969DA")!,
-        RGBAColor(hex: "#8250DF")!,
+        RGBAColor(hex: "#6E40C9")!,
         RGBAColor(hex: "#1B7C83")!,
-        RGBAColor(hex: "#6E7781")!,
         RGBAColor(hex: "#57606A")!,
+        RGBAColor(hex: "#4B535D")!,
         RGBAColor(hex: "#A40E26")!,
         RGBAColor(hex: "#116329")!,
         RGBAColor(hex: "#7D4E00")!,
         RGBAColor(hex: "#0550AE")!,
         RGBAColor(hex: "#6639BA")!,
         RGBAColor(hex: "#136067")!,
-        RGBAColor(hex: "#8C959F")!,
+        RGBAColor(hex: "#525B66")!,
     ]
 }
