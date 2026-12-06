@@ -29,6 +29,43 @@ final class AxiomSyntaxTests: XCTestCase {
         XCTAssertNotEqual(edited, original)
     }
 
+    func testEditsNearEOFRereadOnlyTheChangedSuffix() {
+        var rope = Rope(String(repeating: "let value = 1\n", count: 99_999) + "let value = 1")
+        let viewport = 99_980..<100_000
+        var highlighter = SyntaxHighlighter()
+        _ = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+
+        for replacement in ["2", "300"] {
+            let lastDigit = rope.byteCount - 1
+            rope.replace(byteRange: lastDigit..<rope.byteCount, with: replacement)
+            let edited = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+            XCTAssertLessThan(highlighter.lastReadLineCount, 300)
+            XCTAssertEqual(highlighter.lastLexedLineCount, 1)
+            var fresh = SyntaxHighlighter()
+            XCTAssertEqual(edited, fresh.tokens(forVisibleLines: viewport, in: rope, language: .swift))
+        }
+    }
+
+    func testCAndCppLineCommentSplicingUpdatesCachedTokens() {
+        for language in [SyntaxLanguage.c, .cpp] {
+            for newline in ["\n", "\r\n"] {
+                let comment = "// comment"
+                var rope = Rope([comment, "int hidden;\\", "int alsoHidden;", "int visible;"].joined(separator: newline))
+                let lines = 0..<4
+                var highlighter = SyntaxHighlighter()
+                let original = highlighter.tokens(forVisibleLines: lines, in: rope, language: language)
+                let end = comment.utf8.count
+                rope.insert("\\", atByteOffset: end)
+                let continued = highlighter.tokens(forVisibleLines: lines, in: rope, language: language)
+                XCTAssertEqual(continued[1]?.map(\.kind), [.comment])
+                XCTAssertEqual(continued[2]?.map(\.kind), [.comment])
+                XCTAssertEqual(continued[3], original[3])
+                rope.delete(byteRange: end..<(end + 1))
+                XCTAssertEqual(highlighter.tokens(forVisibleLines: lines, in: rope, language: language), original)
+            }
+        }
+    }
+
     func testLanguageDetection() {
         XCTAssertEqual(SyntaxLanguage.detect(fileName: "main.swift"), .swift)
         XCTAssertEqual(SyntaxLanguage.detect(fileName: "Sources/Editor.SWIFT"), .swift)
