@@ -89,7 +89,7 @@ public final class SidebarContainerViewController: NSViewController {
         contentContainer.wantsLayer = true
         contentContainer.layer?.masksToBounds = true
         container.addSubview(contentContainer)
-        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .vertical))
 
         addChild(fileTreeViewController)
         addChild(searchViewController)
