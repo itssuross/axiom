@@ -30,6 +30,7 @@ public final class CompletionPopupController: NSWindowController,
     private var filteredItems: [LSPCompletionItem] = []
     private var currentTheme: EditorTheme = .axiomDark
 
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 10)
     private let containerView = NSView()
     private let scrollView = NSScrollView()
     private let tableView = NSTableView()
@@ -70,7 +71,6 @@ public final class CompletionPopupController: NSWindowController,
         parentWindow: NSWindow?,
         theme: EditorTheme
     ) {
-        currentTheme = theme
         allItems = items
         applyTheme(theme)
         applyFilter(prefix: prefix)
@@ -86,7 +86,6 @@ public final class CompletionPopupController: NSWindowController,
         )
         let size = NSSize(width: Self.panelSize.width, height: desiredHeight)
         panel.setContentSize(size)
-        containerView.frame = NSRect(origin: .zero, size: size)
         position(panel: panel, size: size, caretScreenRect: caretScreenRect, parentWindow: parentWindow)
 
         if let parentWindow, panel.parent !== parentWindow {
@@ -203,12 +202,11 @@ public final class CompletionPopupController: NSWindowController,
     }
 
     private func setupUI(in panel: NSPanel) {
-        containerView.frame = NSRect(origin: .zero, size: Self.panelSize)
-        containerView.wantsLayer = true
-        containerView.layer?.cornerRadius = 6
-        containerView.layer?.masksToBounds = true
-        containerView.layer?.borderWidth = 1
-        panel.contentView = containerView
+        glassView.frame = NSRect(origin: .zero, size: Self.panelSize)
+        containerView.frame = glassView.bounds
+        containerView.autoresizingMask = [.width, .height]
+        glassView.contentView = containerView
+        panel.contentView = glassView
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("CompletionColumn"))
         column.isEditable = false
@@ -336,11 +334,12 @@ public final class CompletionPopupController: NSWindowController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         window?.appearance = NSAppearance(named: appearanceName)
-        containerView.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        containerView.layer?.borderColor = Self.nsColor(theme.gutterSeparator).cgColor
+        glassView.applyChromeTheme(theme)
+        tableView.reloadData()
     }
 
     private static func isIdentifierScalar(_ scalar: Unicode.Scalar) -> Bool {
