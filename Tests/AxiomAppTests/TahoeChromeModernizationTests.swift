@@ -1,6 +1,8 @@
 import AppKit
 import AxiomCore
 import AxiomRender
+import CoreGraphics
+import ImageIO
 import XCTest
 @testable import AxiomApp
 
@@ -85,6 +87,55 @@ final class TahoeChromeModernizationTests: XCTestCase {
         XCTAssertTrue(goToLineSearchFields[0] === goToLine.locationField)
         XCTAssertEqual(goToLine.locationField.focusRingType, .none)
         XCTAssertEqual(goToLine.locationField.textColor, .controlTextColor)
+    }
+
+    func testBundleScriptCompilesFullBleedTahoeAppIconAssetCatalog() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let script = try String(contentsOf: repoRoot.appending(path: "scripts/bundle.sh"), encoding: .utf8)
+
+        XCTAssertTrue(script.contains("AppIcon.appiconset"))
+        XCTAssertTrue(script.contains("xcrun actool"))
+        XCTAssertTrue(script.contains("--app-icon AppIcon"))
+        XCTAssertTrue(script.contains("<key>CFBundleIconName</key>"))
+        XCTAssertTrue(script.contains("<key>CFBundleIconFile</key>"))
+        XCTAssertTrue(script.contains("CGRect(x: 0, y: 0, width: 1024, height: 1024)"))
+        XCTAssertFalse(script.contains("CGRect(x: 100, y: 100, width: 824, height: 824)"))
+
+        let iconURL = repoRoot.appending(path: "assets/AppIcon.png")
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(iconURL as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let pixels = try XCTUnwrap(CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: image.width * 4, space: colorSpace, bitmapInfo: bitmapInfo
+        ))
+        pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let data = try XCTUnwrap(pixels.data?.assumingMemoryBound(to: UInt8.self))
+
+        let minSpan = max(1, min(image.width, image.height) / 64)
+        var rowCounts = [Int](repeating: 0, count: image.height)
+        var colCounts = [Int](repeating: 0, count: image.width)
+        for y in 0..<image.height {
+            let rowOffset = y * pixels.bytesPerRow
+            for x in 0..<image.width where data[rowOffset + x * 4 + 3] >= 200 {
+                rowCounts[y] += 1
+                colCounts[x] += 1
+            }
+        }
+        let rawLeft = try XCTUnwrap(colCounts.firstIndex(where: { $0 >= minSpan }))
+        let rawRight = try XCTUnwrap(colCounts.lastIndex(where: { $0 >= minSpan }))
+        let rawTop = try XCTUnwrap(rowCounts.firstIndex(where: { $0 >= minSpan }))
+        let rawBottom = try XCTUnwrap(rowCounts.lastIndex(where: { $0 >= minSpan }))
+        let rawWidth = rawRight - rawLeft + 1
+        let rawHeight = rawBottom - rawTop + 1
+
+        XCTAssertGreaterThan(rawLeft, 150)
+        XCTAssertLessThan(rawRight, image.width - 150)
+        XCTAssertLessThanOrEqual(abs(rawWidth - rawHeight), 4)
     }
 
     private func descendants(of view: NSView) -> [NSView] {
