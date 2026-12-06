@@ -88,6 +88,8 @@ public final class MetalTerminalRenderer {
         backingScaleFactor: CGFloat,
         showCursor: Bool = true,
         selection: TerminalSelectionRange? = nil,
+        searchMatches: [TerminalSearchMatch] = [],
+        activeSearchMatch: TerminalSearchMatch? = nil,
         in layer: CAMetalLayer,
         drawable explicitDrawable: CAMetalDrawable? = nil,
         presentationTimestamp: CFTimeInterval? = nil,
@@ -138,7 +140,9 @@ public final class MetalTerminalRenderer {
             theme: theme,
             viewportSize: viewportSize,
             showCursor: showCursor,
-            selection: selection
+            selection: selection,
+            searchMatches: searchMatches,
+            activeSearchMatch: activeSearchMatch
         )
         glyphAtlas.endDeferredUploads()
         lastReusedRowCount = frameCache.lastReusedRowCount
@@ -179,6 +183,8 @@ public final class MetalTerminalRenderer {
         backingScaleFactor: CGFloat = 2.0,
         showCursor: Bool = true,
         selection: TerminalSelectionRange? = nil,
+        searchMatches: [TerminalSearchMatch] = [],
+        activeSearchMatch: TerminalSearchMatch? = nil,
         reusing reusableTarget: MTLTexture? = nil
     ) -> MTLTexture? {
         let clampedScale = max(1.0, backingScaleFactor)
@@ -222,7 +228,9 @@ public final class MetalTerminalRenderer {
             theme: theme,
             viewportSize: viewportSize,
             showCursor: showCursor,
-            selection: selection
+            selection: selection,
+            searchMatches: searchMatches,
+            activeSearchMatch: activeSearchMatch
         )
         glyphAtlas.endDeferredUploads()
         lastReusedRowCount = frameCache.lastReusedRowCount
