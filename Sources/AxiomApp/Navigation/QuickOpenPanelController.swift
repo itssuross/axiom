@@ -136,7 +136,7 @@ public final class QuickOpenPanelController: NSWindowController,
 
         let parentPath = Self.parentDirectoryPath(of: node.relativePath)
         pathLabel?.stringValue = parentPath
-        pathLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        pathLabel?.textColor = .secondaryLabelColor
 
         return cell
     }
