@@ -4,14 +4,17 @@ import QuartzCore
 @MainActor
 public final class MetalDisplayLinkPacer {
     public static let defaultFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-    public static let defaultFrameLatency = 2
+    public static let defaultFrameLatency: Float = 2.0
 
     private final class DelegateProxy: NSObject, CAMetalDisplayLinkDelegate {
-        weak var owner: MetalDisplayLinkPacer?
+        @MainActor weak var owner: MetalDisplayLinkPacer?
 
-        func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        nonisolated func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+            // SAFETY: CAMetalDisplayLink is added exclusively to RunLoop.main, so this callback executes on MainActor.
+            nonisolated(unsafe) let unsafeSelf = self
+            nonisolated(unsafe) let unsafeUpdate = update
             MainActor.assumeIsolated {
-                owner?.handleUpdate(update)
+                unsafeSelf.owner?.handleUpdate(unsafeUpdate)
             }
         }
     }
@@ -32,14 +35,14 @@ public final class MetalDisplayLinkPacer {
         displayLink.preferredFrameRateRange
     }
 
-    public var preferredFrameLatency: Int {
+    public var preferredFrameLatency: Float {
         displayLink.preferredFrameLatency
     }
 
     public init(
         metalLayer: CAMetalLayer,
         frameRateRange: CAFrameRateRange = MetalDisplayLinkPacer.defaultFrameRateRange,
-        frameLatency: Int = MetalDisplayLinkPacer.defaultFrameLatency,
+        frameLatency: Float = MetalDisplayLinkPacer.defaultFrameLatency,
         onUpdate: @escaping (CAMetalDisplayLink.Update) -> Bool
     ) {
         let proxy = DelegateProxy()
