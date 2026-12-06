@@ -12,6 +12,7 @@ private struct ParserState {
     private var root: [String: TOMLValue] = [:]
     private var currentTablePath: [String] = []
     private var explicitTables: Set<[String]> = []
+    private var inlineTables: Set<[String]> = []
 
     init(source: String) {
         self.scalars = Array(source.unicodeScalars)
@@ -110,6 +111,7 @@ private struct ParserState {
         if explicitTables.contains(path) {
             throw TOMLParseError(line: headerLine, message: "Duplicate table '[\(path.joined(separator: "."))]'")
         }
+        try rejectInlineTableExtension(at: path, includingLeaf: true, closedTables: inlineTables, line: headerLine)
         explicitTables.insert(path)
         try ensureTable(at: path, into: &root, line: headerLine)
         currentTablePath = path
@@ -128,7 +130,9 @@ private struct ParserState {
         try expectEndOfLine()
 
         let fullPath = currentTablePath + keyPath
+        try rejectInlineTableExtension(at: fullPath, closedTables: inlineTables, line: keyLine)
         try insertValue(value, at: fullPath, into: &root, line: keyLine)
+        if case .table = value { inlineTables.insert(fullPath) }
     }
 
     private mutating func parseKeyPath() throws -> [String] {
@@ -239,6 +243,9 @@ private struct ParserState {
             guard let scalar = advance() else {
                 throw TOMLParseError(line: line, message: "Incomplete unicode escape")
             }
+            guard scalar.isASCII, Self.isDigit(UInt8(scalar.value), radix: 16) else {
+                throw TOMLParseError(line: line, message: "Invalid hexadecimal digit in unicode escape")
+            }
             hex.unicodeScalars.append(scalar)
         }
         guard let codePoint = UInt32(hex, radix: 16), let unicodeScalar = Unicode.Scalar(codePoint) else {
@@ -296,6 +303,7 @@ private struct ParserState {
         let startLine = line
         _ = advance()
         var table: [String: TOMLValue] = [:]
+        var closedTables: Set<[String]> = []
 
         skipHorizontalWhitespace()
         if current == "}" {
@@ -317,7 +325,9 @@ private struct ParserState {
             _ = advance()
             skipHorizontalWhitespace()
             let value = try parseValue()
+            try rejectInlineTableExtension(at: keyPath, closedTables: closedTables, line: keyLine)
             try insertValue(value, at: keyPath, into: &table, line: keyLine)
+            if case .table = value { closedTables.insert(keyPath) }
             skipHorizontalWhitespace()
             if current == "," {
                 _ = advance()
@@ -357,28 +367,28 @@ private struct ParserState {
 
     private func parseNumber(_ token: String, line: Int) throws -> TOMLValue {
         if token.hasPrefix("0x") {
-            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            let digits = try stripUnderscores(String(token.dropFirst(2)), radix: 16, line: line)
             guard let value = Int64(digits, radix: 16) else {
                 throw TOMLParseError(line: line, message: "Invalid hexadecimal integer '\(token)'")
             }
             return .integer(value)
         }
         if token.hasPrefix("0o") {
-            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            let digits = try stripUnderscores(String(token.dropFirst(2)), radix: 8, line: line)
             guard let value = Int64(digits, radix: 8) else {
                 throw TOMLParseError(line: line, message: "Invalid octal integer '\(token)'")
             }
             return .integer(value)
         }
         if token.hasPrefix("0b") {
-            let digits = try stripUnderscores(String(token.dropFirst(2)), line: line)
+            let digits = try stripUnderscores(String(token.dropFirst(2)), radix: 2, line: line)
             guard let value = Int64(digits, radix: 2) else {
                 throw TOMLParseError(line: line, message: "Invalid binary integer '\(token)'")
             }
             return .integer(value)
         }
 
-        let cleaned = try stripUnderscores(token, line: line)
+        let cleaned = try stripUnderscores(token, radix: 10, line: line)
         if cleaned.contains(".") || cleaned.contains("e") || cleaned.contains("E") {
             guard let value = Double(cleaned), value.isFinite else {
                 throw TOMLParseError(line: line, message: "Invalid float '\(token)'")
@@ -392,14 +402,42 @@ private struct ParserState {
         return .integer(value)
     }
 
-    private func stripUnderscores(_ raw: String, line: Int) throws -> String {
+    private func stripUnderscores(_ raw: String, radix: Int, line: Int) throws -> String {
         guard !raw.isEmpty else {
             throw TOMLParseError(line: line, message: "Empty numeric literal")
         }
-        if raw.hasPrefix("_") || raw.hasSuffix("_") || raw.contains("__") {
-            throw TOMLParseError(line: line, message: "Invalid underscore placement in '\(raw)'")
+        let bytes = Array(raw.utf8)
+        for index in bytes.indices where bytes[index] == UInt8(ascii: "_") {
+            guard index > 0, index + 1 < bytes.count,
+                  Self.isDigit(bytes[index - 1], radix: radix),
+                  Self.isDigit(bytes[index + 1], radix: radix)
+            else {
+                throw TOMLParseError(line: line, message: "Invalid underscore placement in '\(raw)'")
+            }
         }
         return String(raw.filter { $0 != "_" })
+    }
+
+    private static func isDigit(_ byte: UInt8, radix: Int) -> Bool {
+        switch byte {
+        case 0x30...0x39: return Int(byte - 0x30) < radix
+        case 0x41...0x46, 0x61...0x66: return radix == 16
+        default: return false
+        }
+    }
+
+    private func rejectInlineTableExtension(
+        at path: [String],
+        includingLeaf: Bool = false,
+        closedTables: Set<[String]>,
+        line: Int
+    ) throws {
+        for length in 1..<(path.count + (includingLeaf ? 1 : 0)) {
+            let prefix = Array(path.prefix(length))
+            if closedTables.contains(prefix) {
+                throw TOMLParseError(line: line, message: "Cannot extend inline table '\(prefix.joined(separator: "."))'")
+            }
+        }
     }
 
     private func ensureTable(at path: [String], into dict: inout [String: TOMLValue], line: Int) throws {
