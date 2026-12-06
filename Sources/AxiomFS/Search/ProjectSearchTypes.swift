@@ -1,5 +1,22 @@
 import CryptoKit
 import Foundation
+import Synchronization
+
+public final class ProjectScanCancellation: Sendable {
+    private let cancelled = Atomic(false)
+
+    public init() {}
+
+    public var isCancelled: Bool { cancelled.load(ordering: .relaxed) }
+
+    public func cancel() {
+        cancelled.store(true, ordering: .relaxed)
+    }
+
+    func check() throws {
+        if isCancelled { throw CancellationError() }
+    }
+}
 
 public struct ProjectSearchQuery: Sendable, Equatable {
     public let pattern: String
