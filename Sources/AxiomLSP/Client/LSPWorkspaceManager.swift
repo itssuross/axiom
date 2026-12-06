@@ -194,6 +194,52 @@ public actor LSPWorkspaceManager {
         return try await client.definition(uri: uri, position: position)
     }
 
+    private func synchronizedClient(
+        for uri: String,
+        version: Int
+    ) async -> (LSPClient, SyntaxLanguage)? {
+        guard let doc = openDocuments[uri], doc.version == version else { return nil }
+        await documentSync[uri]?.task.value
+        if let restart = restartingClients[doc.language] { await restart.value }
+        guard let client = await activeClient(for: doc.language),
+              isCurrent(client, language: doc.language, uri: uri, version: version) else { return nil }
+        return (client, doc.language)
+    }
+
+    private func isCurrent(_ client: LSPClient, language: SyntaxLanguage, uri: String, version: Int) -> Bool {
+        !Task.isCancelled && clients[language] === client && openDocuments[uri]?.version == version
+    }
+
+    public func signatureHelp(
+        for url: URL, version: Int, position: LSPPosition, trigger: String?, isRetrigger: Bool
+    ) async -> LSPSignatureHelp? {
+        let uri = LSPURI.fromFileURL(url)
+        guard let (client, language) = await synchronizedClient(for: uri, version: version) else { return nil }
+        let result = try? await client.signatureHelp(
+            uri: uri, position: position, trigger: trigger, isRetrigger: isRetrigger
+        )
+        return isCurrent(client, language: language, uri: uri, version: version) ? result : nil
+    }
+
+    public func inlayHints(for url: URL, version: Int, range: LSPRange) async -> [LSPInlayHint] {
+        let uri = LSPURI.fromFileURL(url)
+        guard let (client, language) = await synchronizedClient(for: uri, version: version) else { return [] }
+        let result = (try? await client.inlayHints(uri: uri, range: range)) ?? []
+        return isCurrent(client, language: language, uri: uri, version: version) ? result : []
+    }
+
+    public func semanticTokens(
+        for url: URL, version: Int, range: LSPRange, rope: Rope
+    ) async -> (tokens: [Int: [SyntaxToken]], isFull: Bool)? {
+        let uri = LSPURI.fromFileURL(url)
+        guard let (client, language) = await synchronizedClient(for: uri, version: version),
+              let provider = await client.capabilities?.semanticTokensProvider,
+              let result = try? await client.semanticTokens(uri: uri, range: range),
+              isCurrent(client, language: language, uri: uri, version: version)
+        else { return nil }
+        return (LSPSemanticTokenDecoder.decode(result.data, legend: provider.legend.tokenTypes, rope: rope), result.isFull)
+    }
+
     public func documentSymbols(for url: URL, expectedVersion: Int? = nil) async -> [LSPDocumentSymbol] {
         let uri = LSPURI.fromFileURL(url)
         guard let doc = openDocuments[uri], expectedVersion == nil || expectedVersion == doc.version else { return [] }
