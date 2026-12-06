@@ -60,7 +60,7 @@ public final class GlyphAtlas {
     public private(set) var metrics: FontMetrics
 
     public var cachedGlyphCount: Int {
-        cache.count
+        cache.count + shapedCache.count
     }
 
     private let device: MTLDevice
@@ -75,6 +75,8 @@ public final class GlyphAtlas {
     private var boldItalicFont: CTFont
 
     private var cache: [GlyphKey: (entry: GlyphEntry, page: Int)] = [:]
+    private var shapedCache: [GlyphKey: (entry: GlyphEntry, page: Int, advance: CGFloat)] = [:]
+    private var unshapedKeys: Set<GlyphKey> = []
     private var cursorX: Int = GlyphAtlas.padding
     private var cursorY: Int = GlyphAtlas.padding
     private var shelfHeight: Int = 0
@@ -132,6 +134,8 @@ public final class GlyphAtlas {
         textures = [Self.makeTexture(device: device, dimension: dimension)]
         atlasReads.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
+        shapedCache.removeAll(keepingCapacity: true)
+        unshapedKeys.removeAll(keepingCapacity: true)
         resetShelf()
     }
 
@@ -150,29 +154,56 @@ public final class GlyphAtlas {
             return cached
         }
 
+        return store(rasterize(line(for: key, ligatures: nil), text: key.text), for: key)
+    }
+
+    func shapedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int, advance: CGFloat)? {
+        if let cached = shapedCache[key] { return cached }
+        guard !unshapedKeys.contains(key) else { return nil }
+
+        let shaped = line(for: key, ligatures: 2)
+        let advance = CTLineGetTypographicBounds(shaped, nil, nil, nil)
         let font = fontForStyle(isBold: key.isBold, isItalic: key.isItalic)
-        let attributes: [CFString: Any] = [
-            kCTFontAttributeName: font,
-            kCTForegroundColorAttributeName: whiteColor,
-        ]
-        guard let attributed = CFAttributedStringCreate(
-            nil,
-            key.text as CFString,
-            attributes as CFDictionary
-        ) else {
-            let empty = GlyphEntry(
-                uvMin: .zero,
-                uvMax: .zero,
-                pixelWidth: 0,
-                pixelHeight: 0,
-                bearingX: 0,
-                bearingY: 0,
-                advanceCells: 1
-            )
-            return store(empty, for: key)
+        let characters = Array(key.text.utf16)
+        var nominal = [CGGlyph](repeating: 0, count: characters.count)
+        let nominalAvailable = CTFontGetGlyphsForCharacters(font, characters, &nominal, characters.count)
+        let runs = CTLineGetGlyphRuns(shaped) as! [CTRun]
+        let substituted = runs.flatMap { run in
+            var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+            return glyphs
         }
 
-        let line = CTLineCreateWithAttributedString(attributed)
+        if advance > 0, nominalAvailable, nominal != substituted {
+            let entry = rasterize(shaped, text: key.text)
+            if entry.pixelWidth > 0 {
+                let result = (entry: entry, page: textures.count - 1, advance: CGFloat(advance))
+                shapedCache[key] = result
+                return result
+            }
+        }
+
+        if unshapedKeys.count >= 4_096 {
+            unshapedKeys.removeAll(keepingCapacity: true)
+        }
+        unshapedKeys.insert(key)
+        return nil
+    }
+
+    private func line(for key: GlyphKey, ligatures: Int?) -> CTLine {
+        var attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): fontForStyle(
+                isBold: key.isBold, isItalic: key.isItalic
+            ),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): whiteColor,
+        ]
+        if let ligatures {
+            attributes[NSAttributedString.Key(kCTLigatureAttributeName as String)] = ligatures
+        }
+        return CTLineCreateWithAttributedString(NSAttributedString(string: key.text, attributes: attributes))
+    }
+
+    private func rasterize(_ line: CTLine, text: String) -> GlyphEntry {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
@@ -182,8 +213,8 @@ public final class GlyphAtlas {
 
         var bounds = CTLineGetImageBounds(line, measureContext)
         if bounds.isNull || bounds.isEmpty {
-            let isWhitespace = key.text.isEmpty
-                || key.text.unicodeScalars.allSatisfy(\.properties.isWhitespace)
+            let isWhitespace = text.isEmpty
+                || text.unicodeScalars.allSatisfy(\.properties.isWhitespace)
             if isWhitespace {
                 let empty = GlyphEntry(
                     uvMin: .zero,
@@ -194,7 +225,7 @@ public final class GlyphAtlas {
                     bearingY: 0,
                     advanceCells: advanceCells
                 )
-                return store(empty, for: key)
+                return empty
             }
             bounds = CGRect(
                 x: 0,
@@ -214,10 +245,10 @@ public final class GlyphAtlas {
 
         guard pixelWidth <= maxDimension - 2 * Self.padding,
               pixelHeight <= maxDimension - 2 * Self.padding else {
-            return store(GlyphEntry(
+            return GlyphEntry(
                 uvMin: .zero, uvMax: .zero, pixelWidth: 0, pixelHeight: 0,
                 bearingX: 0, bearingY: 0, advanceCells: advanceCells
-            ), for: key)
+            )
         }
 
         let bytesPerRow = pixelWidth * 4
@@ -275,7 +306,7 @@ public final class GlyphAtlas {
             advanceCells: advanceCells,
             isColorGlyph: isColorGlyph
         )
-        return store(entry, for: key)
+        return entry
     }
 
     private func store(_ entry: GlyphEntry, for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
