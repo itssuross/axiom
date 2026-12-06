@@ -73,7 +73,8 @@ public final class WorkspaceController {
     private var externalDirectoryWatchers: [URL: FileSystemWatcher] = [:]
     private var knownDiskContent: [URL: DiskContent] = [:]
     private var documentVersionsByURL: [URL: Int] = [:]
-    private var configWatcher: FileSystemWatcher?
+    private var themesDirectory: URL
+    private var appearanceObservation: NSKeyValueObservation?
     private var watchGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
     private var gitGeneration: UInt64 = 0
@@ -108,9 +109,17 @@ public final class WorkspaceController {
         panes.flatMap(\.tabs)
     }
 
-    public init(config: AxiomConfig = EditorController.loadDefaultConfig()) {
+    public init(
+        config: AxiomConfig = EditorController.loadDefaultConfig(),
+        themesDirectory: URL = EditorTheme.defaultThemesDirectory
+    ) {
         self.config = config
-        self.theme = EditorTheme.resolve(named: config.theme)
+        self.themesDirectory = themesDirectory
+        self.theme = EditorTheme.resolve(
+            config: config,
+            systemIsDark: Self.systemIsDark,
+            themesDirectory: themesDirectory
+        )
         let initialRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
         self.lspManager = LSPWorkspaceManager(rootURL: initialRoot, config: config)
         let initialTab = EditorController(config: config)
@@ -120,7 +129,12 @@ public final class WorkspaceController {
         self.splitTree = .leaf(paneID: initialPane.id)
         self.activePaneID = initialPane.id
         attachLSPDiagnosticsHandler(to: lspManager, generation: lspGeneration)
-        startConfigWatcher()
+        appearanceObservation = NSApp?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.applyConfiguration(self.config)
+            }
+        }
     }
 
     public func pane(for id: UUID) -> EditorPaneState? {
@@ -1140,33 +1154,50 @@ public final class WorkspaceController {
 
     public func reloadConfiguration(
         configURL: URL = AxiomConfig.defaultConfigURL,
-        themesDirectory: URL = EditorTheme.defaultThemesDirectory
+        themesDirectory: URL? = nil
     ) {
-        let updatedConfig = EditorController.loadDefaultConfig(from: configURL)
-        let updatedTheme = EditorTheme.resolve(named: updatedConfig.theme, themesDirectory: themesDirectory)
+        if let themesDirectory {
+            self.themesDirectory = themesDirectory
+        }
+        applyConfiguration(EditorController.loadDefaultConfig(from: configURL))
+    }
+
+    public func toggleTheme() {
+        var updatedConfig = config
+        updatedConfig.theme = theme.isDark ? "axiom-light" : "axiom-dark"
+        applyConfiguration(updatedConfig)
+    }
+
+    private static var systemIsDark: Bool {
+        NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .aqua
+    }
+
+    private func applyConfiguration(_ updatedConfig: AxiomConfig) {
+        let updatedTheme = EditorTheme.resolve(
+            config: updatedConfig,
+            systemIsDark: Self.systemIsDark,
+            themesDirectory: themesDirectory
+        )
+        let configChanged = config != updatedConfig
+        guard configChanged || theme != updatedTheme else { return }
+
         config = updatedConfig
         theme = updatedTheme
-        let manager = lspManager
-        Task {
-            await manager.updateConfig(updatedConfig)
+        if configChanged {
+            let manager = lspManager
+            Task {
+                await manager.updateConfig(updatedConfig)
+            }
         }
-        for tab in allEditors {
+        let editors = allEditors
+        for tab in editors {
             tab.config = updatedConfig
             tab.document.tabWidth = updatedConfig.tabWidth
             tab.document.insertSpaces = updatedConfig.insertSpaces
             tab.document.autoIndent = updatedConfig.autoIndent
             tab.theme = updatedTheme
-            tab.notifyStateChanged()
         }
-        onWorkspaceChanged?()
-    }
-
-    public func toggleTheme() {
-        theme = theme.isDark ? .axiomLight : .axiomDark
-        config.theme = theme.name
-        for tab in allEditors {
-            tab.theme = theme
-            tab.config.theme = theme.name
+        for tab in editors {
             tab.notifyStateChanged()
         }
         onWorkspaceChanged?()
@@ -1180,28 +1211,6 @@ public final class WorkspaceController {
             updateExternalDirectoryWatchers()
             notifyDocumentClosed(url: standardized)
         }
-    }
-
-    private func startConfigWatcher() {
-        let configDirectory = AxiomConfig.defaultConfigURL.deletingLastPathComponent()
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: configDirectory.path, isDirectory: &isDirectory),
-            isDirectory.boolValue
-        else {
-            return
-        }
-
-        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] batch in
-            let relevant = batch.requiresFullRescan || batch.changedPaths.contains { path in
-                path.hasSuffix("/config.toml") || path.hasSuffix(".toml")
-            }
-            guard relevant, let controller = self else { return }
-            Task { @MainActor in
-                controller.reloadConfiguration()
-            }
-        }
-        watcher.start()
-        configWatcher = watcher
     }
 
     private func replaceLSPManager(rootURL: URL) {
