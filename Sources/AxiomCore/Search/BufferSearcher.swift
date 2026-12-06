@@ -29,8 +29,14 @@ public struct BufferSearchOptions: Sendable, Equatable {
 public struct BufferMatch: Sendable, Equatable {
     public let byteRange: Range<Int>
     public let textRange: TextRange
+    let captures: [String]?
 
     public init(byteRange: Range<Int>, textRange: TextRange) {
+        self.init(byteRange: byteRange, textRange: textRange, captures: nil)
+    }
+
+    init(byteRange: Range<Int>, textRange: TextRange, captures: [String]?) {
+        self.captures = captures
         self.byteRange = byteRange
         self.textRange = textRange
     }
@@ -55,17 +61,17 @@ public struct BufferSearcher: Sendable {
             return []
         }
 
-        let matchedRanges: [Range<String.Index>]
+        let matches: [(range: Range<String.Index>, captures: [String]?)]
         if options.isRegex {
-            matchedRanges = try findRegexMatches(pattern: pattern, in: text, options: options)
+            matches = try findRegexMatches(pattern: pattern, in: text, options: options)
         } else {
-            matchedRanges = findLiteralMatches(pattern: pattern, in: text, options: options)
+            matches = findLiteralMatches(pattern: pattern, in: text, options: options).map { ($0, nil) }
         }
 
         var results: [BufferMatch] = []
-        results.reserveCapacity(matchedRanges.count)
+        results.reserveCapacity(matches.count)
 
-        for range in matchedRanges {
+        for (range, captures) in matches {
             let lowerByte = text.utf8.distance(from: text.startIndex, to: range.lowerBound)
             let upperByte = text.utf8.distance(from: text.startIndex, to: range.upperBound)
             let byteRange = lowerByte..<upperByte
@@ -73,7 +79,7 @@ public struct BufferSearcher: Sendable {
                 start: rope.point(forByteOffset: lowerByte),
                 end: rope.point(forByteOffset: upperByte)
             )
-            results.append(BufferMatch(byteRange: byteRange, textRange: textRange))
+            results.append(BufferMatch(byteRange: byteRange, textRange: textRange, captures: captures))
         }
 
         return results
@@ -153,7 +159,7 @@ public struct BufferSearcher: Sendable {
         pattern: String,
         in text: String,
         options: BufferSearchOptions
-    ) throws -> [Range<String.Index>] {
+    ) throws -> [(range: Range<String.Index>, captures: [String]?)] {
         let regex: Regex<AnyRegexOutput>
         do {
             var compiled = try Regex(pattern)
@@ -165,11 +171,11 @@ public struct BufferSearcher: Sendable {
             throw BufferSearchError.invalidRegex(String(describing: error))
         }
 
-        var results: [Range<String.Index>] = []
+        var results: [(range: Range<String.Index>, captures: [String]?)] = []
         for match in text.matches(of: regex) {
             let range = match.range
             if !options.isWholeWord || isWholeWordMatch(range, in: text) {
-                results.append(range)
+                results.append((range, match.output.map { $0.substring.map(String.init) ?? "" }))
             }
         }
         return results
