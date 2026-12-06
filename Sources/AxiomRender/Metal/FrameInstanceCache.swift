@@ -147,13 +147,12 @@ public final class EditorFrameCache {
 
         func syncAtlasGrowth(from previousGeneration: UInt64) {
             guard atlas.growthGeneration != previousGeneration else { return }
-            let page = atlas.lastGrownPage
             let uvScale = atlas.lastGrowthUVScale
-            textGlyphsScratch.rescalePage(page, by: uvScale)
-            overlayBadgeGlyphsScratch.rescalePage(page, by: uvScale)
-            gutterGlyphsScratch.rescalePage(page, by: uvScale)
+            textGlyphsScratch.rescaleAllUVs(by: uvScale)
+            overlayBadgeGlyphsScratch.rescaleAllUVs(by: uvScale)
+            gutterGlyphsScratch.rescaleAllUVs(by: uvScale)
             for key in lineCache.keys {
-                lineCache[key]?.glyphs.rescalePage(page, by: uvScale)
+                lineCache[key]?.glyphs.rescaleAllUVs(by: uvScale)
             }
             if let current = header {
                 header = CacheHeader(
@@ -234,9 +233,8 @@ public final class EditorFrameCache {
 
             func syncLocalAtlasGrowth(from previousGeneration: UInt64) {
                 guard atlas.growthGeneration != previousGeneration else { return }
-                let page = atlas.lastGrownPage
                 let uvScale = atlas.lastGrowthUVScale
-                lineGlyphs.rescalePage(page, by: uvScale)
+                lineGlyphs.rescaleAllUVs(by: uvScale)
                 syncAtlasGrowth(from: previousGeneration)
             }
 
@@ -745,7 +743,7 @@ public final class EditorFrameCache {
             backgroundRectCount: backgroundRectsScratch.count,
             gutterRectCount: gutterRectsScratch.count,
             textGlyphCount: textGlyphsScratch.count,
-            atlasTextures: atlas.textures,
+            atlasTexture: atlas.texture,
             scrollOffsetY: Float(viewport.scrollOffset.y)
         )
     }
