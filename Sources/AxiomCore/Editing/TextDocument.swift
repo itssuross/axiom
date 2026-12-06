@@ -181,7 +181,8 @@ public struct TextDocument: Sendable, Equatable {
         let active = normalizedSelections()
         let updated = active.selections.map { selection -> Selection in
             if extendingSelection {
-                return Selection(anchor: selection.anchor, head: previousGraphemeBoundary(before: selection.head))
+                let head = previousGraphemeBoundary(before: selection.head)
+                return graphemeSelection(anchor: selection.anchor, head: head)
             }
             if !selection.isCaret {
                 return .caret(at: graphemeBounds(at: selection.start).lowerBound)
@@ -196,7 +197,8 @@ public struct TextDocument: Sendable, Equatable {
         let active = normalizedSelections()
         let updated = active.selections.map { selection -> Selection in
             if extendingSelection {
-                return Selection(anchor: selection.anchor, head: nextGraphemeBoundary(after: selection.head))
+                let head = nextGraphemeBoundary(after: selection.head)
+                return graphemeSelection(anchor: selection.anchor, head: head)
             }
             if !selection.isCaret {
                 return .caret(at: graphemeBounds(at: selection.end).upperBound)
@@ -867,6 +869,11 @@ public struct TextDocument: Sendable, Equatable {
 
     private func nextGraphemeBoundary(after offset: Int) -> Int {
         graphemeBoundary(around: offset, backward: false)
+    }
+
+    private func graphemeSelection(anchor: Int, head: Int) -> Selection {
+        let bounds = graphemeBounds(at: anchor)
+        return Selection(anchor: head < anchor ? bounds.upperBound : bounds.lowerBound, head: head)
     }
 
     private func graphemeDeletionRange(for selection: Selection, backward: Bool) -> Range<Int> {
