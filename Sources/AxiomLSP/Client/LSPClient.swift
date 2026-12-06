@@ -83,6 +83,7 @@ public actor LSPClient {
     private var pendingRequests: [JSONRPCID: CheckedContinuation<JSONValue, Error>] = [:]
     private var openDocumentTexts: [String: String] = [:]
     private var isInitialized = false
+    private var isStopping = false
     private var diagnosticsHandler: (@Sendable (PublishDiagnosticsParams) -> Void)?
     private var terminationHandler: (@Sendable (Int32) -> Void)?
 
@@ -99,7 +100,7 @@ public actor LSPClient {
     }
 
     public func start(rootURL: URL) async throws {
-        guard transport == nil else { return }
+        guard transport == nil, !isStopping else { return }
 
         let (stream, continuation) = AsyncStream<IncomingEvent>.makeStream()
         eventContinuation = continuation
@@ -219,13 +220,15 @@ public actor LSPClient {
     }
 
     public func stop() async {
+        guard !isStopping else { return }
+        isStopping = true
+        defer { isStopping = false }
         let activeTransport = transport
         let wasInitialized = isInitialized
         isInitialized = false
 
-        if wasInitialized, activeTransport != nil {
-            _ = try? await sendShutdownWithTimeout(milliseconds: 500)
-            try? await activeTransport?.send(.notification(method: "exit"))
+        if wasInitialized, let activeTransport {
+            try? await sendShutdownWithTimeout(on: activeTransport)
         }
 
         activeTransport?.terminate()
@@ -247,6 +250,7 @@ public actor LSPClient {
             throw LSPClientError.notInitialized
         }
         openDocumentTexts[LSPURI.normalize(uri)] = text
+        guard capabilities?.synchronizesOpenClose == true else { return }
         try await sendNotification(
             method: "textDocument/didOpen",
             params: .object([
@@ -266,7 +270,7 @@ public actor LSPClient {
             throw LSPClientError.notInitialized
         }
         let normalizedURI = LSPURI.normalize(uri)
-        let syncKind = capabilities?.textDocumentSync ?? .full
+        let syncKind = capabilities?.textDocumentSync ?? .none
 
         switch syncKind {
         case .none:
@@ -318,10 +322,12 @@ public actor LSPClient {
     }
 
     public func didSave(uri: String, text: String?) async throws {
+        guard transport != nil, isInitialized else { throw LSPClientError.notInitialized }
+        guard capabilities?.synchronizesSave == true else { return }
         var params: [String: JSONValue] = [
             "textDocument": .object(["uri": .string(uri)]),
         ]
-        if let text {
+        if capabilities?.includesTextOnSave == true, let text = text ?? openDocumentTexts[LSPURI.normalize(uri)] {
             params["text"] = .string(text)
         }
         try await sendNotification(
@@ -332,7 +338,9 @@ public actor LSPClient {
     }
 
     public func didClose(uri: String) async throws {
+        guard transport != nil, isInitialized else { throw LSPClientError.notInitialized }
         openDocumentTexts.removeValue(forKey: LSPURI.normalize(uri))
+        guard capabilities?.synchronizesOpenClose == true else { return }
         try await sendNotification(
             method: "textDocument/didClose",
             params: .object([
@@ -617,24 +625,22 @@ public actor LSPClient {
         return edits
     }
 
-    private func sendShutdownWithTimeout(milliseconds: UInt64) async throws -> JSONValue {
-        try await withThrowingTaskGroup(of: JSONValue.self) { group in
+    private func sendShutdownWithTimeout(on activeTransport: LSPProcessTransport) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                try await self.sendRequest(
+                _ = try await self.sendRequest(
                     method: "shutdown",
                     params: nil,
                     requireInitialized: false
                 )
+                try await activeTransport.send(.notification(method: "exit"))
             }
             group.addTask {
-                try await Task.sleep(for: .milliseconds(milliseconds))
+                try await Task.sleep(for: .milliseconds(500))
                 throw CancellationError()
             }
             defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw CancellationError()
-            }
-            return first
+            _ = try await group.next()
         }
     }
 
@@ -931,6 +937,13 @@ public actor LSPClient {
             prefix += 1
         }
 
+        func splitsCRLF(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
+            index > 0 && index < scalars.count && scalars[index - 1] == "\r" && scalars[index] == "\n"
+        }
+        if splitsCRLF(oldScalars, at: prefix) || splitsCRLF(newScalars, at: prefix) {
+            prefix -= 1
+        }
+
         let maxSuffix = min(oldCount - prefix, newCount - prefix)
         var suffix = 0
         while suffix < maxSuffix
@@ -938,32 +951,33 @@ public actor LSPClient {
         {
             suffix += 1
         }
+        if splitsCRLF(oldScalars, at: oldCount - suffix) || splitsCRLF(newScalars, at: newCount - suffix) {
+            suffix -= 1
+        }
 
         let oldChangeEnd = oldCount - suffix
         let newChangeEnd = newCount - suffix
-
         var line = 0
         var character = 0
-        for idx in 0..<prefix {
-            let scalar = oldScalars[idx]
-            if scalar == "\n" {
-                line += 1
-                character = 0
-            } else {
-                character += scalar.utf16.count
-            }
-        }
-        let start = LSPPosition(line: line, character: character)
 
-        for idx in prefix..<oldChangeEnd {
-            let scalar = oldScalars[idx]
-            if scalar == "\n" {
-                line += 1
-                character = 0
-            } else {
-                character += scalar.utf16.count
+        func advancePosition(over range: Range<Int>) {
+            for idx in range {
+                let scalar = oldScalars[idx]
+                if scalar == "\n" && idx > 0 && oldScalars[idx - 1] == "\r" {
+                    continue
+                }
+                if scalar == "\r" || scalar == "\n" {
+                    line += 1
+                    character = 0
+                } else {
+                    character += scalar.utf16.count
+                }
             }
         }
+
+        advancePosition(over: 0..<prefix)
+        let start = LSPPosition(line: line, character: character)
+        advancePosition(over: prefix..<oldChangeEnd)
         let end = LSPPosition(line: line, character: character)
 
         let replacement = String(String.UnicodeScalarView(newScalars[prefix..<newChangeEnd]))
