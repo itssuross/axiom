@@ -308,4 +308,61 @@ final class SessionRestorationTests: XCTestCase {
         XCTAssertEqual(restoredWindow.workspace.panes.count, 2)
         XCTAssertEqual(restoredWindow.splitContainerViewController.orderedPaneIDs().count, 2)
     }
+
+    func testClosingInitialPaneAndRestoringSessionReleasesInitialPaneAndEditorView() throws {
+        let root = try makeTempDirectory(prefix: "axiom-pane-release")
+        let storeDir = try makeTempDirectory(prefix: "axiom-pane-release-store")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
+
+        let fileA = root.appendingPathComponent("a.swift")
+        try "let a = 1\n".write(to: fileA, atomically: true, encoding: .utf8)
+        let store = WorkspaceSessionStore(baseDirectoryURL: storeDir)
+
+        weak var closedPane: EditorPaneViewController?
+        weak var closedEditor: EditorView?
+        let closeWindow: EditorWindowController = autoreleasepool {
+            let windowController = EditorWindowController(
+                workspace: WorkspaceController(config: .default),
+                sessionStore: store
+            )
+            windowController.suppressWelcomeView = true
+            windowController.openFile(at: fileA)
+            let initialPane = windowController.activePaneViewController
+            closedPane = initialPane
+            closedEditor = initialPane?.editorView
+            let initialPaneID = windowController.workspace.activePaneID
+
+            windowController.splitRight()
+            windowController.workspace.focusPane(id: initialPaneID)
+            windowController.closeActivePane(nil)
+            return windowController
+        }
+        defer { closeWindow.window?.close() }
+        XCTAssertNil(closedPane)
+        XCTAssertNil(closedEditor)
+
+        closeWindow.saveWorkspaceSessionNow()
+        let snapshot = try XCTUnwrap(store.loadLastSession())
+
+        weak var replacedPane: EditorPaneViewController?
+        weak var replacedEditor: EditorView?
+        let restoredWindow: EditorWindowController = autoreleasepool {
+            let windowController = EditorWindowController(
+                workspace: WorkspaceController(config: .default),
+                sessionStore: store
+            )
+            windowController.suppressWelcomeView = true
+            let initialPane = windowController.activePaneViewController
+            replacedPane = initialPane
+            replacedEditor = initialPane?.editorView
+            windowController.applyRestoredSession(snapshot)
+            return windowController
+        }
+        defer { restoredWindow.window?.close() }
+        XCTAssertNil(replacedPane)
+        XCTAssertNil(replacedEditor)
+    }
 }
