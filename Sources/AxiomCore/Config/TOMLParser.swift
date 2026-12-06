@@ -178,14 +178,28 @@ private struct ParserState {
             || v == 0x5F
     }
 
+    private func hasPrefix(_ scalar: Unicode.Scalar, count: Int) -> Bool {
+        guard index + count <= scalars.count else { return false }
+        for offset in 0..<count where scalars[index + offset] != scalar {
+            return false
+        }
+        return true
+    }
+
     private mutating func parseValue() throws -> TOMLValue {
         guard let scalar = current else {
             throw TOMLParseError(line: line, message: "Expected value")
         }
         switch scalar {
         case "\"":
+            if hasPrefix("\"", count: 3) {
+                return .string(try parseMultilineBasicString())
+            }
             return .string(try parseBasicString())
         case "'":
+            if hasPrefix("'", count: 3) {
+                return .string(try parseMultilineLiteralString())
+            }
             return .string(try parseLiteralString())
         case "[":
             return try parseArray()
@@ -210,30 +224,143 @@ private struct ParserState {
             }
             if scalar == "\\" {
                 _ = advance()
-                guard let escaped = advance() else {
-                    throw TOMLParseError(line: startLine, message: "Unterminated escape sequence")
-                }
-                switch escaped {
-                case "b": result.append("\u{08}")
-                case "t": result.append("\t")
-                case "n": result.append("\n")
-                case "f": result.append("\u{0C}")
-                case "r": result.append("\r")
-                case "\"": result.append("\"")
-                case "\\": result.append("\\")
-                case "u":
-                    result.unicodeScalars.append(try parseUnicodeEscape(digits: 4))
-                case "U":
-                    result.unicodeScalars.append(try parseUnicodeEscape(digits: 8))
-                default:
-                    throw TOMLParseError(line: line, message: "Invalid escape sequence '\\\(escaped)'")
-                }
+                result.unicodeScalars.append(try parseEscapeSequence(startLine: startLine))
             } else {
                 result.unicodeScalars.append(scalar)
                 index += 1
             }
         }
         throw TOMLParseError(line: startLine, message: "Unterminated basic string")
+    }
+
+    private mutating func parseEscapeSequence(startLine: Int) throws -> Unicode.Scalar {
+        guard let escaped = advance() else {
+            throw TOMLParseError(line: startLine, message: "Unterminated escape sequence")
+        }
+        switch escaped {
+        case "b": return "\u{08}"
+        case "t": return "\t"
+        case "n": return "\n"
+        case "f": return "\u{0C}"
+        case "r": return "\r"
+        case "\"": return "\""
+        case "\\": return "\\"
+        case "u": return try parseUnicodeEscape(digits: 4)
+        case "U": return try parseUnicodeEscape(digits: 8)
+        default:
+            throw TOMLParseError(line: line, message: "Invalid escape sequence '\\\(escaped)'")
+        }
+    }
+
+    private mutating func trimImmediateNewline() {
+        if current == "\r", index + 1 < scalars.count, scalars[index + 1] == "\n" {
+            _ = advance()
+            _ = advance()
+        } else if current == "\n" {
+            _ = advance()
+        }
+    }
+
+    private mutating func parseMultilineBasicString() throws -> String {
+        let startLine = line
+        _ = advance()
+        _ = advance()
+        _ = advance()
+        trimImmediateNewline()
+        var result = ""
+        while let scalar = current {
+            if scalar == "\"" {
+                var quoteCount = 0
+                while current == "\"" {
+                    _ = advance()
+                    quoteCount += 1
+                }
+                if quoteCount < 3 {
+                    result.append(String(repeating: "\"", count: quoteCount))
+                } else if quoteCount <= 5 {
+                    result.append(String(repeating: "\"", count: quoteCount - 3))
+                    return result
+                } else {
+                    throw TOMLParseError(line: line, message: "Too many consecutive quotes in multiline basic string")
+                }
+            } else if scalar == "\\" {
+                _ = advance()
+                var probe = index
+                while probe < scalars.count && (scalars[probe] == " " || scalars[probe] == "\t") {
+                    probe += 1
+                }
+                let isLineEndingBackslash = probe < scalars.count && (
+                    scalars[probe] == "\n"
+                        || (scalars[probe] == "\r" && probe + 1 < scalars.count && scalars[probe + 1] == "\n")
+                )
+                if isLineEndingBackslash {
+                    while let ws = current {
+                        if ws == " " || ws == "\t" || ws == "\n" {
+                            _ = advance()
+                        } else if ws == "\r", index + 1 < scalars.count, scalars[index + 1] == "\n" {
+                            _ = advance()
+                            _ = advance()
+                        } else {
+                            break
+                        }
+                    }
+                } else {
+                    result.unicodeScalars.append(try parseEscapeSequence(startLine: startLine))
+                }
+            } else if scalar == "\r" {
+                if index + 1 < scalars.count, scalars[index + 1] == "\n" {
+                    _ = advance()
+                    _ = advance()
+                    result.unicodeScalars.append("\r")
+                    result.unicodeScalars.append("\n")
+                } else {
+                    throw TOMLParseError(line: line, message: "Bare carriage return in multiline basic string")
+                }
+            } else {
+                result.unicodeScalars.append(scalar)
+                _ = advance()
+            }
+        }
+        throw TOMLParseError(line: startLine, message: "Unterminated multiline basic string")
+    }
+
+    private mutating func parseMultilineLiteralString() throws -> String {
+        let startLine = line
+        _ = advance()
+        _ = advance()
+        _ = advance()
+        trimImmediateNewline()
+        var result = ""
+        while let scalar = current {
+            if scalar == "'" {
+                var quoteCount = 0
+                while current == "'" {
+                    _ = advance()
+                    quoteCount += 1
+                }
+                if quoteCount < 3 {
+                    result.append(String(repeating: "'", count: quoteCount))
+                } else if quoteCount <= 5 {
+                    result.append(String(repeating: "'", count: quoteCount - 3))
+                    return result
+                } else {
+                    throw TOMLParseError(line: line, message: "Too many consecutive quotes in multiline literal string")
+                }
+            } else if scalar == "\r" {
+                if index + 1 < scalars.count, scalars[index + 1] == "\n" {
+                    _ = advance()
+                    _ = advance()
+                    result.unicodeScalars.append("\r")
+                    result.unicodeScalars.append("\n")
+                } else {
+                    throw TOMLParseError(line: line, message: "Bare carriage return in multiline literal string")
+                }
+            } else {
+                result.unicodeScalars.append(scalar)
+                _ = advance()
+            }
+        }
+        throw TOMLParseError(line: startLine, message: "Unterminated multiline literal string")
     }
 
     private mutating func parseUnicodeEscape(digits: Int) throws -> Unicode.Scalar {
