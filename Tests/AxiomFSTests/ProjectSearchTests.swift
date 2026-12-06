@@ -355,6 +355,25 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appending(path: "b.txt"), encoding: .utf8), "hit C")
     }
 
+    func testReplaceRestoresExternalSaveMadeImmediatelyBeforePublication() throws {
+        for options: Data.WritingOptions in [[], .atomic] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try writeFile("hit A", at: root, relativePath: "a.txt")
+            let index = try DirectoryScanner.scan(rootURL: root)
+            let report = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "hit"), in: index)
+            let externalSave = Data("hit B".utf8)
+
+            XCTAssertThrowsError(try ProjectSearcher.replaceAll(in: report, replacement: "changed") { url in
+                try externalSave.write(to: url, options: options)
+            }) {
+                XCTAssertEqual($0 as? ProjectReplaceError, .staleResult("a.txt"))
+            }
+            XCTAssertEqual(try Data(contentsOf: root.appending(path: "a.txt")), externalSave)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["a.txt"])
+        }
+    }
+
     func testShortReadUsesOnlyTheBytesActuallyRead() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
