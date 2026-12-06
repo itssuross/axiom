@@ -69,6 +69,10 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     private var selection: Selection?
     private var selectionAnchor: Selection?
     private var lastSyncedGridSize: (columns: Int, rows: Int)?
+    private var windowLifecycleObservers: [NSObjectProtocol] = []
+    private var appLifecycleObservers: [NSObjectProtocol] = []
+    private var isWindowMiniaturizedState: Bool = false
+    private var isApplicationHiddenState: Bool = false
 
     internal var hasPendingRender: Bool { needsRender }
     internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
@@ -81,8 +85,19 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     internal private(set) var renderedFrameCount: Int = 0
     internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
 
-    private var canRender: Bool {
-        window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
+    private var isWindowOrAppSuspended: Bool {
+        window?.isMiniaturized == true
+            || NSApp?.isHidden == true
+            || isWindowMiniaturizedState
+            || isApplicationHiddenState
+    }
+
+    internal var canRender: Bool {
+        window != nil
+            && !isHiddenOrHasHiddenAncestor
+            && !isWindowOrAppSuspended
+            && bounds.width > 0
+            && bounds.height > 0
     }
 
     public init(
@@ -106,6 +121,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     isolated deinit {
+        removeLifecycleObservers()
         session?.onOutput = nil
         outputSource?.cancel()
         displayLinkPacer?.invalidate()
@@ -268,7 +284,9 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        removeLifecycleObservers()
         if newWindow == nil {
+            isWindowMiniaturizedState = false
             displayLinkPacer?.pause()
         }
         super.viewWillMove(toWindow: newWindow)
@@ -276,10 +294,14 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else {
+        guard let window else {
+            isWindowMiniaturizedState = false
             displayLinkPacer?.pause()
             return
         }
+        isWindowMiniaturizedState = window.isMiniaturized
+        isApplicationHiddenState = NSApp?.isHidden == true
+        installLifecycleObservers(for: window)
         syncBackingScale()
         updateDrawableSize()
         syncSessionSize()
@@ -289,6 +311,84 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         } else {
             requestRender()
         }
+    }
+
+    internal func suspendForWindowState() {
+        displayLinkPacer?.pause()
+    }
+
+    internal func resumeFromWindowState() {
+        guard canRender else { return }
+        updateDrawableSize()
+        syncSessionSize()
+        if needsRender {
+            ensureDisplayLink()?.requestFrame()
+        } else {
+            requestRender()
+        }
+    }
+
+    private func installLifecycleObservers(for window: NSWindow) {
+        removeLifecycleObservers()
+        let center = NotificationCenter.default
+        windowLifecycleObservers = [
+            center.addObserver(forName: NSWindow.willMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = false
+                    self.resumeFromWindowState()
+                }
+            },
+        ]
+        appLifecycleObservers = [
+            center.addObserver(forName: NSApplication.willHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = false
+                    self.resumeFromWindowState()
+                }
+            },
+        ]
+    }
+
+    private func removeLifecycleObservers() {
+        let center = NotificationCenter.default
+        for observer in windowLifecycleObservers {
+            center.removeObserver(observer)
+        }
+        windowLifecycleObservers.removeAll(keepingCapacity: true)
+        for observer in appLifecycleObservers {
+            center.removeObserver(observer)
+        }
+        appLifecycleObservers.removeAll(keepingCapacity: true)
     }
 
     public override func viewDidChangeBackingProperties() {
