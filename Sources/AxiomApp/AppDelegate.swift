@@ -35,6 +35,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         self.configFileURL = configFileURL
         self.themesDirectory = configFileURL.deletingLastPathComponent().appending(path: "themes")
         self.keymapFileURL = keymapFileURL
+        self.lastSyncedConfig = EditorController.loadConfigIfValid(from: configFileURL)
         self.commandRegistry = CommandRegistry(keymap: KeymapConfig.loadFromDisk(at: keymapFileURL))
         super.init()
     }
@@ -118,7 +119,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             existing.reloadFromDisk()
             controller = existing
         } else {
-            let created = SettingsWindowController(configFileURL: configFileURL, themesDirectory: themesDirectory)
+            let created = SettingsWindowController(
+                configFileURL: configFileURL,
+                themesDirectory: themesDirectory,
+                fallbackConfig: lastSyncedConfig ?? .default
+            )
             created.onConfigChanged = { [weak self] updatedConfig in
                 self?.applyConfigFromSettings(updatedConfig)
             }
@@ -155,9 +160,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     @discardableResult
     public func openWindow(url: URL?) -> EditorWindowController {
         startConfigWatcherIfNeeded()
+        let initialConfig = EditorController.loadConfigIfValid(from: configFileURL) ?? lastSyncedConfig ?? .default
+        lastSyncedConfig = initialConfig
         let windowController = EditorWindowController(
             workspace: WorkspaceController(
-                config: EditorController.loadDefaultConfig(from: configFileURL),
+                config: initialConfig,
                 themesDirectory: themesDirectory
             ),
             sessionStore: sessionStore,
@@ -178,16 +185,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         windowController.onRequestNewWindow = { [weak self] in
             self?.newWindow(nil)
-        }
-        let existingWorkspaceChanged = windowController.workspace.onWorkspaceChanged
-        windowController.workspace.onWorkspaceChanged = { [weak self, weak windowController] in
-            existingWorkspaceChanged?()
-            guard let self, let windowController else { return }
-            let updatedConfig = windowController.workspace.config
-            if self.lastSyncedConfig != updatedConfig {
-                self.lastSyncedConfig = updatedConfig
-                self.settingsWindowController?.applyExternalConfig(updatedConfig)
-            }
         }
         windowController.onWindowWillClose = { [weak self] closed in
             self?.windowControllers.removeAll { $0 === closed }
@@ -334,9 +331,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func handleConfigFileChangedOnDisk() {
-        let updatedConfig = EditorController.loadDefaultConfig(from: configFileURL)
-        lastSyncedConfig = updatedConfig
-        settingsWindowController?.applyExternalConfig(updatedConfig)
+        if let updatedConfig = EditorController.loadConfigIfValid(from: configFileURL) {
+            lastSyncedConfig = updatedConfig
+            settingsWindowController?.applyExternalConfig(updatedConfig)
+        }
         for controller in windowControllers {
             controller.workspace.reloadConfiguration(configURL: configFileURL)
         }
