@@ -465,7 +465,10 @@ public struct FrameInstanceBuilder {
         atlas.beginFrame()
         let rope = document.rope
         let lineCount = rope.lineCount
-        let visibleRange = viewport.visibleLineRange(lineCount: lineCount)
+        let wrappedVisible = viewport.visibleWrappedLines(in: rope, tabWidth: max(1, document.tabWidth))
+        let visibleRange = wrappedVisible.lines
+        let visualRowStarts = wrappedVisible.visualRowStarts
+        let wrapLimit = viewport.wrapColumnLimit(lineCount: lineCount)
         let metrics = viewport.metrics
         let scale = metrics.backingScaleFactor
         let cellWidth = metrics.cellWidthPoints
@@ -519,8 +522,18 @@ public struct FrameInstanceBuilder {
         for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
             let lineTokens = syntaxTokens[line] ?? []
             var tokenIndex = 0
-            let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-            let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
+            let baseVisualRow = visualRowStarts[line] ?? line
+            let wrappedSegments: [WrappedLineSegment]
+            if let wrapLimit {
+                wrappedSegments = viewport.wrappedSegments(
+                    forLineText: lineText,
+                    line: line,
+                    wrapLimit: wrapLimit,
+                    tabWidth: tabWidth
+                )
+            } else {
+                wrappedSegments = []
+            }
 
             var column = 0
             var utf8Offset = 0
@@ -528,11 +541,27 @@ public struct FrameInstanceBuilder {
             var columnOffsets: [ColumnOffset] = []
             columnOffsets.reserveCapacity(lineText.utf8.count + 1)
 
+            func visualPosition(for logicalColumn: Int) -> (row: Int, column: Int) {
+                guard !wrappedSegments.isEmpty else {
+                    return (baseVisualRow, logicalColumn)
+                }
+                for (index, segment) in wrappedSegments.enumerated() {
+                    let isLast = index == wrappedSegments.count - 1
+                    if logicalColumn < segment.endVisualColumn || isLast {
+                        return (baseVisualRow + segment.rowIndexInLine, max(0, logicalColumn - segment.startVisualColumn))
+                    }
+                }
+                return (baseVisualRow, logicalColumn)
+            }
+
             func appendGlyph(
                 _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
             ) {
                 guard entry.pixelWidth > 0, entry.pixelHeight > 0 else { return }
-                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x + xOffset
+                let pos = visualPosition(for: column)
+                let lineTopY = viewport.topPadding + CGFloat(pos.row) * lineHeight - viewport.scrollOffset.y
+                let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
+                let cellX = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x + xOffset
                 let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
                 let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
                 let glyphW = CGFloat(entry.pixelWidth) / scale
@@ -654,7 +683,11 @@ public struct FrameInstanceBuilder {
                     flushRun()
                     column = (((column - virtualColumns) / tabWidth) + 1) * tabWidth + virtualColumns
                 } else if fontLigatures && ascii && character != " " {
-                    if runStyle != style || run.utf8.count >= 64 { flushRun() }
+                    let runRow = visualPosition(for: runColumn).row
+                    let currentRow = visualPosition(for: column).row
+                    if runStyle != style || run.utf8.count >= 64 || (!run.isEmpty && runRow != currentRow) {
+                        flushRun()
+                    }
                     if run.isEmpty {
                         runColumn = column
                         runStyle = style
@@ -681,7 +714,21 @@ public struct FrameInstanceBuilder {
             appendHints()
             flushRun()
             columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
-            lineLayouts[line] = LineLayout(columnOffsets: columnOffsets, totalColumns: column, hintColumns: hintColumns)
+            let resolvedSegments = wrappedSegments.isEmpty
+                ? [WrappedLineSegment(
+                    rowIndexInLine: 0,
+                    startVisualColumn: 0,
+                    endVisualColumn: column,
+                    startUTF8Offset: 0,
+                    endUTF8Offset: utf8Offset
+                )]
+                : wrappedSegments
+            lineLayouts[line] = LineLayout(
+                columnOffsets: columnOffsets,
+                totalColumns: column,
+                hintColumns: hintColumns,
+                wrappedSegments: resolvedSegments
+            )
         }
 
         var backgroundRects: [RectInstance] = []
@@ -690,11 +737,13 @@ public struct FrameInstanceBuilder {
             : []
         let contentHighlightWidth = max(0, viewport.viewportSize.width - gutterWidth)
         for line in sortedActiveLines where contentHighlightWidth > 0 {
-            let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            let baseRow = visualRowStarts[line] ?? line
+            let rowCount = max(1, lineLayouts[line]?.wrappedSegments.count ?? 1)
+            let y = viewport.topPadding + CGFloat(baseRow) * lineHeight - viewport.scrollOffset.y
             backgroundRects.append(
                 RectInstance(
                     origin: SIMD2<Float>(Float(gutterWidth), Float(y)),
-                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(lineHeight)),
+                    size: SIMD2<Float>(Float(contentHighlightWidth), Float(CGFloat(rowCount) * lineHeight)),
                     color: theme.currentLineHighlight.simd
                 )
             )
@@ -702,11 +751,16 @@ public struct FrameInstanceBuilder {
 
         for line in visibleRange {
             guard let layout = lineLayouts[line], !layout.hintColumns.isEmpty else { continue }
-            let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-            backgroundRects.append(contentsOf: Self.inlayBackgrounds(
-                layout.hintColumns, viewport: viewport, lineCount: lineCount, y: y,
-                color: theme.lineNumber.simd
-            ))
+            let baseRow = visualRowStarts[line] ?? line
+            for hintRange in layout.hintColumns {
+                for slice in layout.wrappedColumnRanges(for: hintRange) {
+                    let y = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight - viewport.scrollOffset.y
+                    backgroundRects.append(contentsOf: Self.inlayBackgrounds(
+                        [slice.columnRange], viewport: viewport, lineCount: lineCount, y: y,
+                        color: theme.lineNumber.simd
+                    ))
+                }
+            }
         }
 
         // Emit bracket and search highlights in backgroundRects so Metal draws them before text glyphs.
@@ -714,9 +768,10 @@ public struct FrameInstanceBuilder {
             let points = [bracketMatch.openPoint, bracketMatch.closePoint]
             for point in points where visibleRange.contains(point.line) {
                 guard let layout = lineLayouts[point.line] else { continue }
-                let col = layout.visualColumn(forUTF8Offset: point.utf8Column)
-                let x = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
-                let y = viewport.topPadding + CGFloat(point.line) * lineHeight - viewport.scrollOffset.y
+                let baseRow = visualRowStarts[point.line] ?? point.line
+                let pos = layout.wrappedPosition(forUTF8Offset: point.utf8Column)
+                let x = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x
+                let y = viewport.topPadding + CGFloat(baseRow + pos.rowOffset) * lineHeight - viewport.scrollOffset.y
                 backgroundRects.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(y)),
@@ -739,24 +794,28 @@ public struct FrameInstanceBuilder {
 
                 for line in firstLine...lastLine {
                     guard let layout = lineLayouts[line] else { continue }
+                    let baseRow = visualRowStarts[line] ?? line
                     let startCol = line == matchRange.start.line
                         ? layout.visualColumn(forUTF8Offset: matchRange.start.utf8Column)
                         : 0
-                    let endCol = line == matchRange.end.line
-                        ? layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
-                        : layout.totalColumns + 1
+                    let extendsPastLine = line != matchRange.end.line
+                    let endCol = extendsPastLine
+                        ? layout.totalColumns + 1
+                        : layout.visualColumn(forUTF8Offset: matchRange.end.utf8Column, roundUp: true)
                     guard endCol > startCol else { continue }
 
-                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                    let width = CGFloat(endCol - startCol) * cellWidth
-                    let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-                    backgroundRects.append(
-                        RectInstance(
-                            origin: SIMD2<Float>(Float(x), Float(y)),
-                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
-                            color: color
+                    for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: extendsPastLine) {
+                        let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                        let width = CGFloat(slice.columnRange.count) * cellWidth
+                        let y = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight - viewport.scrollOffset.y
+                        backgroundRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(x), Float(y)),
+                                size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                                color: color
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -770,24 +829,28 @@ public struct FrameInstanceBuilder {
 
             for line in firstLine...lastLine {
                 guard let layout = lineLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
                 let startCol = line == startPoint.line
                     ? layout.visualColumn(forUTF8Offset: startPoint.utf8Column)
                     : 0
-                let endCol = line == endPoint.line
-                    ? layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
-                    : layout.totalColumns + 1
+                let extendsPastLine = line != endPoint.line
+                let endCol = extendsPastLine
+                    ? layout.totalColumns + 1
+                    : layout.visualColumn(forUTF8Offset: endPoint.utf8Column, roundUp: true)
                 guard endCol > startCol else { continue }
 
-                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                let width = CGFloat(endCol - startCol) * cellWidth
-                let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-                backgroundRects.append(
-                    RectInstance(
-                        origin: SIMD2<Float>(Float(x), Float(y)),
-                        size: SIMD2<Float>(Float(width), Float(lineHeight)),
-                        color: theme.selection.simd
+                for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: extendsPastLine) {
+                    let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(slice.columnRange.count) * cellWidth
+                    let y = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight - viewport.scrollOffset.y
+                    backgroundRects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(y)),
+                            size: SIMD2<Float>(Float(width), Float(lineHeight)),
+                            color: theme.selection.simd
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -804,6 +867,7 @@ public struct FrameInstanceBuilder {
 
             for line in firstLine...lastLine {
                 guard let layout = lineLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
                 let startCol = line == startLine
                     ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
                     : 0
@@ -812,18 +876,20 @@ public struct FrameInstanceBuilder {
                     : layout.totalColumns
                 let endCol = max(startCol + 1, rawEndCol)
 
-                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                let width = CGFloat(endCol - startCol) * cellWidth
-                let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-                    + max(0, lineHeight - underlineHeight)
-                backgroundRects.append(
-                    RectInstance(
-                        origin: SIMD2<Float>(Float(x), Float(y)),
-                        size: SIMD2<Float>(Float(width), Float(underlineHeight)),
-                        color: color,
-                        flags: SIMD4<UInt32>(1, 0, 0, 0)
+                for slice in layout.wrappedColumnRanges(for: startCol..<endCol, includeTrailingCell: endCol > layout.totalColumns) {
+                    let x = textOriginX + CGFloat(slice.columnRange.lowerBound) * cellWidth - viewport.scrollOffset.x
+                    let width = CGFloat(slice.columnRange.count) * cellWidth
+                    let y = viewport.topPadding + CGFloat(baseRow + slice.rowOffset) * lineHeight - viewport.scrollOffset.y
+                        + max(0, lineHeight - underlineHeight)
+                    backgroundRects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(x), Float(y)),
+                            size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                            color: color,
+                            flags: SIMD4<UInt32>(1, 0, 0, 0)
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -832,11 +898,15 @@ public struct FrameInstanceBuilder {
         if showInlineDiagnostics && !index.diagnostics.isEmpty {
             for line in visibleRange {
                 let lineDiagnostics = index.starting(on: line)
-                guard let layout = lineLayouts[line],
-                      let inlineLayout = Self.inlineDiagnosticLayout(
+                guard let layout = lineLayouts[line] else { continue }
+                let baseRow = visualRowStarts[line] ?? line
+                let lastSegment = layout.wrappedSegments.last
+                let visualLine = baseRow + (lastSegment?.rowIndexInLine ?? 0)
+                let lastRowColumns = lastSegment.map { max(0, $0.endVisualColumn - $0.startVisualColumn) } ?? layout.totalColumns
+                guard let inlineLayout = Self.inlineDiagnosticLayout(
                           for: lineDiagnostics,
-                          line: line,
-                          lineColumns: layout.totalColumns,
+                          line: visualLine,
+                          lineColumns: lastRowColumns,
                           lineCount: lineCount,
                           viewport: viewport
                       )
@@ -846,7 +916,7 @@ public struct FrameInstanceBuilder {
 
                 let summary = inlineLayout.summary
                 let severityColor = Self.inlineDiagnosticColor(for: summary.severity, theme: theme)
-                let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let lineTopY = viewport.topPadding + CGFloat(visualLine) * lineHeight - viewport.scrollOffset.y
                 let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
 
                 let pillRect = inlineLayout.pillRect
@@ -944,7 +1014,10 @@ public struct FrameInstanceBuilder {
                 let color = activeLines.contains(line)
                     ? theme.activeLineNumber.simd
                     : theme.lineNumber.simd
-                let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let baseRow = visualRowStarts[line] ?? line
+                let lineRowCount = max(1, lineLayouts[line]?.wrappedSegments.count ?? 1)
+                let lineBlockHeight = CGFloat(lineRowCount) * lineHeight
+                let lineTopY = viewport.topPadding + CGFloat(baseRow) * lineHeight - viewport.scrollOffset.y
                 let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
                 let startX = gutterWidth - cellWidth - CGFloat(label.count) * cellWidth
 
@@ -954,7 +1027,7 @@ public struct FrameInstanceBuilder {
                         gutterRects.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(lineTopY)),
-                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineBlockHeight)),
                                 color: theme.gitAdded.simd
                             )
                         )
@@ -962,12 +1035,12 @@ public struct FrameInstanceBuilder {
                         gutterRects.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(lineTopY)),
-                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineHeight)),
+                                size: SIMD2<Float>(Float(diffBarWidth), Float(lineBlockHeight)),
                                 color: theme.gitModified.simd
                             )
                         )
                     case .deletedBelow:
-                        let markerY = lineTopY + max(0, lineHeight - deletedMarkerHeight)
+                        let markerY = lineTopY + max(0, lineBlockHeight - deletedMarkerHeight)
                         gutterRects.append(
                             RectInstance(
                                 origin: SIMD2<Float>(Float(diffBarX), Float(markerY)),
@@ -1015,13 +1088,14 @@ public struct FrameInstanceBuilder {
             caretRects.reserveCapacity(caretHeads.count)
             for head in caretHeads where visibleRange.contains(head.line) {
                 guard let layout = lineLayouts[head.line] else { continue }
-                let col = layout.visualColumn(forUTF8Offset: head.utf8Column)
-                let rawX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                let baseRow = visualRowStarts[head.line] ?? head.line
+                let pos = layout.wrappedPosition(forUTF8Offset: head.utf8Column)
+                let rawX = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x
                 let x = snapToPixelGrid(rawX, scale: scale)
                 guard x + Self.caretWidthPoints > gutterWidth && x < viewport.viewportSize.width else {
                     continue
                 }
-                let y = viewport.topPadding + CGFloat(head.line) * lineHeight - viewport.scrollOffset.y
+                let y = viewport.topPadding + CGFloat(baseRow + pos.rowOffset) * lineHeight - viewport.scrollOffset.y
                 caretRects.append(
                     RectInstance(
                         origin: SIMD2<Float>(Float(x), Float(y)),
@@ -1078,6 +1152,32 @@ public struct FrameInstanceBuilder {
         let columnOffsets: [ColumnOffset]
         let totalColumns: Int
         let hintColumns: [Range<Int>]
+        let wrappedSegments: [WrappedLineSegment]
+
+        init(
+            columnOffsets: [ColumnOffset],
+            totalColumns: Int,
+            hintColumns: [Range<Int>],
+            wrappedSegments: [WrappedLineSegment] = []
+        ) {
+            self.columnOffsets = columnOffsets
+            self.totalColumns = totalColumns
+            self.hintColumns = hintColumns
+            if wrappedSegments.isEmpty {
+                let endUTF8 = columnOffsets.last?.utf8 ?? 0
+                self.wrappedSegments = [
+                    WrappedLineSegment(
+                        rowIndexInLine: 0,
+                        startVisualColumn: 0,
+                        endVisualColumn: totalColumns,
+                        startUTF8Offset: 0,
+                        endUTF8Offset: endUTF8
+                    )
+                ]
+            } else {
+                self.wrappedSegments = wrappedSegments
+            }
+        }
 
         func visualColumn(forUTF8Offset targetOffset: Int, roundUp: Bool = false) -> Int {
             visualColumn(at: targetOffset, roundUp: roundUp) { $0.utf8 }
@@ -1085,6 +1185,36 @@ public struct FrameInstanceBuilder {
 
         func visualColumn(forUTF16Offset targetOffset: Int, roundUp: Bool = false) -> Int {
             visualColumn(at: targetOffset, roundUp: roundUp) { $0.utf16 }
+        }
+
+        func wrappedPosition(forUTF8Offset utf8Offset: Int) -> (rowOffset: Int, column: Int) {
+            let fullCol = visualColumn(forUTF8Offset: utf8Offset)
+            let seg = EditorViewport.segment(forUTF8Offset: utf8Offset, in: wrappedSegments)
+            return (seg.rowIndexInLine, max(0, fullCol - seg.startVisualColumn))
+        }
+
+        func wrappedColumnRanges(
+            for logicalRange: Range<Int>,
+            includeTrailingCell: Bool = false
+        ) -> [(rowOffset: Int, columnRange: Range<Int>)] {
+            guard logicalRange.upperBound > logicalRange.lowerBound else { return [] }
+            if wrappedSegments.count <= 1 {
+                return [(0, logicalRange)]
+            }
+            var result: [(rowOffset: Int, columnRange: Range<Int>)] = []
+            result.reserveCapacity(wrappedSegments.count)
+            for (index, segment) in wrappedSegments.enumerated() {
+                let isLast = index == wrappedSegments.count - 1
+                let segEnd = segment.endVisualColumn + ((isLast && includeTrailingCell) ? 1 : 0)
+                let start = max(logicalRange.lowerBound, segment.startVisualColumn)
+                let end = min(logicalRange.upperBound, segEnd)
+                if end > start {
+                    let localStart = start - segment.startVisualColumn
+                    let localEnd = end - segment.startVisualColumn
+                    result.append((segment.rowIndexInLine, localStart..<localEnd))
+                }
+            }
+            return result
         }
 
         private func visualColumn(at target: Int, roundUp: Bool, offset: (ColumnOffset) -> Int) -> Int {
