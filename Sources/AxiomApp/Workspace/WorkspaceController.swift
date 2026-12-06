@@ -81,6 +81,7 @@ public final class WorkspaceController {
     private var isDirectoryScanRunning = false
     private var pendingDirectoryScan: (@Sendable () throws -> ProjectIndex)?
     private var lspGeneration: UInt64 = 0
+    private var diagnosticsTask: Task<Void, Never>?
     private var gitGeneration: UInt64 = 0
     private var gitRefreshInFlightCount: Int = 0
     private var lastGitRefreshCompletedAt: ContinuousClock.Instant?
@@ -139,6 +140,10 @@ public final class WorkspaceController {
                 self.applyConfiguration(self.config)
             }
         }
+    }
+
+    deinit {
+        diagnosticsTask?.cancel()
     }
 
     public func pane(for id: UUID) -> EditorPaneState? {
@@ -1277,18 +1282,22 @@ public final class WorkspaceController {
     }
 
     private func attachLSPDiagnosticsHandler(to manager: LSPWorkspaceManager, generation: UInt64) {
-        Task { [weak self] in
-            await manager.setDiagnosticsUpdateHandler { [weak self] uri, diagnostics in
-                guard let url = LSPURI.toFileURL(uri)?.standardizedFileURL else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, self.lspGeneration == generation else { return }
-                    if diagnostics.isEmpty {
-                        self.diagnosticsByURL.removeValue(forKey: url)
-                    } else {
-                        self.diagnosticsByURL[url] = diagnostics
-                    }
-                    self.onWorkspaceChanged?()
+        diagnosticsTask?.cancel()
+        let (updates, continuation) = AsyncStream<(String, [LSPDiagnostic])>.makeStream()
+        diagnosticsTask = Task { [weak self] in
+            defer { continuation.finish() }
+            await manager.setDiagnosticsUpdateHandler { uri, diagnostics in
+                continuation.yield((uri, diagnostics))
+            }
+            for await (uri, diagnostics) in updates {
+                guard let self, self.lspGeneration == generation else { break }
+                guard let url = LSPURI.toFileURL(uri)?.standardizedFileURL else { continue }
+                if diagnostics.isEmpty {
+                    self.diagnosticsByURL.removeValue(forKey: url)
+                } else {
+                    self.diagnosticsByURL[url] = diagnostics
                 }
+                self.onWorkspaceChanged?()
             }
         }
     }
