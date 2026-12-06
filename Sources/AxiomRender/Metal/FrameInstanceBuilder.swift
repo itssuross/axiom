@@ -493,15 +493,27 @@ public struct FrameInstanceBuilder {
         var gutterGlyphs: [GlyphInstance] = []
         var syncedAtlasWidth = atlas.texture.width
         var syncedAtlasHeight = atlas.texture.height
+        var syncedEvictionCount = atlas.evictionCount
 
         func syncAtlasGrowth(from previousGeneration: UInt64) {
-            guard atlas.growthGeneration != previousGeneration else { return }
-            let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
-            syncedAtlasWidth = atlas.texture.width
-            syncedAtlasHeight = atlas.texture.height
-            textGlyphs.rescaleAllUVs(by: uvScale)
-            overlayBadgeGlyphs.rescaleAllUVs(by: uvScale)
-            gutterGlyphs.rescaleAllUVs(by: uvScale)
+            if atlas.growthGeneration != previousGeneration {
+                let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+                syncedAtlasWidth = atlas.texture.width
+                syncedAtlasHeight = atlas.texture.height
+                textGlyphs.rescaleAllUVs(by: uvScale)
+                overlayBadgeGlyphs.rescaleAllUVs(by: uvScale)
+                gutterGlyphs.rescaleAllUVs(by: uvScale)
+            }
+            if atlas.evictionCount != syncedEvictionCount {
+                let evicted = atlas.evictedSlices(since: syncedEvictionCount)
+                syncedEvictionCount = atlas.evictionCount
+                for slice in evicted {
+                    let page = UInt32(slice)
+                    textGlyphs.removeAll { $0.atlasPage == page }
+                    overlayBadgeGlyphs.removeAll { $0.atlasPage == page }
+                    gutterGlyphs.removeAll { $0.atlasPage == page }
+                }
+            }
         }
 
         for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
