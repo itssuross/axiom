@@ -75,6 +75,8 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
     internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
     internal var displayLinkFrameLatency: Float? { displayLinkPacer?.preferredFrameLatency }
+    internal var metalRenderContext: MetalRenderContext? { renderer?.context }
+    internal var glyphAtlas: GlyphAtlas? { renderer?.glyphAtlas }
     internal var nextDrawableProvider: ((CAMetalDrawable) -> CAMetalDrawable?)?
     internal private(set) var renderedFrameCount: Int = 0
     internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
@@ -90,8 +92,8 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     ) {
         self.theme = theme
         let initialMetrics = FontMetrics(terminalConfig: config)
-        if let device = MTLCreateSystemDefaultDevice() {
-            self.renderer = try? MetalTerminalRenderer(device: device, metrics: initialMetrics)
+        if let context = try? MetalRenderContext.shared() {
+            self.renderer = MetalTerminalRenderer(context: context, metrics: initialMetrics)
         }
         super.init(frame: frameRect)
         self.wantsLayer = true
