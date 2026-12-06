@@ -1039,6 +1039,7 @@ public final class WorkspaceController {
         }
         notifyDocumentChanged(url: url, text: updatedText)
         editor.notifyStateChanged()
+        refreshGitState()
     }
 
     public func refreshGitState() {
