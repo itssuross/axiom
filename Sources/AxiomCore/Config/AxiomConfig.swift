@@ -17,6 +17,7 @@ public struct AxiomConfig: Sendable, Equatable {
     public var autoIndent: Bool
     public var autoCloseBrackets: Bool
     public var showLineNumbers: Bool
+    public var showInlineDiagnostics: Bool
     public var highlightCurrentLine: Bool
     public var formatOnSave: Bool
     public var trimTrailingWhitespace: Bool
@@ -67,7 +68,8 @@ public struct AxiomConfig: Sendable, Equatable {
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
         lightTheme: String = "axiom-light",
-        darkTheme: String = "axiom-dark"
+        darkTheme: String = "axiom-dark",
+        showInlineDiagnostics: Bool = true
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -79,6 +81,7 @@ public struct AxiomConfig: Sendable, Equatable {
         self.autoIndent = autoIndent
         self.autoCloseBrackets = autoCloseBrackets
         self.showLineNumbers = showLineNumbers
+        self.showInlineDiagnostics = showInlineDiagnostics
         self.highlightCurrentLine = highlightCurrentLine
         self.formatOnSave = formatOnSave
         self.trimTrailingWhitespace = trimTrailingWhitespace
@@ -143,6 +146,9 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = editor["show_line_numbers"]?.boolValue {
                 config.showLineNumbers = value
+            }
+            if let value = editor["show_inline_diagnostics"]?.boolValue {
+                config.showInlineDiagnostics = value
             }
             if let value = editor["highlight_current_line"]?.boolValue {
                 config.highlightCurrentLine = value
@@ -242,6 +248,7 @@ public struct AxiomConfig: Sendable, Equatable {
             "auto_indent = \(autoIndent ? "true" : "false")",
             "auto_close_brackets = \(autoCloseBrackets ? "true" : "false")",
             "show_line_numbers = \(showLineNumbers ? "true" : "false")",
+            "show_inline_diagnostics = \(showInlineDiagnostics ? "true" : "false")",
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
             "format_on_save = \(formatOnSave ? "true" : "false")",
             "trim_trailing_whitespace = \(trimTrailingWhitespace)",
