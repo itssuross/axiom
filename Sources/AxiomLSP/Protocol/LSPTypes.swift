@@ -236,6 +236,114 @@ public struct LSPCompletionOptions: Sendable, Equatable, Codable {
     }
 }
 
+public struct LSPSignatureHelp: Sendable, Equatable, Codable {
+    public let signatures: [LSPSignatureInformation]
+    public let activeSignature: Int?
+    public let activeParameter: Int?
+}
+
+public struct LSPSignatureInformation: Sendable, Equatable, Codable {
+    public let label: String
+    public let documentation: JSONValue?
+    public let parameters: [LSPParameterInformation]?
+    public let activeParameter: Int?
+}
+
+public struct LSPParameterInformation: Sendable, Equatable, Codable {
+    public let label: Label
+    public let documentation: JSONValue?
+
+    public enum Label: Sendable, Equatable, Codable {
+        case text(String)
+        case offsets(Int, Int)
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let string = try? container.decode(String.self) {
+                self = .text(string)
+                return
+            }
+            let offsets = try container.decode([Int].self)
+            guard offsets.count == 2, offsets[0] >= 0, offsets[1] >= offsets[0] else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid parameter offsets")
+            }
+            self = .offsets(offsets[0], offsets[1])
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .text(let text): try container.encode(text)
+            case .offsets(let start, let end): try container.encode([start, end])
+            }
+        }
+    }
+}
+
+public enum LSPInlayHintKind: Int, Sendable, Equatable, Codable {
+    case type = 1
+    case parameter = 2
+}
+
+public struct LSPInlayHint: Sendable, Equatable, Decodable {
+    public let position: LSPPosition
+    public let label: String
+    public let kind: LSPInlayHintKind?
+    public let paddingLeft: Bool
+    public let paddingRight: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case position, label, kind, paddingLeft, paddingRight
+    }
+
+    private struct LabelPart: Decodable {
+        let value: String
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        position = try container.decode(LSPPosition.self, forKey: .position)
+        if let text = try? container.decode(String.self, forKey: .label) {
+            label = text
+        } else {
+            label = try container.decode([LabelPart].self, forKey: .label).map(\.value).joined()
+        }
+        kind = try? container.decode(LSPInlayHintKind.self, forKey: .kind)
+        paddingLeft = try container.decodeIfPresent(Bool.self, forKey: .paddingLeft) ?? false
+        paddingRight = try container.decodeIfPresent(Bool.self, forKey: .paddingRight) ?? false
+    }
+}
+
+public struct LSPSignatureHelpOptions: Sendable, Equatable, Codable {
+    public let triggerCharacters: [String]?
+    public let retriggerCharacters: [String]?
+}
+
+public struct LSPSemanticTokensOptions: Sendable, Equatable, Codable {
+    public struct Legend: Sendable, Equatable, Codable {
+        public let tokenTypes: [String]
+        public let tokenModifiers: [String]
+    }
+
+    public let legend: Legend
+    public let full: JSONValue?
+    public let range: JSONValue?
+
+    var supportsFull: Bool { full?.boolValue == true || full?.objectValue != nil }
+    var supportsDelta: Bool { full?["delta"]?.boolValue == true }
+    var supportsRange: Bool { range?.boolValue == true || range?.objectValue != nil }
+
+    static let tokenTypes = [
+        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable",
+        "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment",
+        "string", "number", "regexp", "operator", "decorator",
+    ]
+    static let tokenModifiers = [
+        "declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification",
+        "documentation", "defaultLibrary",
+    ]
+}
+
 public struct LSPServerCapabilities: Sendable, Equatable, Codable {
     public let textDocumentSync: LSPTextDocumentSyncKind?
     private let syncOptions: TextDocumentSyncOptions?
@@ -260,6 +368,9 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         syncOptions?.save?["includeText"] == .bool(true)
     }
 
+    public let signatureHelpProvider: LSPSignatureHelpOptions?
+    public let inlayHintProvider: Bool
+    public let semanticTokensProvider: LSPSemanticTokensOptions?
     public let completionProvider: LSPCompletionOptions?
     public let hoverProvider: Bool
     public let definitionProvider: Bool
@@ -268,10 +379,16 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         textDocumentSync: LSPTextDocumentSyncKind? = nil,
         completionProvider: LSPCompletionOptions? = nil,
         hoverProvider: Bool = false,
-        definitionProvider: Bool = false
+        definitionProvider: Bool = false,
+        signatureHelpProvider: LSPSignatureHelpOptions? = nil,
+        inlayHintProvider: Bool = false,
+        semanticTokensProvider: LSPSemanticTokensOptions? = nil
     ) {
         self.textDocumentSync = textDocumentSync
         self.syncOptions = nil
+        self.signatureHelpProvider = signatureHelpProvider
+        self.inlayHintProvider = inlayHintProvider
+        self.semanticTokensProvider = semanticTokensProvider
         self.completionProvider = completionProvider
         self.hoverProvider = hoverProvider
         self.definitionProvider = definitionProvider
@@ -279,6 +396,7 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case textDocumentSync
+        case signatureHelpProvider, inlayHintProvider, semanticTokensProvider
         case completionProvider
         case hoverProvider
         case definitionProvider
@@ -297,6 +415,9 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         self.textDocumentSync = syncOptions?.change
             ?? (try? container.decode(LSPTextDocumentSyncKind.self, forKey: .textDocumentSync))
 
+        self.signatureHelpProvider = try container.decodeIfPresent(LSPSignatureHelpOptions.self, forKey: .signatureHelpProvider)
+        self.inlayHintProvider = Self.decodeProviderFlag(in: container, forKey: .inlayHintProvider)
+        self.semanticTokensProvider = try container.decodeIfPresent(LSPSemanticTokensOptions.self, forKey: .semanticTokensProvider)
         self.completionProvider = try container.decodeIfPresent(
             LSPCompletionOptions.self,
             forKey: .completionProvider
@@ -312,6 +433,9 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         } else {
             try container.encodeIfPresent(textDocumentSync, forKey: .textDocumentSync)
         }
+        try container.encodeIfPresent(signatureHelpProvider, forKey: .signatureHelpProvider)
+        try container.encode(inlayHintProvider, forKey: .inlayHintProvider)
+        try container.encodeIfPresent(semanticTokensProvider, forKey: .semanticTokensProvider)
         try container.encodeIfPresent(completionProvider, forKey: .completionProvider)
         try container.encode(hoverProvider, forKey: .hoverProvider)
         try container.encode(definitionProvider, forKey: .definitionProvider)
