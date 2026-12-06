@@ -17,11 +17,13 @@ public struct GitFileChange: Sendable, Equatable, Identifiable {
     public let relativePath: String
     public let kind: GitChangeKind
     public let isStaged: Bool
+    public let originalRelativePath: String?
 
-    public init(relativePath: String, kind: GitChangeKind, isStaged: Bool) {
+    public init(relativePath: String, kind: GitChangeKind, isStaged: Bool, originalRelativePath: String? = nil) {
         self.relativePath = relativePath
         self.kind = kind
         self.isStaged = isStaged
+        self.originalRelativePath = originalRelativePath
     }
 }
 
@@ -73,6 +75,14 @@ public struct GitRepositoryClient: Sendable {
 
     public func stageAll() async throws {
         _ = try await runGitOrThrow(["add", "-A"])
+    }
+
+    public func unstage(_ change: GitFileChange) async throws {
+        var paths = [change.relativePath]
+        if change.kind == .renamed, let original = change.originalRelativePath {
+            paths.append(original)
+        }
+        try await unstage(relativePaths: paths)
     }
 
     public func unstage(relativePaths: [String]) async throws {
@@ -243,8 +253,11 @@ public struct GitRepositoryClient: Sendable {
                 continue
             }
 
+            let originalPath: String?
             if isRenameOrCopyCode(x) || isRenameOrCopyCode(y) {
-                _ = records.next()
+                originalPath = records.next().map { String(decoding: $0, as: UTF8.self) }
+            } else {
+                originalPath = nil
             }
             guard !path.isEmpty else { continue }
 
@@ -264,11 +277,17 @@ public struct GitRepositoryClient: Sendable {
             }
 
             if let stagedKind = changeKind(for: x) {
-                staged.append(GitFileChange(relativePath: path, kind: stagedKind, isStaged: true))
+                staged.append(GitFileChange(
+                    relativePath: path, kind: stagedKind, isStaged: true,
+                    originalRelativePath: x == UInt8(ascii: "R") ? originalPath : nil
+                ))
             }
 
             if let unstagedKind = changeKind(for: y) {
-                unstaged.append(GitFileChange(relativePath: path, kind: unstagedKind, isStaged: false))
+                unstaged.append(GitFileChange(
+                    relativePath: path, kind: unstagedKind, isStaged: false,
+                    originalRelativePath: y == UInt8(ascii: "R") ? originalPath : nil
+                ))
             }
         }
 
