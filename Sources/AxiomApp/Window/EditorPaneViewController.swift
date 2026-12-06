@@ -252,10 +252,10 @@ public final class EditorPaneViewController: NSViewController {
             view.layer?.backgroundColor = NSColor(themeColor: workspace.theme.background).cgColor
         }
         let active = pane.activeEditor
-        let diagnostics = active.fileURL.map { workspace.diagnostics(for: $0) } ?? []
+        let diagnosticIndex = active.fileURL.map { workspace.diagnosticIndex(for: $0) } ?? .empty
         let gitLineStatuses = active.fileURL.map { workspace.gitLineStatuses(for: $0) } ?? [:]
 
-        editorView.diagnostics = diagnostics
+        editorView.diagnosticIndex = diagnosticIndex
         editorView.gitLineStatuses = gitLineStatuses
         tabBarView.update(
             tabs: pane.tabs,
@@ -266,7 +266,7 @@ public final class EditorPaneViewController: NSViewController {
         )
         statusBarView.update(
             controller: active,
-            diagnostics: diagnostics,
+            diagnostics: diagnosticIndex.diagnostics,
             branchName: workspace.gitStatus?.branchName,
             workspaceRoot: workspace.rootURL
         )
