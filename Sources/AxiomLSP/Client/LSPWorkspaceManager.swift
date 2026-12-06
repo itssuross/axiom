@@ -42,7 +42,6 @@ public actor LSPWorkspaceManager {
         let uri = LSPURI.fromFileURL(url)
         let version = (openDocuments[uri]?.version ?? closedDocumentVersions.removeValue(forKey: uri) ?? 0) + 1
         openDocuments[uri] = OpenDocumentState(language: language, openingVersion: version, version: version, text: text)
-        diagnosticsByURI.removeValue(forKey: uri)
 
         guard let client = await ensureClient(for: language) else {
             return
@@ -403,9 +402,10 @@ public actor LSPWorkspaceManager {
 
     private func handleDiagnostics(_ params: PublishDiagnosticsParams, from client: LSPClient, language: SyntaxLanguage) {
         let uri = LSPURI.normalize(params.uri)
-        guard clients[language] === client, let openDoc = openDocuments[uri], openDoc.language == language,
-              params.version == nil || params.version == openDoc.version
-        else { return }
+        guard clients[language] === client, closedDocumentVersions[uri] == nil else { return }
+        if let openDoc = openDocuments[uri] {
+            guard openDoc.language == language, params.version == nil || params.version == openDoc.version else { return }
+        }
         diagnosticsByURI[uri] = params.diagnostics
         diagnosticsUpdateHandler?(uri, params.diagnostics)
     }
