@@ -7,6 +7,18 @@ import Foundation
 @MainActor
 public final class BreadcrumbBarView: NSView {
     public static let height: CGFloat = 24.0
+    public static let maxMenuItems = 200
+
+    private final class BreadcrumbScrollView: NSScrollView {
+        override func scrollWheel(with event: NSEvent) {
+            let delta = event.scrollingDeltaX == 0 ? event.scrollingDeltaY : event.scrollingDeltaX
+            let clip = contentView
+            let maximum = max(0, (documentView?.frame.width ?? 0) - clip.bounds.width)
+            let nextX = min(max(clip.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 16), 0), maximum)
+            clip.scroll(to: NSPoint(x: nextX, y: 0))
+            reflectScrolledClipView(clip)
+        }
+    }
 
     public enum SegmentKind: Sendable, Equatable {
         case directory(URL)
@@ -30,7 +42,7 @@ public final class BreadcrumbBarView: NSView {
     public private(set) var displayedSegments: [Segment] = []
 
     private let glassView = NSGlassEffectView(chromeCornerRadius: 8)
-    private let scrollView = NSScrollView()
+    private let scrollView = BreadcrumbScrollView()
     private let clipContainer = NSView()
     private let stackView = NSStackView()
     private let bottomBorder = NSView()
@@ -39,6 +51,13 @@ public final class BreadcrumbBarView: NSView {
     private var currentProjectIndex: ProjectIndex?
     private var allSymbols: [LSPDocumentSymbol] = []
     private var segmentButtons: [NSButton] = []
+    private var shouldRevealTrailingSegment = false
+    private var previousClipWidth: CGFloat = 0
+
+    private static var iconCache: [String: NSImage] = [:]
+
+    internal var visibleBreadcrumbRect: NSRect { scrollView.documentVisibleRect }
+    internal var lastSegmentFrame: NSRect? { segmentButtons.last?.frame }
 
     public override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
@@ -98,12 +117,27 @@ public final class BreadcrumbBarView: NSView {
     public override func layout() {
         super.layout()
         let clip = scrollView.contentView
-        let width = max(clip.bounds.width, stackView.fittingSize.width)
-        let size = NSSize(width: width, height: clip.bounds.height)
+        let clipWidth = clip.bounds.width
+        let wasPinnedToEnd = previousClipWidth > 0
+            && clip.bounds.maxX >= clipContainer.frame.width - 1.0
+        let contentWidth = max(clipWidth, stackView.fittingSize.width)
+        let size = NSSize(width: contentWidth, height: clip.bounds.height)
         if clipContainer.frame.size != size {
             clipContainer.setFrameSize(size)
         }
         clipContainer.layoutSubtreeIfNeeded()
+
+        guard clipWidth > 0 else { return }
+        let maxOffsetX = max(0, contentWidth - clipWidth)
+        if shouldRevealTrailingSegment || (clipWidth != previousClipWidth && wasPinnedToEnd) {
+            clip.scroll(to: NSPoint(x: maxOffsetX, y: 0))
+            scrollView.reflectScrolledClipView(clip)
+            shouldRevealTrailingSegment = false
+        } else if clip.bounds.minX > maxOffsetX {
+            clip.scroll(to: NSPoint(x: maxOffsetX, y: 0))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        previousClipWidth = clipWidth
     }
 
     public func update(
@@ -133,6 +167,9 @@ public final class BreadcrumbBarView: NSView {
 
         guard segmentsChanged || themeChanged else { return }
         displayedSegments = segments
+        if segmentsChanged {
+            shouldRevealTrailingSegment = true
+        }
         rebuildButtons()
     }
 
@@ -147,7 +184,11 @@ public final class BreadcrumbBarView: NSView {
                 return
             }
             if segmentButtons.indices.contains(index) {
-                presentMenu(forSegmentAt: index, relativeTo: segmentButtons[index])
+                presentMenu(
+                    forSegmentAt: index,
+                    relativeTo: segmentButtons[index],
+                    precomputedSymbolChildren: children
+                )
             } else {
                 onSelectSymbol?(symbol)
             }
@@ -258,51 +299,38 @@ public final class BreadcrumbBarView: NSView {
         activateSegment(at: sender.tag)
     }
 
-    private func presentMenu(forSegmentAt index: Int, relativeTo button: NSButton) {
-        guard let menu = buildMenu(forSegmentAt: index), !menu.items.isEmpty else { return }
+    private func presentMenu(
+        forSegmentAt index: Int,
+        relativeTo button: NSButton,
+        precomputedSymbolChildren: [LSPDocumentSymbol]? = nil
+    ) {
+        guard let menu = buildMenu(forSegmentAt: index, precomputedSymbolChildren: precomputedSymbolChildren),
+              !menu.items.isEmpty
+        else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 2), in: button)
     }
 
-    private func buildMenu(forSegmentAt index: Int) -> NSMenu? {
+    private func buildMenu(
+        forSegmentAt index: Int,
+        precomputedSymbolChildren: [LSPDocumentSymbol]? = nil
+    ) -> NSMenu? {
         guard displayedSegments.indices.contains(index) else { return nil }
         let segment = displayedSegments[index]
         let menu = NSMenu()
         menu.autoenablesItems = false
+        let fileIcon = Self.cachedIcon(named: "doc.text", pointSize: 11, weight: .regular)
 
         switch segment.kind {
         case .directory(let directoryURL):
             let files = filesInDirectory(directoryURL)
-            for file in files {
-                let item = NSMenuItem(
-                    title: file.lastPathComponent,
-                    action: #selector(handleFileMenuItem(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = file
-                item.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
-                menu.addItem(item)
-            }
+            appendBoundedFiles(files, activeFileURL: nil, icon: fileIcon, to: menu)
             return menu
 
         case .file(let fileURL):
             if let fileURL {
                 let parentDir = fileURL.deletingLastPathComponent().standardizedFileURL
                 let siblings = filesInDirectory(parentDir)
-                for sibling in siblings {
-                    let item = NSMenuItem(
-                        title: sibling.lastPathComponent,
-                        action: #selector(handleFileMenuItem(_:)),
-                        keyEquivalent: ""
-                    )
-                    item.target = self
-                    item.representedObject = sibling
-                    item.state = sibling.standardizedFileURL == fileURL.standardizedFileURL ? .on : .off
-                    item.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?
-                        .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
-                    menu.addItem(item)
-                }
+                appendBoundedFiles(siblings, activeFileURL: fileURL.standardizedFileURL, icon: fileIcon, to: menu)
             }
 
             let topLevelSymbols = LSPDocumentSymbol.childSymbols(of: nil, in: allSymbols)
@@ -310,22 +338,60 @@ public final class BreadcrumbBarView: NSView {
                 if !menu.items.isEmpty {
                     menu.addItem(.separator())
                 }
-                for symbol in topLevelSymbols {
-                    menu.addItem(makeSymbolMenuItem(symbol: symbol, titlePrefix: nil))
-                }
+                appendBoundedSymbols(topLevelSymbols, to: menu)
             }
             return menu
 
         case .symbol(let symbol):
             menu.addItem(makeSymbolMenuItem(symbol: symbol, titlePrefix: "Go to "))
-            let children = LSPDocumentSymbol.childSymbols(of: symbol, in: allSymbols)
+            let children = precomputedSymbolChildren ?? LSPDocumentSymbol.childSymbols(of: symbol, in: allSymbols)
             if !children.isEmpty {
                 menu.addItem(.separator())
-                for child in children {
-                    menu.addItem(makeSymbolMenuItem(symbol: child, titlePrefix: nil))
-                }
+                appendBoundedSymbols(children, to: menu)
             }
             return menu
+        }
+    }
+
+    private func appendBoundedFiles(
+        _ files: [URL],
+        activeFileURL: URL?,
+        icon: NSImage?,
+        to menu: NSMenu
+    ) {
+        let visible = files.prefix(Self.maxMenuItems)
+        for file in visible {
+            let item = NSMenuItem(
+                title: file.lastPathComponent,
+                action: #selector(handleFileMenuItem(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = file
+            if let activeFileURL {
+                item.state = file.standardizedFileURL == activeFileURL ? .on : .off
+            }
+            item.image = icon
+            menu.addItem(item)
+        }
+        let omitted = files.count - visible.count
+        if omitted > 0 {
+            let more = NSMenuItem(title: "… and \(omitted) more", action: nil, keyEquivalent: "")
+            more.isEnabled = false
+            menu.addItem(more)
+        }
+    }
+
+    private func appendBoundedSymbols(_ symbols: [LSPDocumentSymbol], to menu: NSMenu) {
+        let visible = symbols.prefix(Self.maxMenuItems)
+        for symbol in visible {
+            menu.addItem(makeSymbolMenuItem(symbol: symbol, titlePrefix: nil))
+        }
+        let omitted = symbols.count - visible.count
+        if omitted > 0 {
+            let more = NSMenuItem(title: "… and \(omitted) more", action: nil, keyEquivalent: "")
+            more.isEnabled = false
+            menu.addItem(more)
         }
     }
 
@@ -344,14 +410,8 @@ public final class BreadcrumbBarView: NSView {
 
     private func filesInDirectory(_ directoryURL: URL) -> [URL] {
         let standardizedDir = directoryURL.standardizedFileURL
-        if let currentProjectIndex {
-            let matching = currentProjectIndex.allFiles
-                .map(\.url)
-                .filter { $0.deletingLastPathComponent().standardizedFileURL == standardizedDir }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            if !matching.isEmpty {
-                return matching
-            }
+        if let indexed = currentProjectIndex?.files(inDirectory: standardizedDir) {
+            return indexed
         }
 
         guard let entries = try? FileManager.default.contentsOfDirectory(
@@ -400,7 +460,24 @@ public final class BreadcrumbBarView: NSView {
                 symbolName = "chevron.left.forwardslash.chevron.right"
             }
         }
-        return NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+        return cachedIcon(named: symbolName, pointSize: 10, weight: .medium)
+    }
+
+    private static func cachedIcon(
+        named symbolName: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight
+    ) -> NSImage? {
+        let key = "\(symbolName):\(pointSize):\(weight.rawValue)"
+        if let cached = iconCache[key] {
+            return cached
+        }
+        guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: weight))
+        else {
+            return nil
+        }
+        iconCache[key] = image
+        return image
     }
 }
