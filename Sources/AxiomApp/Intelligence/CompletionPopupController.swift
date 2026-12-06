@@ -188,7 +188,7 @@ public final class CompletionPopupController: NSWindowController,
         titleLabel?.textColor = Self.nsColor(currentTheme.foreground)
 
         detailLabel?.stringValue = item.detail ?? ""
-        detailLabel?.textColor = Self.nsColor(currentTheme.lineNumber)
+        detailLabel?.textColor = .secondaryLabelColor
 
         return cell
     }
