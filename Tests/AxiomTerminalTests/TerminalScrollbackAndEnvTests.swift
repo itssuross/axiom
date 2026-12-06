@@ -135,4 +135,67 @@ final class TerminalScrollbackAndEnvTests: XCTestCase {
         XCTAssertEqual(session.title, "build-title")
         XCTAssertTrue(session.bracketedPasteEnabled)
     }
+
+    func testOSC8HyperlinksOSC133PromptMarksScrollbackSearchAndResizeSafety() throws {
+        var grid = TerminalGrid(columns: 40, rows: 4, maxScrollbackLines: 50)
+        var parser = ANSIVTParser()
+
+        let stream =
+            "\u{1B}]133;A\u{07}$ \u{1B}]133;B\u{07}echo first needle\u{1B}]133;C\u{07}\r\n" +
+            "link \u{1B}]8;;https://example.com/docs\u{07}docs\u{1B}]8;;\u{07} end\r\n" +
+            "plain https://swift.org/guide. ok\r\n" +
+            "\u{1B}]133;D;0\u{07}\u{1B}]133;A\u{07}$ \u{1B}]133;B\u{07}second\u{1B}]133;C\u{07}\r\n" +
+            "漢 needle line\r\n" +
+            "\u{1B}]133;D;0\u{07}\u{1B}]133;A\u{07}$ live needle"
+
+        parser.feed(Data(stream.utf8), into: &grid)
+
+        // Ensure no escape bytes leaked into any visible or scrollback cell.
+        for offset in 0...grid.scrollbackCount {
+            for row in grid.visibleRows(scrollbackOffset: offset) {
+                for cell in row {
+                    XCTAssertNotEqual(cell.scalar.value, 0x1B)
+                    XCTAssertNotEqual(cell.scalar.value, 0x07)
+                }
+            }
+        }
+
+        // Scroll back to row 1 containing the OSC 8 hyperlink and row 2 containing the plain URL.
+        XCTAssertGreaterThanOrEqual(grid.scrollbackCount, 2)
+        let osc8Row = grid.visibleRow(1, scrollbackOffset: grid.scrollbackCount)
+        XCTAssertEqual(
+            TerminalGrid.detectURL(in: osc8Row, at: 6, hyperlinks: grid.allHyperlinks),
+            URL(string: "https://example.com/docs")
+        )
+        XCTAssertNil(TerminalGrid.detectURL(in: osc8Row, at: 0, hyperlinks: grid.allHyperlinks))
+
+        let plainURLRow = grid.visibleRow(2, scrollbackOffset: grid.scrollbackCount)
+        XCTAssertEqual(
+            TerminalGrid.detectURL(in: plainURLRow, at: 10, hyperlinks: grid.allHyperlinks),
+            URL(string: "https://swift.org/guide")
+        )
+
+        // Search finds matches across both scrollback and live rows with accurate columns (including CJK).
+        let matches = grid.search("needle")
+        XCTAssertEqual(matches.count, 3)
+        XCTAssertEqual(matches[0].historyRow, 0)
+        XCTAssertEqual(matches[0].startColumn, 13)
+        XCTAssertEqual(matches[0].endColumn, 19)
+        XCTAssertEqual(matches[1].historyRow, 4)
+        XCTAssertEqual(matches[1].startColumn, 3)
+        XCTAssertEqual(matches[1].endColumn, 9)
+        XCTAssertEqual(matches[2].historyRow, 5)
+        XCTAssertEqual(matches[2].startColumn, 7)
+        XCTAssertEqual(matches[2].endColumn, 13)
+
+        // OSC 133 prompt marks record all 3 prompts and survive resize cleanly.
+        XCTAssertEqual(grid.promptRows, [0, 3, 5])
+        grid.resize(columns: 44, rows: 3)
+        XCTAssertEqual(grid.promptRows, [0, 3, 5])
+
+        XCTAssertTrue(grid.jumpToPreviousPrompt())
+        XCTAssertEqual(grid.viewportScrollOffset, grid.liveRow - 0)
+        XCTAssertTrue(grid.jumpToNextPrompt())
+        XCTAssertEqual(grid.viewportScrollOffset, 0)
+    }
 }
