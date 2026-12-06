@@ -8,9 +8,27 @@ public struct SyntaxHighlighter: Sendable {
         var tokens: [SyntaxToken]
     }
 
+    private struct CachedSuffix: Sendable {
+        let start: Int
+        let lines: ArraySlice<CachedLine>
+
+        func remaining(from line: Int) -> ArraySlice<CachedLine>? {
+            let offset = line - start
+            guard (0..<lines.count).contains(offset) else { return nil }
+            return lines.dropFirst(offset)
+        }
+
+        func shifted(by delta: Int, startingAt minimum: Int) -> CachedSuffix? {
+            let start = max(start + delta, minimum)
+            guard let remaining = remaining(from: start - delta) else { return nil }
+            return CachedSuffix(start: start, lines: remaining)
+        }
+    }
+
     private var cachedRope: Rope?
     private var cachedLanguage: SyntaxLanguage = .plainText
     private var cachedLines: [CachedLine] = []
+    private var deferredSuffix: CachedSuffix?
     public private(set) var lastLexedLineCount: Int = 0
 
     public private(set) var lastReadLineCount: Int = 0
@@ -19,6 +37,7 @@ public struct SyntaxHighlighter: Sendable {
 
     public mutating func invalidate() {
         cachedLines.removeAll(keepingCapacity: true)
+        deferredSuffix = nil
         cachedRope = nil
         lastLexedLineCount = 0
         lastReadLineCount = 0
@@ -60,6 +79,7 @@ public struct SyntaxHighlighter: Sendable {
         if language != cachedLanguage {
             cachedLanguage = language
             cachedLines.removeAll(keepingCapacity: true)
+            deferredSuffix = nil
         }
 
         let lineCount = rope.lineCount
@@ -77,16 +97,7 @@ public struct SyntaxHighlighter: Sendable {
             revalidate(in: rope, previous: previous, through: clampedUpper)
         }
 
-        if cachedLines.count < clampedUpper {
-            let range = cachedLines.count..<clampedUpper
-            var state = cachedLines.last?.outgoingState ?? .initial
-            for text in rope.lines(in: range) {
-                lastReadLineCount += 1
-                let line = lex(text, incomingState: state)
-                cachedLines.append(line)
-                state = line.outgoingState
-            }
-        }
+        extendCache(in: rope, through: clampedUpper)
         cachedRope = rope
 
         var result: [Int: [SyntaxToken]] = [:]
@@ -97,11 +108,37 @@ public struct SyntaxHighlighter: Sendable {
         return result
     }
 
+    private mutating func extendCache(in rope: Rope, through upper: Int) {
+        while cachedLines.count < upper {
+            let range = cachedLines.count..<upper
+            var texts = rope.lines(in: range)
+            var state = cachedLines.last?.outgoingState ?? .initial
+            for index in range {
+                if let remaining = deferredSuffix?.remaining(from: index),
+                   remaining.first?.incomingState == state {
+                    cachedLines.append(contentsOf: remaining)
+                    deferredSuffix = nil
+                    break
+                }
+                let text = texts.next()!
+                lastReadLineCount += 1
+                let line = lex(text, incomingState: state)
+                cachedLines.append(line)
+                state = line.outgoingState
+            }
+        }
+        if let deferredSuffix, cachedLines.count >= deferredSuffix.start,
+           deferredSuffix.remaining(from: cachedLines.count) == nil {
+            self.deferredSuffix = nil
+        }
+    }
+
     private mutating func revalidate(in rope: Rope, previous: Rope, through upper: Int) {
         let start = min(previous.sharedPrefixLineCount(with: rope), cachedLines.count)
         let suffixStart = rope.lineCount - previous.sharedSuffixLineCount(with: rope)
         let lineDelta = rope.lineCount - previous.lineCount
         let end = max(start, upper)
+        deferredSuffix = deferredSuffix?.shifted(by: lineDelta, startingAt: suffixStart)
         var texts = rope.lines(in: start..<end)
         var state = start == 0 ? .initial : cachedLines[start - 1].outgoingState
         var replacements: [CachedLine] = []
@@ -124,6 +161,11 @@ public struct SyntaxHighlighter: Sendable {
             }
             replacements.append(line)
             state = line.outgoingState
+        }
+        let firstReusable = max(end, suffixStart)
+        let oldFirstReusable = firstReusable - lineDelta
+        if deferredSuffix == nil, cachedLines.indices.contains(oldFirstReusable) {
+            deferredSuffix = CachedSuffix(start: firstReusable, lines: cachedLines[oldFirstReusable...])
         }
         cachedLines.replaceSubrange(start..., with: replacements)
     }
