@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct ProjectSearchQuery: Sendable, Equatable {
@@ -25,6 +26,21 @@ public struct ProjectSearchQuery: Sendable, Equatable {
     }
 }
 
+struct SearchCapture: Sendable, Equatable {
+    let name: String?
+    let byteRange: Range<Int>?
+}
+
+struct SearchSnapshot: Sendable, Equatable {
+    let byteCount: Int
+    let digest: SHA256.Digest
+
+    init(_ data: Data) {
+        byteCount = data.count
+        digest = SHA256.hash(data: data)
+    }
+}
+
 public struct SearchMatch: Sendable, Equatable, Identifiable {
     public var id: String { "\(relativePath):\(lineNumber):\(column)" }
     public let fileURL: URL
@@ -34,6 +50,7 @@ public struct SearchMatch: Sendable, Equatable, Identifiable {
     public let lineByteRange: Range<Int>
     public let matchByteRange: Range<Int>
     public let linePreview: String
+    var captures: [SearchCapture] = []
 
     public init(
         fileURL: URL,
@@ -59,6 +76,7 @@ public struct FileSearchResult: Sendable, Equatable, Identifiable {
     public let fileURL: URL
     public let relativePath: String
     public let matches: [SearchMatch]
+    var snapshot: SearchSnapshot?
 
     public init(
         fileURL: URL,
