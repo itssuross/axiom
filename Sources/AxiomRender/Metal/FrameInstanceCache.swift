@@ -172,7 +172,7 @@ public final class EditorFrameCache {
             }
         }
 
-        var missingLines: [(line: Int, text: String)] = []
+        var missingLines: [(line: Int, text: String, tokens: [SyntaxToken])] = []
         missingLines.reserveCapacity(visibleRange.count)
         for line in visibleRange {
             let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
@@ -190,14 +190,13 @@ public final class EditorFrameCache {
                     reusedLines += 1
                     continue
                 }
-                missingLines.append((line, lineText))
+                missingLines.append((line, lineText, lineTokens))
             } else {
-                missingLines.append((line, rope.line(at: line)))
+                missingLines.append((line, rope.line(at: line), lineTokens))
             }
         }
 
-        for (line, lineText) in missingLines {
-            let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
+        for (line, lineText, lineTokens) in missingLines {
             let docLineTopY = viewport.topPadding + CGFloat(line) * lineHeight
             let docBaselineY = docLineTopY + verticalPadding + metrics.ascentPoints
 
