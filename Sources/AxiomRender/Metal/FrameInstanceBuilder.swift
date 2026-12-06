@@ -491,12 +491,17 @@ public struct FrameInstanceBuilder {
         var textGlyphs: [GlyphInstance] = []
         var overlayBadgeGlyphs: [GlyphInstance] = []
         var gutterGlyphs: [GlyphInstance] = []
+        var syncedAtlasWidth = atlas.texture.width
+        var syncedAtlasHeight = atlas.texture.height
 
         func syncAtlasGrowth(from previousGeneration: UInt64) {
             guard atlas.growthGeneration != previousGeneration else { return }
-            textGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
-            overlayBadgeGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
-            gutterGlyphs.rescaleAllUVs(by: atlas.lastGrowthUVScale)
+            let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+            syncedAtlasWidth = atlas.texture.width
+            syncedAtlasHeight = atlas.texture.height
+            textGlyphs.rescaleAllUVs(by: uvScale)
+            overlayBadgeGlyphs.rescaleAllUVs(by: uvScale)
+            gutterGlyphs.rescaleAllUVs(by: uvScale)
         }
 
         for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
