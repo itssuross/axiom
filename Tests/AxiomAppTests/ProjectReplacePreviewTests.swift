@@ -36,7 +36,7 @@ final class ProjectReplacePreviewTests: XCTestCase {
             didReplace = true
         }
 
-        sidebar.presentReplacePreview()
+        await sidebar.presentReplacePreview()
         let previewController = try XCTUnwrap(sidebar.activeReplacePreviewController)
         defer { previewController.cancel() }
 
