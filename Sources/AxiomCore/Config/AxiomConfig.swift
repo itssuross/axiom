@@ -22,6 +22,8 @@ public struct AxiomConfig: Sendable, Equatable {
     public var trimTrailingWhitespace: Bool
     public var insertFinalNewline: Bool
     public var theme: String
+    public var lightTheme: String
+    public var darkTheme: String
     public var lspServers: [String: [String]]
     public var terminalShell: String?
     public var terminalFontSize: Double?
@@ -52,7 +54,7 @@ public struct AxiomConfig: Sendable, Equatable {
         formatOnSave: Bool = false,
         trimTrailingWhitespace: Bool = false,
         insertFinalNewline: Bool = false,
-        theme: String = "axiom-dark",
+        theme: String = "auto",
         lspServers: [String: [String]] = [:],
         terminalShell: String? = nil,
         terminalFontSize: Double? = nil,
@@ -63,7 +65,9 @@ public struct AxiomConfig: Sendable, Equatable {
         buildCommand: String? = nil,
         testCommand: String? = nil,
         fontLigatures: Bool = false,
-        syntaxFontStyles: Bool = true
+        syntaxFontStyles: Bool = true,
+        lightTheme: String = "axiom-light",
+        darkTheme: String = "axiom-dark"
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -80,6 +84,8 @@ public struct AxiomConfig: Sendable, Equatable {
         self.trimTrailingWhitespace = trimTrailingWhitespace
         self.insertFinalNewline = insertFinalNewline
         self.theme = theme
+        self.lightTheme = lightTheme
+        self.darkTheme = darkTheme
         self.lspServers = lspServers
         self.terminalShell = terminalShell
         self.terminalFontSize = terminalFontSize.map { Self.clamp($0, to: 8.0...48.0) }
@@ -113,6 +119,12 @@ public struct AxiomConfig: Sendable, Equatable {
             }
             if let value = appearance["theme"]?.stringValue {
                 config.theme = value
+            }
+            if let value = appearance["light_theme"]?.stringValue {
+                config.lightTheme = value
+            }
+            if let value = appearance["dark_theme"]?.stringValue {
+                config.darkTheme = value
             }
         }
 
@@ -218,6 +230,8 @@ public struct AxiomConfig: Sendable, Equatable {
             "syntax_font_styles = \(syntaxFontStyles)",
             "line_height_multiplier = \(lineHeightMultiplier)",
             "theme = \(Self.escapeTOMLString(theme))",
+            "light_theme = \(Self.escapeTOMLString(lightTheme))",
+            "dark_theme = \(Self.escapeTOMLString(darkTheme))",
         ]
         sections.append(appearanceLines.joined(separator: "\n"))
 
