@@ -115,8 +115,7 @@ public final class SplitContainerViewController: NSViewController {
             return size / availableThickness
         }
 
-        override func viewDidLayout() {
-            super.viewDidLayout()
+        func applyPendingRatio() {
             guard let ratio = pendingRatio,
                   availableThickness >= 2 * SplitContainerViewController.minimumPaneThickness else { return }
             let minimum = splitView.minPossiblePositionOfDivider(at: 0)
@@ -162,6 +161,20 @@ public final class SplitContainerViewController: NSViewController {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 600))
         self.view = container
         rebuildHierarchy()
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        applyDividerRatios(in: rootNode)
+    }
+
+    private func applyDividerRatios(in node: EditorSplitNode) {
+        guard case .split(let id, _, let first, let second) = node,
+              let controller = splitControllers[id] else { return }
+        controller.applyPendingRatio()
+        controller.view.layoutSubtreeIfNeeded()
+        applyDividerRatios(in: first)
+        applyDividerRatios(in: second)
     }
 
     public func splitLeaf(
@@ -275,6 +288,7 @@ public final class SplitContainerViewController: NSViewController {
         ])
 
         mountedRootController = newRoot
+        view.needsLayout = true
         syncAllPanes()
     }
 
