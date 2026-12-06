@@ -2,6 +2,46 @@ import XCTest
 @testable import AxiomCore
 
 final class TextDocumentTests: XCTestCase {
+    func testGraphemeMovementSelectionAndDeletion() {
+        let family = "👨‍👩‍👧"
+        let accent = "e\u{301}"
+        let familyEnd = family.utf8.count
+        let accentEnd = familyEnd + accent.utf8.count
+        let text = family + accent + "\r\nZ"
+        var document = TextDocument(text: text)
+        document.moveRight()
+        XCTAssertEqual(document.selections.primary.head, familyEnd)
+        document.moveLeft()
+        XCTAssertEqual(document.selections.primary.head, 0)
+        document.moveRight(extendingSelection: true)
+        document.moveRight(extendingSelection: true)
+        XCTAssertEqual(document.selections.primary.range, 0..<accentEnd)
+        document.moveLeft(extendingSelection: true)
+        XCTAssertEqual(document.selections.primary.range, 0..<familyEnd)
+        document.moveRight()
+        document.deleteBackward()
+        XCTAssertEqual(document.rope.toString(), accent + "\r\nZ")
+        document.deleteForward()
+        XCTAssertEqual(document.rope.toString(), "\r\nZ")
+        document.moveRight()
+        XCTAssertEqual(document.selections.primary.head, 2)
+        document.deleteBackward()
+        XCTAssertEqual(document.rope.toString(), "Z")
+    }
+
+    func testDeleteFromInsideJoinedClusterRemovesWholeCluster() {
+        for backward in [true, false] {
+            var document = TextDocument(text: "👨‍👩‍👧!")
+            document.selections = SelectionSet([.caret(at: 4)])
+            if backward {
+                document.deleteBackward()
+            } else {
+                document.deleteForward()
+            }
+            XCTAssertEqual(document.rope.toString(), "!")
+        }
+    }
+
     func testSelectionProperties() {
         let forward = Selection(anchor: 2, head: 7)
         XCTAssertEqual(forward.start, 2)
