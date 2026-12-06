@@ -468,6 +468,28 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(written, padding + "é🙂marker🙂é" + padding + "\r\n")
     }
 
+    func testLargeRegexCaptureIsExcerptedInPreviewAndExpandedInFullOnApply() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = String(repeating: "界", count: 2_000)
+        try writeFile("start " + capture + " end\r\n", at: root, relativePath: "capture.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let query = ProjectSearchQuery(pattern: "(界+) end", isRegex: true)
+        let report = try ProjectSearcher.search(query: query, in: index)
+        let preview = ProjectSearcher.previewReplacements(in: report, replacement: "[$1]")
+        let row = try XCTUnwrap(preview.files.first?.matches.first)
+
+        XCTAssertTrue(row.replacementText.hasPrefix("[界"))
+        XCTAssertTrue(row.replacementText.hasSuffix("…"))
+        XCTAssertFalse(row.afterLine.contains("\u{FFFD}"))
+        XCTAssertLessThan(row.afterLine.utf8.count, 260)
+
+        let result = try ProjectSearcher.applyReplacementPreview(preview, includedMatchIDs: [row.id])
+        XCTAssertEqual(result.replacementCount, 1)
+        let written = try String(contentsOf: root.appending(path: "capture.txt"), encoding: .utf8)
+        XCTAssertEqual(written, "start [" + capture + "]\r\n")
+    }
+
     func testReplacementPreviewExpandsRegexCapturesAppliesSelectedMatchesAndDetectsStaleAndTruncated() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
