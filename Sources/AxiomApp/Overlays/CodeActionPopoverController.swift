@@ -150,7 +150,6 @@ public final class CodeActionPopoverController: NSViewController,
     public func configure(actions: [LSPCodeAction], theme: EditorTheme = .axiomDark) {
         loadViewIfNeeded()
         self.actions = actions
-        self.currentTheme = theme
         applyTheme(theme)
 
         emptyLabel.stringValue = "No code actions available"
@@ -348,12 +347,13 @@ public final class CodeActionPopoverController: NSViewController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
         popover.appearance = appearance
         view.appearance = appearance
-        glassView.tintColor = Self.nsColor(theme.background)
+        glassView.applyChromeTheme(theme)
         emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
     }
