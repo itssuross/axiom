@@ -63,6 +63,7 @@ public final class WorkspaceController {
         diagnosticIndicesByURL.mapValues(\.diagnostics)
     }
     public private(set) var gitStatus: GitRepositoryStatus?
+    private var gitHunksByURL: [URL: [GitDiffHunk]] = [:]
     public private(set) var gitLineStatusesByURL: [URL: [Int: GitLineStatus]] = [:]
     public var config: AxiomConfig
     public var theme: EditorTheme
@@ -985,6 +986,53 @@ public final class WorkspaceController {
         gitLineStatusesByURL[url.standardizedFileURL] ?? [:]
     }
 
+    func gitHunks(for url: URL) -> [GitDiffHunk] {
+        gitHunksByURL[url.standardizedFileURL] ?? []
+    }
+
+    func revertGitHunk(_ hunk: GitDiffHunk, in editor: EditorController) throws {
+        guard let url = editor.fileURL?.standardizedFileURL, gitHunks(for: url).contains(hunk) else {
+            throw GitRepositoryError.commandFailed("The hunk changed. Refresh its diff and try again.")
+        }
+        let original = editor.document
+        let rope = original.rope
+        let startLine = hunk.newCount == 0 ? hunk.newStart : hunk.newStart - 1
+        let endLine = startLine + hunk.newCount
+        guard startLine >= 0, endLine <= rope.lineCount else {
+            throw GitRepositoryError.commandFailed("The hunk has moved in the editor.")
+        }
+        let start = startLine == rope.lineCount ? rope.byteCount : rope.lineByteRange(at: startLine).lowerBound
+        let end = endLine == rope.lineCount ? rope.byteCount : rope.lineByteRange(at: endLine).lowerBound
+        let range = start..<end
+        guard rope.slice(byteRange: range).utf8.elementsEqual(hunk.newText.utf8) else {
+            throw GitRepositoryError.commandFailed("The hunk no longer matches the editor.")
+        }
+        if !original.isDirty {
+            guard try Data(contentsOf: url) == Data(rope.toString().utf8) else {
+                throw GitRepositoryError.commandFailed("The file changed on disk. Reload it before reverting the hunk.")
+            }
+        }
+        let match = BufferMatch(byteRange: range, textRange: TextRange(
+            start: rope.point(forByteOffset: start), end: rope.point(forByteOffset: end)
+        ))
+        try editor.document.replaceMatch(match, with: hunk.oldText)
+        let updatedText = editor.document.rope.toString()
+        if !original.isDirty {
+            do { try editor.save() } catch {
+                editor.document = original
+                throw error
+            }
+            knownDiskContent[url] = .text(updatedText)
+            let copies = allEditors.filter {
+                $0 !== editor && $0.fileURL?.standardizedFileURL == url && !$0.document.isDirty
+            }
+            reloadEditors(copies, at: url, text: updatedText)
+        }
+        notifyDocumentChanged(url: url, text: updatedText)
+        editor.notifyStateChanged()
+        refreshGitState()
+    }
+
     public func refreshGitState() {
         // Generation counter drops stale background git runs when newer edits or workspace switches supersede them.
         gitGeneration &+= 1
@@ -994,6 +1042,7 @@ public final class WorkspaceController {
             let hadGitData = gitStatus != nil || !gitLineStatusesByURL.isEmpty
             gitStatus = nil
             gitLineStatusesByURL = [:]
+            gitHunksByURL = [:]
             if hadGitData {
                 onWorkspaceChanged?()
             }
@@ -1005,18 +1054,21 @@ public final class WorkspaceController {
         Self.gitQueue.async { [weak self] in
             let status = GitService.status(in: workspaceURL)
             var diffs: [URL: [Int: GitLineStatus]] = [:]
-            if status != nil {
-                diffs.reserveCapacity(openFileURLs.count)
+            var hunksByURL: [URL: [GitDiffHunk]] = [:]
+            if let status {
                 for fileURL in openFileURLs {
-                    let lineStatuses = GitService.lineDiff(for: fileURL, workspaceURL: workspaceURL)
-                    if !lineStatuses.isEmpty {
-                        diffs[fileURL] = lineStatuses
-                    }
+                    guard let path = GitService.relativePath(of: fileURL, inside: workspaceURL) else { continue }
+                    let untracked = status.status(forRelativePath: path, isDirectory: false) == .untracked
+                    let hunks = GitService.hunks(for: fileURL, repositoryRoot: status.repositoryRoot, untracked: untracked)
+                    guard !hunks.isEmpty else { continue }
+                    hunksByURL[fileURL] = hunks
+                    diffs[fileURL] = GitDiffParser.parseUnifiedZeroDiff(hunks.map(\.header).joined(separator: "\n"))
                 }
             }
 
             let finalStatus = status
             let finalDiffs = diffs
+            let finalHunks = hunksByURL
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.gitRefreshInFlightCount = max(0, self.gitRefreshInFlightCount - 1)
@@ -1024,6 +1076,7 @@ public final class WorkspaceController {
                 guard self.gitGeneration == generation else { return }
                 self.gitStatus = finalStatus
                 self.gitLineStatusesByURL = finalDiffs
+                self.gitHunksByURL = finalHunks
                 self.onWorkspaceChanged?()
             }
         }
@@ -1394,6 +1447,7 @@ public final class WorkspaceController {
             projectIndex = nil
             gitStatus = nil
             gitLineStatusesByURL = [:]
+            gitHunksByURL = [:]
 
             for url in previousURLs {
                 notifyDocumentClosed(url: url)
