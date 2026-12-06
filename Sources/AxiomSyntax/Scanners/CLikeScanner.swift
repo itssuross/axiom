@@ -26,6 +26,17 @@ internal enum CLikeScanner {
         var afterInclude = false
 
         let supportsNestedComments = (language == .swift || language == .rust)
+        let supportsLineSplicing = language == .c || language == .cpp
+        let lineEnd = count > 0 && bytes[count - 1] == 0x0D ? count - 1 : count
+        let splicesNextLine = supportsLineSplicing && lineEnd > 0 && bytes[lineEnd - 1] == 0x5C
+
+        if supportsLineSplicing && state.continuesLineComment {
+            state.continuesLineComment = splicesNextLine
+            if count > 0 {
+                tokens.append(SyntaxToken(byteRange: 0..<count, kind: .comment))
+            }
+            return (tokens, state)
+        }
 
         if state.blockCommentDepth > 0 {
             let start = i
@@ -78,6 +89,7 @@ internal enum CLikeScanner {
             // Line comment //
             if b == 0x2F && i + 1 < count && bytes[i + 1] == 0x2F {
                 tokens.append(SyntaxToken(byteRange: i..<count, kind: .comment))
+                state.continuesLineComment = splicesNextLine
                 return (tokens, state)
             }
 
