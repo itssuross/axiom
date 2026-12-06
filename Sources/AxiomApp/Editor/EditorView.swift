@@ -62,6 +62,19 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public let controller: EditorController
     var commandRegistry: CommandRegistry?
     public private(set) var viewport: EditorViewport
+    public var bottomContentInset: CGFloat = 6.0 {
+        didSet {
+            let clamped = max(0, bottomContentInset)
+            if bottomContentInset != clamped {
+                bottomContentInset = clamped
+                return
+            }
+            if oldValue != bottomContentInset {
+                syncBottomPadding()
+                requestRender()
+            }
+        }
+    }
     public var diagnostics: [LSPDiagnostic] = [] {
         didSet {
             if oldValue != diagnostics {
@@ -134,7 +147,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             scrollOffset: .zero,
             metrics: initialMetrics,
             showLineNumbers: controller.config.showLineNumbers,
-            highlightCurrentLine: controller.config.highlightCurrentLine
+            highlightCurrentLine: controller.config.highlightCurrentLine,
+            bottomPadding: bottomContentInset
         )
 
         if let device = MTLCreateSystemDefaultDevice() {
@@ -154,6 +168,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             scroller.isHidden = true
             addSubview(scroller)
         }
+        syncBottomPadding()
     }
 
     @available(*, unavailable)
@@ -243,10 +258,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public func reloadFromController() {
         highlighter.invalidate()
         let lineCount = controller.document.rope.lineCount
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
             lineCount: lineCount,
-            maxLineColumns: maxLineColumns()
+            maxLineColumns: columns
         )
         unmarkText()
         resetCursorBlink()
@@ -293,11 +310,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let targetPoint = TextPoint(line: clampedLine, utf8Column: clampedCol)
         let offset = rope.byteOffset(for: targetPoint)
         controller.document.selections = .caret(at: offset)
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: rope.lineCount)
         viewport.ensureVisible(
             point: targetPoint,
             in: rope,
             tabWidth: controller.document.tabWidth,
-            maxLineColumns: maxLineColumns()
+            maxLineColumns: columns
         )
         resetCursorBlink()
         onSelectionChanged?()
@@ -334,11 +353,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             )
             onSelectionChanged?()
         }
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: rope.lineCount)
         viewport.ensureVisible(
             point: startPoint,
             in: rope,
             tabWidth: controller.document.tabWidth,
-            maxLineColumns: maxLineColumns()
+            maxLineColumns: columns
         )
         requestRender()
     }
@@ -492,28 +513,33 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let newMetrics = FontMetrics(config: controller.config, backingScaleFactor: scale)
         renderer?.atlas.reset(metrics: newMetrics)
         let lineCount = controller.document.rope.lineCount
-        var updated = EditorViewport(
+        let updated = EditorViewport(
             viewportSize: bounds.size,
             scrollOffset: viewport.scrollOffset,
             metrics: newMetrics,
             showLineNumbers: controller.config.showLineNumbers,
-            highlightCurrentLine: controller.config.highlightCurrentLine
-        )
-        updated.scrollOffset = updated.clampedScrollOffset(
-            updated.scrollOffset,
-            lineCount: lineCount,
-            maxLineColumns: maxLineColumns()
+            highlightCurrentLine: controller.config.highlightCurrentLine,
+            bottomPadding: bottomContentInset
         )
         viewport = updated
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: lineCount)
+        viewport.scrollOffset = viewport.clampedScrollOffset(
+            viewport.scrollOffset,
+            lineCount: lineCount,
+            maxLineColumns: columns
+        )
     }
 
     private func updateDrawableSize() {
         viewport.viewportSize = bounds.size
         let lineCount = controller.document.rope.lineCount
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         viewport.scrollOffset = viewport.clampedScrollOffset(
             viewport.scrollOffset,
             lineCount: lineCount,
-            maxLineColumns: maxLineColumns()
+            maxLineColumns: columns
         )
 
         guard let metalLayer else { return }
@@ -635,12 +661,27 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let rope = controller.document.rope
         let head = controller.document.selections.primary.head
         let point = rope.point(forByteOffset: min(max(head, 0), rope.byteCount))
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: rope.lineCount)
         viewport.ensureVisible(
             point: point,
             in: rope,
             tabWidth: controller.document.tabWidth,
-            maxLineColumns: maxLineColumns()
+            maxLineColumns: columns
         )
+    }
+
+    private func syncBottomPadding(maxColumns: Int? = nil, lineCount: Int? = nil) {
+        let resolvedLineCount = lineCount ?? controller.document.rope.lineCount
+        let resolvedMaxColumns = maxColumns ?? maxLineColumns()
+        let hasHorizontalScroll = viewport.maxScrollX(
+            maxLineColumns: resolvedMaxColumns,
+            lineCount: resolvedLineCount
+        ) > 0
+        let scrollerClearance = hasHorizontalScroll
+            ? NSScroller.scrollerWidth(for: .small, scrollerStyle: .overlay)
+            : 0
+        viewport.bottomPadding = bottomContentInset + scrollerClearance
     }
 
     private func maxLineColumns() -> Int {
@@ -662,8 +703,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func scrollbarLimits() -> CGPoint {
         let lineCount = controller.document.rope.lineCount
+        let columns = maxLineColumns()
+        syncBottomPadding(maxColumns: columns, lineCount: lineCount)
         return CGPoint(
-            x: viewport.maxScrollX(maxLineColumns: maxLineColumns(), lineCount: lineCount),
+            x: viewport.maxScrollX(maxLineColumns: columns, lineCount: lineCount),
             y: viewport.maxScrollY(lineCount: lineCount)
         )
     }
