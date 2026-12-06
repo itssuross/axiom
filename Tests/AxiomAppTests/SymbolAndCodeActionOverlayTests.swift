@@ -298,6 +298,22 @@ final class SymbolAndCodeActionOverlayTests: XCTestCase {
         XCTAssertEqual(workspace.activeEditor.document.rope.toString(), "/*x*/  let freshRename = 1\n")
         XCTAssertEqual(workspace.documentVersion(for: fileURL), 3)
 
+        workspace.notifyDocumentClosed(url: fileURL)
+        XCTAssertNil(workspace.documentVersion(for: fileURL))
+        workspace.notifyDocumentOpened(
+            url: fileURL, language: .swift, text: workspace.activeEditor.document.rope.toString()
+        )
+        XCTAssertEqual(workspace.documentVersion(for: fileURL), 4)
+        XCTAssertFalse(workspace.applyWorkspaceEdit(staleEdit))
+        for _ in 0..<50 {
+            if await workspace.lspManager.documentVersion(for: fileURL) == 4 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let reopenedVersion = await workspace.lspManager.documentVersion(for: fileURL)
+        XCTAssertEqual(reopenedVersion, 4)
+
         await workspace.lspManager.shutdownAll()
     }
 
