@@ -331,4 +331,82 @@ final class TerminalRenderTests: XCTestCase {
         renderer.updateFont(name: "Menlo", size: 16.0, backingScaleFactor: 2.0)
         XCTAssertEqual(renderer.metrics.pointSize, 16.0, accuracy: 0.001)
     }
+
+    @MainActor
+    func testTerminalFrameCacheHighlightsSearchMatchesAndActiveMatch() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let cache = TerminalFrameCache()
+        let theme = EditorTheme.axiomDark
+        let viewportSize = CGSize(width: 600, height: 240)
+
+        var grid = TerminalGrid(columns: 40, rows: 6)
+        var parser = ANSIVTParser()
+        parser.feed(Data("alpha target beta\r\nplain row\r\ngamma target delta".utf8), into: &grid)
+
+        let matches = grid.search("target")
+        XCTAssertEqual(matches.count, 2)
+
+        let snapshot = TerminalSnapshot(
+            columns: grid.columns,
+            rows: grid.rows,
+            cells: grid.visibleRows(),
+            cursor: grid.cursor,
+            scrollbackCount: grid.scrollbackCount,
+            title: nil,
+            bracketedPasteEnabled: false,
+            viewportScrollOffset: 0,
+            isAlternateScreen: false,
+            liveRow: grid.liveRow
+        )
+
+        let first = cache.build(
+            snapshot: snapshot,
+            glyphAtlas: atlas,
+            metrics: metrics,
+            theme: theme,
+            viewportSize: viewportSize,
+            showCursor: false,
+            searchMatches: matches,
+            activeSearchMatch: matches[0]
+        )
+        let activeRects1 = first.rects.filter { $0.color == theme.activeSearchMatchHighlight.simd }
+        let inactiveRects1 = first.rects.filter { $0.color == theme.searchMatchHighlight.simd }
+        XCTAssertEqual(activeRects1.count, 1)
+        XCTAssertEqual(inactiveRects1.count, 1)
+        XCTAssertEqual(activeRects1[0].size.x, Float(6.0 * metrics.cellWidthPoints), accuracy: 0.01)
+
+        // Switching the active match rebuilds only the 2 rows whose highlight state changed.
+        let second = cache.build(
+            snapshot: snapshot,
+            glyphAtlas: atlas,
+            metrics: metrics,
+            theme: theme,
+            viewportSize: viewportSize,
+            showCursor: false,
+            searchMatches: matches,
+            activeSearchMatch: matches[1]
+        )
+        XCTAssertEqual(cache.lastRebuiltRowCount, 2)
+        XCTAssertEqual(cache.lastReusedRowCount, 4)
+        XCTAssertNotEqual(first.rects, second.rects)
+
+        let renderer = try MetalTerminalRenderer(device: device, glyphAtlas: atlas)
+        XCTAssertNotNil(
+            renderer.renderOffscreen(
+                snapshot: snapshot,
+                theme: theme,
+                viewportSize: viewportSize,
+                showCursor: false,
+                searchMatches: matches,
+                activeSearchMatch: matches[1]
+            )
+        )
+        XCTAssertEqual(renderer.lastDrawCallCount, 1)
+        XCTAssertEqual(renderer.lastPipelineSwitchCount, 0)
+    }
 }
