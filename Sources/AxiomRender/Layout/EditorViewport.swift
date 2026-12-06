@@ -29,6 +29,14 @@ public struct EditorViewport: Sendable, Equatable {
     public let showLineNumbers: Bool
     public var highlightCurrentLine: Bool
     public let topPadding: CGFloat
+    public var bottomPadding: CGFloat {
+        didSet {
+            let snapped = snapToPixelGrid(max(0, bottomPadding))
+            if bottomPadding != snapped {
+                bottomPadding = snapped
+            }
+        }
+    }
 
     private static let gutterHorizontalPaddingCells = 2
 
@@ -38,7 +46,8 @@ public struct EditorViewport: Sendable, Equatable {
         metrics: FontMetrics,
         showLineNumbers: Bool = true,
         highlightCurrentLine: Bool = true,
-        topPadding: CGFloat = 6.0
+        topPadding: CGFloat = 6.0,
+        bottomPadding: CGFloat = 0.0
     ) {
         self.viewportSize = viewportSize
         self.scrollOffset = CGPoint(x: max(0, scrollOffset.x), y: max(0, scrollOffset.y))
@@ -47,6 +56,7 @@ public struct EditorViewport: Sendable, Equatable {
         self.highlightCurrentLine = highlightCurrentLine
         let scale = metrics.backingScaleFactor
         self.topPadding = round(max(0, topPadding) * scale) / scale
+        self.bottomPadding = round(max(0, bottomPadding) * scale) / scale
     }
 
     public func gutterWidth(lineCount: Int) -> CGFloat {
@@ -82,7 +92,7 @@ public struct EditorViewport: Sendable, Equatable {
     }
 
     public func maxScrollY(lineCount: Int) -> CGFloat {
-        let contentHeight = topPadding + CGFloat(max(0, lineCount)) * metrics.lineHeightPoints
+        let contentHeight = topPadding + CGFloat(max(0, lineCount)) * metrics.lineHeightPoints + bottomPadding
         return max(0, contentHeight - viewportSize.height)
     }
 
@@ -117,14 +127,16 @@ public struct EditorViewport: Sendable, Equatable {
         let clampedLine = max(0, min(lineCount - 1, point.line))
         let lineTop = topPadding + CGFloat(clampedLine) * metrics.lineHeightPoints
         let lineBottom = lineTop + metrics.lineHeightPoints
+        let effectiveBottomInset = min(bottomPadding, max(0, viewportSize.height - metrics.lineHeightPoints))
+        let visibleBottom = viewportSize.height - effectiveBottomInset
 
         var nextOffset = scrollOffset
         if clampedLine == 0 && nextOffset.y > 0 && lineTop - topPadding < nextOffset.y {
             nextOffset.y = 0
         } else if lineTop < nextOffset.y {
             nextOffset.y = lineTop
-        } else if lineBottom > nextOffset.y + viewportSize.height {
-            nextOffset.y = lineBottom - viewportSize.height
+        } else if lineBottom > nextOffset.y + visibleBottom {
+            nextOffset.y = lineBottom - visibleBottom
         }
 
         let caretColumn = visualColumn(in: rope.line(at: clampedLine), utf8Offset: point.utf8Column, tabWidth: tabWidth)
