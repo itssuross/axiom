@@ -296,6 +296,8 @@ final class LSPClientTests: XCTestCase {
             (#"{"openClose":true,"save":true}"#, ["didOpen", "didSave", "didClose"], nil),
             (#"{"save":{"includeText":true}}"#, ["didSave"], "saved text"),
             ("{}", [], nil),
+            ("0", [], nil),
+            ("1", ["didOpen", "didChange", "didSave", "didClose"], nil),
         ]
         for (index, scenario) in cases.enumerated() {
             let wireLog = workspaceURL.appending(path: "sync-wire-\(index).jsonl")
@@ -887,7 +889,7 @@ final class LSPClientTests: XCTestCase {
     }
     let syncModeOverride = argValue("--sync-mode").flatMap(Int.init)
     let syncOptions = argValue("--sync-options").flatMap {
-        try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed)
     }
     let recordDocuments = argValue("--record-documents")
     let stalled = argValue("--stall-stdin")
