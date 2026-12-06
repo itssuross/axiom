@@ -239,7 +239,8 @@ public struct ProjectSearcher: Sendable {
         else { throw stale }
 
         if (originalInfo.st_mode & S_IFMT) == S_IFREG {
-            guard copyfile(url.path, staged.path, nil, COPYFILE_METADATA | COPYFILE_NOFOLLOW_SRC) == 0 else {
+            let flags = copyfile_flags_t(COPYFILE_METADATA | COPYFILE_NOFOLLOW_SRC)
+            guard copyfile(url.path, staged.path, nil, flags) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
         }
