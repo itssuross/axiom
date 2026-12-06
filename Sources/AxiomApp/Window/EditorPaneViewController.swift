@@ -10,6 +10,7 @@ public final class EditorPaneViewController: NSViewController {
     public let paneID: UUID
     public let workspace: WorkspaceController
     public let tabBarView: TabBarView
+    public let breadcrumbBarView: BreadcrumbBarView
     public private(set) var editorView: EditorView
     public let findReplaceBarView: FindReplaceBarView
     private var findBarConstraints: [NSLayoutConstraint] = []
@@ -28,6 +29,14 @@ public final class EditorPaneViewController: NSViewController {
     public var onRequestDefinition: ((EditorPaneViewController) -> Void)?
     public var onKeyEventInterceptor: ((EditorPaneViewController, NSEvent) -> Bool)?
     public var onEditorStateChanged: ((EditorPaneViewController) -> Void)?
+    public var onSelectBreadcrumbFile: ((EditorPaneViewController, URL) -> Void)?
+    public var documentSymbolsProvider: ((URL) async -> [LSPDocumentSymbol])?
+
+    public private(set) var documentSymbols: [LSPDocumentSymbol] = []
+    private var documentSymbolsURL: URL?
+    private var documentSymbolsVersion: Int?
+    private var symbolFetchGeneration: UInt64 = 0
+    private var pendingSymbolRefreshTask: Task<Void, Never>?
 
     private let topChromeGlassContainer = NSGlassEffectContainerView()
     private let topChromeContent = NSView()
@@ -44,6 +53,7 @@ public final class EditorPaneViewController: NSViewController {
         self.paneID = paneID
         self.workspace = workspace
         self.tabBarView = TabBarView()
+        self.breadcrumbBarView = BreadcrumbBarView()
         self.findReplaceBarView = FindReplaceBarView()
         self.statusBarView = StatusBarView()
 
@@ -72,6 +82,9 @@ public final class EditorPaneViewController: NSViewController {
         tabBarView.translatesAutoresizingMaskIntoConstraints = false
         topChromeContent.addSubview(tabBarView)
 
+        breadcrumbBarView.translatesAutoresizingMaskIntoConstraints = false
+        topChromeContent.addSubview(breadcrumbBarView)
+
         editorHostView.translatesAutoresizingMaskIntoConstraints = false
         statusBarView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -92,7 +105,11 @@ public final class EditorPaneViewController: NSViewController {
             tabBarView.topAnchor.constraint(equalTo: topChromeContent.topAnchor),
             tabBarView.leadingAnchor.constraint(equalTo: topChromeContent.leadingAnchor),
             tabBarView.trailingAnchor.constraint(equalTo: topChromeContent.trailingAnchor),
-            tabBarView.bottomAnchor.constraint(equalTo: topChromeContent.bottomAnchor),
+
+            breadcrumbBarView.topAnchor.constraint(equalTo: tabBarView.bottomAnchor),
+            breadcrumbBarView.leadingAnchor.constraint(equalTo: topChromeContent.leadingAnchor),
+            breadcrumbBarView.trailingAnchor.constraint(equalTo: topChromeContent.trailingAnchor),
+            breadcrumbBarView.bottomAnchor.constraint(equalTo: topChromeContent.bottomAnchor),
 
             editorHostView.topAnchor.constraint(equalTo: topChromeGlassContainer.bottomAnchor),
             editorHostView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -104,6 +121,17 @@ public final class EditorPaneViewController: NSViewController {
             statusBarView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         container.layoutSubtreeIfNeeded()
+
+        breadcrumbBarView.onSelectSymbol = { [weak self] symbol in
+            guard let self else { return }
+            self.onRequestFocus?(self.paneID)
+            self.jumpToSymbol(symbol)
+        }
+        breadcrumbBarView.onSelectFile = { [weak self] url in
+            guard let self else { return }
+            self.onRequestFocus?(self.paneID)
+            self.onSelectBreadcrumbFile?(self, url)
+        }
 
         tabBarView.onSelectTab = { [weak self] index in
             guard let self else { return }
@@ -178,6 +206,17 @@ public final class EditorPaneViewController: NSViewController {
             focusedWindow?.makeFirstResponder(targetView)
         }
 
+        let activeURL = active.fileURL?.standardizedFileURL
+        let activeVersion = activeURL.flatMap { workspace.documentVersion(for: $0) }
+        if activeURL != documentSymbolsURL {
+            documentSymbols = []
+            documentSymbolsURL = activeURL
+            documentSymbolsVersion = nil
+            refreshDocumentSymbols()
+        } else if activeURL != nil && activeVersion != documentSymbolsVersion {
+            refreshDocumentSymbols()
+        }
+
         syncMetadata()
         if isFindBarVisible {
             refreshSearchMatches(revealActive: false)
@@ -209,6 +248,7 @@ public final class EditorPaneViewController: NSViewController {
             branchName: workspace.gitStatus?.branchName,
             workspaceRoot: workspace.rootURL
         )
+        syncBreadcrumbs(for: active)
         if isFindBarVisible {
             findReplaceBarView.update(
                 matchIndex: currentMatchIndex,
@@ -375,6 +415,94 @@ public final class EditorPaneViewController: NSViewController {
             view.reloadFromController()
         }
         syncMetadata()
+    }
+
+    @discardableResult
+    public func applyDocumentSymbols(_ symbols: [LSPDocumentSymbol], for url: URL, version: Int?) -> Bool {
+        guard let pane = workspace.pane(for: paneID) else { return false }
+        let active = pane.activeEditor
+        let standardized = url.standardizedFileURL
+        guard active.fileURL?.standardizedFileURL == standardized,
+              workspace.documentVersion(for: standardized) == version
+        else {
+            return false
+        }
+        documentSymbolsURL = standardized
+        documentSymbolsVersion = version
+        documentSymbols = symbols
+        syncBreadcrumbs(for: active)
+        return true
+    }
+
+    public func refreshDocumentSymbols(debounceMilliseconds: Int = 0) {
+        pendingSymbolRefreshTask?.cancel()
+        pendingSymbolRefreshTask = nil
+        symbolFetchGeneration &+= 1
+        let generation = symbolFetchGeneration
+
+        guard let pane = workspace.pane(for: paneID),
+              let url = pane.activeEditor.fileURL?.standardizedFileURL
+        else {
+            documentSymbols = []
+            documentSymbolsURL = nil
+            documentSymbolsVersion = nil
+            if let pane = workspace.pane(for: paneID) {
+                syncBreadcrumbs(for: pane.activeEditor)
+            }
+            return
+        }
+
+        let expectedVersion = workspace.documentVersion(for: url)
+        let provider = documentSymbolsProvider
+        let manager = workspace.lspManager
+
+        pendingSymbolRefreshTask = Task { @MainActor [weak self] in
+            if debounceMilliseconds > 0 {
+                try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
+                guard !Task.isCancelled else { return }
+            }
+            let symbols: [LSPDocumentSymbol]
+            if let provider {
+                symbols = await provider(url)
+            } else {
+                symbols = await manager.documentSymbols(for: url)
+            }
+            guard let self, !Task.isCancelled, self.symbolFetchGeneration == generation else { return }
+            _ = self.applyDocumentSymbols(symbols, for: url, version: expectedVersion)
+        }
+    }
+
+    private func syncBreadcrumbs(for active: EditorController) {
+        let activeURL = active.fileURL?.standardizedFileURL
+        let validSymbols: [LSPDocumentSymbol]
+        if let activeURL, activeURL == documentSymbolsURL {
+            validSymbols = documentSymbols
+        } else {
+            validSymbols = []
+        }
+
+        let rope = active.document.rope
+        let head = min(max(active.document.selections.primary.head, 0), rope.byteCount)
+        let caretPosition = WorkspaceController.lspPosition(forByteOffset: head, in: rope)
+        let enclosing = LSPDocumentSymbol.enclosingChain(for: caretPosition, in: validSymbols)
+
+        breadcrumbBarView.update(
+            fileURL: activeURL,
+            workspaceRoot: workspace.rootURL,
+            projectIndex: workspace.projectIndex,
+            allSymbols: validSymbols,
+            enclosingSymbols: enclosing,
+            theme: workspace.theme
+        )
+    }
+
+    private func jumpToSymbol(_ symbol: LSPDocumentSymbol) {
+        let rope = editorView.controller.document.rope
+        let offset = WorkspaceController.byteOffset(for: symbol.selectionRange.start, in: rope)
+        let point = rope.point(forByteOffset: offset)
+        editorView.reveal(point: point, in: rope)
+        syncMetadata()
+        focusEditor()
     }
 
     public func focusEditor() {
