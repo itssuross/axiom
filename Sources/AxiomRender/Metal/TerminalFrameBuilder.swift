@@ -72,6 +72,7 @@ public struct TerminalFrameBuilder: Sendable {
         var glyphs: [GlyphInstance] = []
         var syncedAtlasWidth = glyphAtlas.texture.width
         var syncedAtlasHeight = glyphAtlas.texture.height
+        var syncedEvictionCount = glyphAtlas.evictionCount
 
         for row in 0..<visibleRows {
             let rowCells = snapshot.cells[row]
@@ -169,6 +170,14 @@ public struct TerminalFrameBuilder: Sendable {
                     syncedAtlasWidth = glyphAtlas.texture.width
                     syncedAtlasHeight = glyphAtlas.texture.height
                     glyphs.rescaleAllUVs(by: uvScale)
+                }
+                if glyphAtlas.evictionCount != syncedEvictionCount {
+                    let evicted = glyphAtlas.evictedSlices(since: syncedEvictionCount)
+                    syncedEvictionCount = glyphAtlas.evictionCount
+                    for slice in evicted {
+                        let pageToDrop = UInt32(slice)
+                        glyphs.removeAll { $0.atlasPage == pageToDrop }
+                    }
                 }
                 guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else {
                     continue
@@ -331,18 +340,58 @@ public final class TerminalFrameCache {
         var rebuiltCount = 0
         var syncedAtlasWidth = glyphAtlas.texture.width
         var syncedAtlasHeight = glyphAtlas.texture.height
+        var syncedEvictionCount = glyphAtlas.evictionCount
 
-        func syncAtlasGrowth(from previousGeneration: UInt64, rowGlyphs: inout [GlyphInstance]) {
-            guard glyphAtlas.growthGeneration != previousGeneration else { return }
-            let uvScale = glyphAtlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
-            syncedAtlasWidth = glyphAtlas.texture.width
-            syncedAtlasHeight = glyphAtlas.texture.height
-            rowGlyphs.rescaleAllUVs(by: uvScale)
-            glyphsScratch.rescaleAllUVs(by: uvScale)
-            for key in rows.keys {
-                rows[key]?.glyphs.rescaleAllUVs(by: uvScale)
+        for row in 0..<visibleRows {
+            let rowCells = snapshot.cells[row]
+            let visibleCols = min(snapshot.columns, rowCells.count, maxVisibleCols)
+            guard visibleCols > 0 else { continue }
+            let selectedColumns = selection?.columns(in: row, columnCount: visibleCols) ?? 0..<0
+            let slicedCells = visibleCols == rowCells.count ? rowCells : Array(rowCells.prefix(visibleCols))
+            if let cached = rows[row], cached.selectionRange == selectedColumns, cached.cells == slicedCells {
+                for glyph in cached.glyphs {
+                    glyphAtlas.markSliceUsed(Int(glyph.atlasPage))
+                }
             }
-            if let current = header {
+        }
+
+        func syncAtlasGrowth(
+            from previousGeneration: UInt64,
+            rowGlyphs: inout [GlyphInstance],
+            rowAffectedByEviction: inout Bool
+        ) {
+            var atlasChanged = false
+            if glyphAtlas.growthGeneration != previousGeneration {
+                let uvScale = glyphAtlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+                syncedAtlasWidth = glyphAtlas.texture.width
+                syncedAtlasHeight = glyphAtlas.texture.height
+                rowGlyphs.rescaleAllUVs(by: uvScale)
+                glyphsScratch.rescaleAllUVs(by: uvScale)
+                for key in rows.keys {
+                    rows[key]?.glyphs.rescaleAllUVs(by: uvScale)
+                }
+                atlasChanged = true
+            }
+            if glyphAtlas.evictionCount != syncedEvictionCount {
+                let evicted = Array(glyphAtlas.evictedSlices(since: syncedEvictionCount))
+                syncedEvictionCount = glyphAtlas.evictionCount
+                for slice in evicted {
+                    let page = UInt32(slice)
+                    let beforeCount = rowGlyphs.count
+                    rowGlyphs.removeAll { $0.atlasPage == page }
+                    if rowGlyphs.count != beforeCount {
+                        rowAffectedByEviction = true
+                    }
+                    glyphsScratch.removeAll { $0.atlasPage == page }
+                    for key in Array(rows.keys) {
+                        if rows[key]?.glyphs.contains(where: { $0.atlasPage == page }) == true {
+                            rows.removeValue(forKey: key)
+                        }
+                    }
+                }
+                atlasChanged = true
+            }
+            if atlasChanged, let current = header {
                 header = CacheHeader(
                     metrics: current.metrics,
                     theme: current.theme,
@@ -381,6 +430,7 @@ public final class TerminalFrameCache {
             var rowOverlayRects: [RectInstance] = []
             var rowGlyphs: [GlyphInstance] = []
             rowGlyphs.reserveCapacity(visibleCols)
+            var rowAffectedByEviction = false
 
             var runStartCol: Int?
             var runColor: RGBAColor?
@@ -462,7 +512,11 @@ public final class TerminalFrameCache {
                 )
                 let growthBefore = glyphAtlas.growthGeneration
                 let (entry, page) = glyphAtlas.rasterizedGlyph(for: key)
-                syncAtlasGrowth(from: growthBefore, rowGlyphs: &rowGlyphs)
+                syncAtlasGrowth(
+                    from: growthBefore,
+                    rowGlyphs: &rowGlyphs,
+                    rowAffectedByEviction: &rowAffectedByEviction
+                )
                 guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else {
                     continue
                 }
@@ -487,13 +541,17 @@ public final class TerminalFrameCache {
             }
 
             flushBackgroundRun(endCol: visibleCols)
-            rows[row] = CachedRow(
-                cells: slicedCells,
-                selectionRange: selectedColumns,
-                backgroundRects: rowBgRects,
-                overlayRects: rowOverlayRects,
-                glyphs: rowGlyphs
-            )
+            if rowAffectedByEviction {
+                rows.removeValue(forKey: row)
+            } else {
+                rows[row] = CachedRow(
+                    cells: slicedCells,
+                    selectionRange: selectedColumns,
+                    backgroundRects: rowBgRects,
+                    overlayRects: rowOverlayRects,
+                    glyphs: rowGlyphs
+                )
+            }
             backgroundRectsScratch.append(contentsOf: rowBgRects)
             overlayRectsScratch.append(contentsOf: rowOverlayRects)
             glyphsScratch.append(contentsOf: rowGlyphs)
