@@ -923,6 +923,17 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         return CGPoint(x: local.x, y: bounds.height - local.y)
     }
 
+    var onGitHunkClick: ((Int) -> Void)?
+
+    func gitHunkAnchor(for line: Int) -> NSRect? {
+        let lineCount = controller.document.rope.lineCount
+        guard (0..<lineCount).contains(line) else { return nil }
+        let row = viewport.screenRect(forLine: line, columnRange: 0..<1, lineCount: lineCount)
+        let gutter = viewport.gutterWidth(lineCount: lineCount)
+        let rect = NSRect(x: max(0, gutter - 4), y: bounds.height - row.y - row.height, width: 4, height: row.height)
+        return bounds.intersects(rect) ? rect : nil
+    }
+
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         unmarkText()
@@ -930,6 +941,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let vpPoint = viewportPoint(fromWindowPoint: event.locationInWindow)
         let rope = controller.document.rope
         let textPoint = viewport.textPoint(at: vpPoint, in: rope, tabWidth: controller.document.tabWidth)
+        if viewport.showLineNumbers, gitLineStatuses[textPoint.line] != nil,
+           let anchor = gitHunkAnchor(for: textPoint.line),
+           anchor.insetBy(dx: -3, dy: 0).contains(convert(event.locationInWindow, from: nil)),
+           let onGitHunkClick {
+            onGitHunkClick(textPoint.line)
+            return
+        }
         let offset = rope.byteOffset(for: textPoint)
 
         if event.modifierFlags.contains(.option) {
