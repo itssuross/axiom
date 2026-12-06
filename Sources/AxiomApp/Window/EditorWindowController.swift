@@ -93,9 +93,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private final class WorkspaceContentView: NSView {
-        let splitView: NSSplitView
+        let splitView: NSView
 
-        init(frame: NSRect, splitView: NSSplitView) {
+        init(frame: NSRect, splitView: NSView) {
             self.splitView = splitView
             super.init(frame: frame)
             splitView.frame = bounds
@@ -278,11 +278,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         let workspaceHost = NSViewController()
         let glassContainer = NSGlassEffectContainerView(frame: initialRect)
-        let workspaceContent = WorkspaceContentView(frame: glassContainer.bounds, splitView: splitVC.splitView)
-        workspaceContent.autoresizingMask = [.width, .height]
-        glassContainer.contentView = workspaceContent
         workspaceHost.view = glassContainer
         workspaceHost.addChild(splitVC)
+        let workspaceContent = WorkspaceContentView(frame: glassContainer.bounds, splitView: splitVC.view)
+        workspaceContent.autoresizingMask = [.width, .height]
+        glassContainer.contentView = workspaceContent
 
         let window = NSWindow(
             contentRect: initialRect,
