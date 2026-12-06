@@ -176,4 +176,16 @@ final class WorkspaceTaskResolverTests: XCTestCase {
         XCTAssertNil(WorkspaceTaskResolver.extractFileLineLocation(from: "12:34:56 build completed in 0.4s"))
         XCTAssertNil(WorkspaceTaskResolver.extractFileLineLocation(from: "No file references here"))
     }
+    func testAbsoluteDiagnosticPathsPreserveSpaces() {
+        let path = "/tmp/Example Project/main.swift"
+        XCTAssertEqual(
+            WorkspaceTaskResolver.extractFileLineLocation(from: "\(path):12:3: error"),
+            FileLineLocation(path: path, line: 12, column: 3)
+        )
+        XCTAssertEqual(
+            WorkspaceTaskResolver.extractFileLineLocation(from: "  --> \(path):12"),
+            FileLineLocation(path: path, line: 12)
+        )
+    }
+
 }
