@@ -3,7 +3,7 @@ import AxiomRender
 
 @MainActor
 public final class TabBarView: NSView {
-    public static let height: CGFloat = 28.0
+    public static let height: CGFloat = 32.0
 
     public var onSelectTab: ((Int) -> Void)?
     public var onCloseTab: ((Int) -> Void)?
@@ -26,6 +26,7 @@ public final class TabBarView: NSView {
         }
     }
 
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 12)
     private let scrollView = TabScrollView()
     private let clipContainer = NSView()
     private let dropIndicator = NSView()
@@ -51,7 +52,6 @@ public final class TabBarView: NSView {
         private let tab: EditorController
         private let tabCount: Int
 
-        private let accentBar = NSView()
         private let titleLabel = NSTextField(labelWithString: "")
         private let dirtyIndicator = NSView()
         private let closeButton = NSButton()
@@ -84,9 +84,7 @@ public final class TabBarView: NSView {
             wantsLayer = true
             translatesAutoresizingMaskIntoConstraints = false
 
-            accentBar.translatesAutoresizingMaskIntoConstraints = false
-            accentBar.wantsLayer = true
-            addSubview(accentBar)
+            layer?.cornerRadius = 11
 
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             let isDirty = tab.document.isDirty
@@ -106,10 +104,13 @@ public final class TabBarView: NSView {
             addSubview(dirtyIndicator)
 
             closeButton.translatesAutoresizingMaskIntoConstraints = false
-            closeButton.title = "×"
+            let closeLabel = "Close \(tab.displayTitle)"
+            closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: closeLabel)?
+                .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            closeButton.imagePosition = .imageOnly
+            closeButton.setAccessibilityLabel(closeLabel)
+            closeButton.toolTip = closeLabel
             closeButton.isBordered = false
-            closeButton.bezelStyle = .inline
-            closeButton.font = NSFont.systemFont(ofSize: 13, weight: .regular)
             closeButton.target = self
             closeButton.action = #selector(closeClicked(_:))
             closeButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -121,14 +122,9 @@ public final class TabBarView: NSView {
             addSubview(rightDivider)
 
             NSLayoutConstraint.activate([
-                heightAnchor.constraint(equalToConstant: TabBarView.height - 1),
+                heightAnchor.constraint(equalToConstant: TabBarView.height - 7),
                 widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
                 widthAnchor.constraint(lessThanOrEqualToConstant: 210),
-
-                accentBar.topAnchor.constraint(equalTo: topAnchor),
-                accentBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-                accentBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-                accentBar.heightAnchor.constraint(equalToConstant: 2),
 
                 titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
                 titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -144,10 +140,10 @@ public final class TabBarView: NSView {
                 closeButton.widthAnchor.constraint(equalToConstant: 16),
                 closeButton.heightAnchor.constraint(equalToConstant: 16),
 
-                rightDivider.topAnchor.constraint(equalTo: topAnchor),
+                rightDivider.topAnchor.constraint(equalTo: topAnchor, constant: 6),
                 rightDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
-                rightDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
-                rightDivider.widthAnchor.constraint(equalToConstant: 1),
+                rightDivider.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+                rightDivider.widthAnchor.constraint(equalToConstant: 0.5),
             ])
 
             applyStyle(isActive: isActive, theme: theme)
@@ -232,18 +228,11 @@ public final class TabBarView: NSView {
         }
 
         private func applyStyle(isActive: Bool, theme: EditorTheme) {
-            let bgColor = isActive ? TabBarView.nsColor(theme.background) : TabBarView.nsColor(theme.gutterBackground)
-            layer?.backgroundColor = bgColor.cgColor
-
-            accentBar.layer?.backgroundColor = isActive
-                ? TabBarView.nsColor(theme.cursor).cgColor
-                : NSColor.clear.cgColor
-
-            rightDivider.layer?.backgroundColor = TabBarView.nsColor(theme.gutterSeparator).cgColor
-
-            let textColor = isActive
-                ? TabBarView.nsColor(theme.foreground)
-                : TabBarView.nsColor(theme.lineNumber)
+            let accent = NSColor(themeColor: theme.uiAccent)
+            layer?.backgroundColor = isActive ? accent.withAlphaComponent(0.16).cgColor : nil
+            rightDivider.layer?.backgroundColor = NSColor(themeColor: theme.gutterSeparator)
+                .withAlphaComponent(0.6).cgColor
+            let textColor = NSColor(themeColor: isActive ? theme.foreground : theme.activeLineNumber)
             dirtyIndicator.layer?.backgroundColor = TabBarView.nsColor(theme.foreground).cgColor
             titleLabel.textColor = textColor
             closeButton.contentTintColor = textColor
@@ -252,11 +241,15 @@ public final class TabBarView: NSView {
 
     public override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
-        wantsLayer = true
+        glassView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glassView)
+        let content = NSView()
+        content.autoresizingMask = [.width, .height]
+        glassView.contentView = content
 
         stackView.orientation = .horizontal
         stackView.alignment = .centerY
-        stackView.spacing = 0
+        stackView.spacing = 2
         stackView.translatesAutoresizingMaskIntoConstraints = false
 
         clipContainer.addSubview(stackView)
@@ -270,37 +263,42 @@ public final class TabBarView: NSView {
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         scrollView.documentView = clipContainer
-        addSubview(scrollView)
+        content.addSubview(scrollView)
 
         focusIndicatorBar.translatesAutoresizingMaskIntoConstraints = false
         focusIndicatorBar.wantsLayer = true
         focusIndicatorBar.isHidden = true
-        addSubview(focusIndicatorBar)
+        content.addSubview(focusIndicatorBar)
 
         bottomBorder.translatesAutoresizingMaskIntoConstraints = false
         bottomBorder.wantsLayer = true
-        addSubview(bottomBorder)
+        content.addSubview(bottomBorder)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
 
-            focusIndicatorBar.topAnchor.constraint(equalTo: topAnchor),
-            focusIndicatorBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            focusIndicatorBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            glassView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            glassView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            focusIndicatorBar.topAnchor.constraint(equalTo: content.topAnchor),
+            focusIndicatorBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            focusIndicatorBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             focusIndicatorBar.heightAnchor.constraint(equalToConstant: 2),
 
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: content.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 3),
+            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -3),
             scrollView.bottomAnchor.constraint(equalTo: bottomBorder.topAnchor),
 
             stackView.leadingAnchor.constraint(equalTo: clipContainer.leadingAnchor),
-            stackView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor),
+            stackView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor, constant: -2),
 
-            bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottomBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottomBorder.heightAnchor.constraint(equalToConstant: 1),
+            bottomBorder.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            bottomBorder.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            bottomBorder.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            bottomBorder.heightAnchor.constraint(equalToConstant: 0.5),
         ])
     }
 
@@ -365,11 +363,11 @@ public final class TabBarView: NSView {
         isPaneFocused: Bool = true,
         showPaneFocusIndicator: Bool = false
     ) {
-        layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        bottomBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        focusIndicatorBar.layer?.backgroundColor = Self.nsColor(theme.cursor).cgColor
+        glassView.applyChromeTheme(theme)
+        bottomBorder.layer?.backgroundColor = NSColor(themeColor: theme.gutterSeparator).withAlphaComponent(0.55).cgColor
+        focusIndicatorBar.layer?.backgroundColor = NSColor(themeColor: theme.uiAccent).cgColor
         focusIndicatorBar.isHidden = !(showPaneFocusIndicator && isPaneFocused)
-        dropIndicator.layer?.backgroundColor = Self.nsColor(theme.cursor).cgColor
+        dropIndicator.layer?.backgroundColor = NSColor(themeColor: theme.uiAccent).cgColor
         dropIndicator.isHidden = true
         dropIndex = nil
         let selected = tabs.indices.contains(activeIndex) ? tabs[activeIndex] : nil
@@ -418,14 +416,5 @@ public final class TabBarView: NSView {
             if index == activeIndex { activeItem = item }
         }
         needsLayout = true
-    }
-
-    private static func nsColor(_ color: RGBAColor) -> NSColor {
-        NSColor(
-            srgbRed: CGFloat(color.r),
-            green: CGFloat(color.g),
-            blue: CGFloat(color.b),
-            alpha: CGFloat(color.a)
-        )
     }
 }
