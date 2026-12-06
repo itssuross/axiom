@@ -74,9 +74,10 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
     internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
     internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
-    internal var displayLinkFrameLatency: Int? { displayLinkPacer?.preferredFrameLatency }
-    internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
+    internal var displayLinkFrameLatency: Float? { displayLinkPacer?.preferredFrameLatency }
+    internal var nextDrawableProvider: ((CAMetalDrawable) -> CAMetalDrawable?)?
     internal private(set) var renderedFrameCount: Int = 0
+    internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
 
     private var canRender: Bool {
         window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
@@ -296,11 +297,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     public override func layout() {
         super.layout()
         syncSessionSize()
-        if canRender && (renderedFrameCount == 0 || nextDrawableProvider != nil) {
-            renderImmediate()
-        } else {
-            requestRender()
-        }
+        requestRender()
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -544,18 +541,19 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         guard needsRender, canRender else {
             return true
         }
-        let timestamp: CFTimeInterval? = preferImmediatePresentation ? nil : update.targetPresentationTimestamp
-        let explicitDrawable: CAMetalDrawable? = nextDrawableProvider == nil ? update.drawable : nil
-        return renderFrame(explicitDrawable: explicitDrawable, presentationTimestamp: timestamp)
-    }
-
-    private func renderImmediate() {
-        let rendered = renderFrame(explicitDrawable: nil, presentationTimestamp: nil)
-        if rendered {
-            displayLinkPacer?.pause()
-        } else if canRender {
-            ensureDisplayLink()?.requestFrame()
+        let drawable: CAMetalDrawable?
+        if let nextDrawableProvider {
+            drawable = nextDrawableProvider(update.drawable)
+        } else {
+            drawable = update.drawable
         }
+        guard let drawable else {
+            needsRender = true
+            return false
+        }
+        lastTargetPresentationTimestamp = update.targetPresentationTimestamp
+        // CAMetalDisplayLink paces presentation to targetPresentationTimestamp automatically; present(atTime:) is forbidden on its drawables.
+        return renderFrame(explicitDrawable: drawable, presentationTimestamp: nil)
     }
 
     @discardableResult
@@ -612,8 +610,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             selection: visibleSelection,
             in: metalLayer,
             drawable: explicitDrawable,
-            presentationTimestamp: presentationTimestamp,
-            nextDrawable: nextDrawableProvider
+            presentationTimestamp: presentationTimestamp
         )
         if rendered {
             renderedFrameCount += 1
