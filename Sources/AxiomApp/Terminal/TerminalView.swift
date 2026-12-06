@@ -62,14 +62,19 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     private var outputSource: (any DispatchSourceUserDataAdd)?
     private var renderer: MetalTerminalRenderer?
+    private var displayLinkPacer: MetalDisplayLinkPacer?
     private var needsRender: Bool = false
-    private var retryRenderTask: Task<Void, Never>?
+    private var preferImmediatePresentation: Bool = false
     private var scrollAccumulatorY: CGFloat = 0
     private var selection: Selection?
     private var selectionAnchor: Selection?
     private var lastSyncedGridSize: (columns: Int, rows: Int)?
 
-    internal var hasPendingRender: Bool { needsRender || retryRenderTask != nil }
+    internal var hasPendingRender: Bool { needsRender }
+    internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
+    internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
+    internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
+    internal var displayLinkFrameLatency: Int? { displayLinkPacer?.preferredFrameLatency }
     internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
     internal private(set) var renderedFrameCount: Int = 0
 
@@ -100,7 +105,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     isolated deinit {
         session?.onOutput = nil
         outputSource?.cancel()
-        cancelRenderRetry()
+        displayLinkPacer?.invalidate()
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -227,17 +232,24 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     public func requestRender() {
-        let wasPending = needsRender
-        needsRender = true
-        guard !wasPending, canRender else { return }
-        Task { @MainActor [weak self] in
-            self?.renderIfNeeded()
+        requestRender(immediatePresentation: false)
+    }
+
+    private func requestRender(immediatePresentation: Bool) {
+        if immediatePresentation {
+            preferImmediatePresentation = true
         }
+        needsRender = true
+        guard canRender else {
+            displayLinkPacer?.pause()
+            return
+        }
+        ensureDisplayLink()?.requestFrame()
     }
 
     public override func viewDidHide() {
         super.viewDidHide()
-        cancelRenderRetry()
+        displayLinkPacer?.pause()
     }
 
     public override func viewDidUnhide() {
@@ -245,9 +257,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         guard canRender else { return }
         syncSessionSize()
         if needsRender {
-            Task { @MainActor [weak self] in
-                self?.renderIfNeeded()
-            }
+            ensureDisplayLink()?.requestFrame()
         } else {
             requestRender()
         }
@@ -255,20 +265,22 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
-            cancelRenderRetry()
+            displayLinkPacer?.pause()
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
+        guard window != nil else {
+            displayLinkPacer?.pause()
+            return
+        }
         syncBackingScale()
         syncSessionSize()
+        _ = ensureDisplayLink()
         if needsRender && canRender {
-            Task { @MainActor [weak self] in
-                self?.renderIfNeeded()
-            }
+            ensureDisplayLink()?.requestFrame()
         } else {
             requestRender()
         }
@@ -284,7 +296,11 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     public override func layout() {
         super.layout()
         syncSessionSize()
-        renderNow()
+        if canRender && (renderedFrameCount == 0 || nextDrawableProvider != nil) {
+            renderImmediate()
+        } else {
+            requestRender()
+        }
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -476,7 +492,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         scrollAccumulatorY = 0
         clearSelection()
         session.write(data)
-        requestRender()
+        requestRender(immediatePresentation: true)
     }
 
     private func clearSelection() {
@@ -511,18 +527,47 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         session.resize(columns: dims.columns, rows: dims.rows)
     }
 
-    private func renderIfNeeded() {
-        guard needsRender else { return }
-        renderNow()
+    private func ensureDisplayLink() -> MetalDisplayLinkPacer? {
+        if let pacer = displayLinkPacer, !pacer.isInvalidated {
+            return pacer
+        }
+        guard let metalLayer else { return nil }
+        let pacer = MetalDisplayLinkPacer(metalLayer: metalLayer) { [weak self] update in
+            guard let self else { return true }
+            return self.handleDisplayLinkUpdate(update)
+        }
+        displayLinkPacer = pacer
+        return pacer
     }
 
-    private func renderNow() {
-        cancelRenderRetry()
+    private func handleDisplayLinkUpdate(_ update: CAMetalDisplayLink.Update) -> Bool {
+        guard needsRender, canRender else {
+            return true
+        }
+        let timestamp: CFTimeInterval? = preferImmediatePresentation ? nil : update.targetPresentationTimestamp
+        let explicitDrawable: CAMetalDrawable? = nextDrawableProvider == nil ? update.drawable : nil
+        return renderFrame(explicitDrawable: explicitDrawable, presentationTimestamp: timestamp)
+    }
+
+    private func renderImmediate() {
+        let rendered = renderFrame(explicitDrawable: nil, presentationTimestamp: nil)
+        if rendered {
+            displayLinkPacer?.pause()
+        } else if canRender {
+            ensureDisplayLink()?.requestFrame()
+        }
+    }
+
+    @discardableResult
+    private func renderFrame(
+        explicitDrawable: CAMetalDrawable?,
+        presentationTimestamp: CFTimeInterval?
+    ) -> Bool {
         guard canRender,
               let renderer,
               let metalLayer
         else {
-            return
+            return false
         }
 
         let snapshot: TerminalSnapshot
@@ -566,31 +611,17 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             showCursor: isFocused && offset == 0,
             selection: visibleSelection,
             in: metalLayer,
+            drawable: explicitDrawable,
+            presentationTimestamp: presentationTimestamp,
             nextDrawable: nextDrawableProvider
         )
         if rendered {
             renderedFrameCount += 1
             needsRender = false
+            preferImmediatePresentation = false
         } else {
             needsRender = true
-            scheduleRenderRetry()
         }
-    }
-
-    private func scheduleRenderRetry() {
-        guard retryRenderTask == nil, canRender else { return }
-        let fps = max(60, window?.screen?.maximumFramesPerSecond ?? 60)
-        let retryIntervalMilliseconds = max(4, 1_000 / fps)
-        retryRenderTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(retryIntervalMilliseconds))
-            guard let self, !Task.isCancelled else { return }
-            self.retryRenderTask = nil
-            self.renderIfNeeded()
-        }
-    }
-
-    private func cancelRenderRetry() {
-        retryRenderTask?.cancel()
-        retryRenderTask = nil
+        return rendered
     }
 }
