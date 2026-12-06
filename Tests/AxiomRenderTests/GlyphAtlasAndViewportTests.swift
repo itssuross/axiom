@@ -183,6 +183,35 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
         XCTAssertEqual(viewport.scrollOffset.y, viewport.topPadding + lineHeight * 5, accuracy: 0.0001)
     }
 
+    func testEditorViewportBottomPaddingReservesScrollAndRevealClearance() {
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let lineHeight = metrics.lineHeightPoints
+        let bottomPadding: CGFloat = 18.0
+        var viewport = EditorViewport(
+            viewportSize: CGSize(width: 600, height: lineHeight * 10),
+            metrics: metrics,
+            bottomPadding: bottomPadding
+        )
+        let lineCount = 40
+        let rope = Rope(String(repeating: "line\n", count: lineCount - 1) + "last")
+
+        let expectedMaxY = viewport.topPadding + CGFloat(lineCount) * lineHeight + bottomPadding - viewport.viewportSize.height
+        XCTAssertEqual(viewport.maxScrollY(lineCount: lineCount), expectedMaxY, accuracy: 0.0001)
+
+        viewport.ensureVisible(point: TextPoint(line: lineCount - 1, utf8Column: 0), in: rope)
+        let lastLineRect = viewport.screenRect(forLine: lineCount - 1, columnRange: 0..<4, lineCount: lineCount)
+        XCTAssertLessThanOrEqual(lastLineRect.y + lastLineRect.height, viewport.viewportSize.height - bottomPadding + 0.001)
+
+        var tiny = EditorViewport(
+            viewportSize: CGSize(width: 600, height: lineHeight),
+            metrics: metrics,
+            bottomPadding: 24.0
+        )
+        tiny.ensureVisible(point: TextPoint(line: 10, utf8Column: 0), in: rope)
+        let tinyRect = tiny.screenRect(forLine: 10, columnRange: 0..<4, lineCount: lineCount)
+        XCTAssertGreaterThanOrEqual(tinyRect.y, -0.001)
+    }
+
     func testEditorViewportTopPaddingOffsetsAndHitTesting() {
         let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
         let rope = Rope("first\nsecond\nthird")
