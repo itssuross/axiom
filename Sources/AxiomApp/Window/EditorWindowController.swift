@@ -93,14 +93,19 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private final class WorkspaceContentView: NSView {
-        let splitView: NSView
+        private let splitView: NSView
+        private let glassContainer = NSGlassEffectContainerView()
+        private let content = NSView()
 
         init(frame: NSRect, splitView: NSView) {
             self.splitView = splitView
             super.init(frame: frame)
+            glassContainer.frame = bounds
+            content.frame = bounds
+            glassContainer.contentView = content
             splitView.frame = bounds
-            splitView.autoresizingMask = [.width, .height]
-            addSubview(splitView)
+            content.addSubview(splitView)
+            addSubview(glassContainer)
         }
 
         @available(*, unavailable)
@@ -110,11 +115,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         override func layout() {
             super.layout()
+            glassContainer.frame = bounds
+            content.frame = bounds
             var workspaceFrame = bounds
             workspaceFrame.size.height = max(0, bounds.height - safeAreaInsets.top)
-            if splitView.frame != workspaceFrame {
-                splitView.frame = workspaceFrame
-            }
+            splitView.frame = workspaceFrame
         }
     }
 
@@ -277,12 +282,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         self.terminalSplitItem = terminalItem
 
         let workspaceHost = NSViewController()
-        let glassContainer = NSGlassEffectContainerView(frame: initialRect)
-        workspaceHost.view = glassContainer
         workspaceHost.addChild(splitVC)
-        let workspaceContent = WorkspaceContentView(frame: glassContainer.bounds, splitView: splitVC.view)
-        workspaceContent.autoresizingMask = [.width, .height]
-        glassContainer.contentView = workspaceContent
+        workspaceHost.view = WorkspaceContentView(frame: initialRect, splitView: splitVC.view)
 
         let window = NSWindow(
             contentRect: initialRect,
@@ -1542,7 +1543,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspaceSessionID = snapshot.sessionID
 
         workspace.restore(from: snapshot)
-        splitContainerViewController.setTree(workspace.splitTree, restoring: true)
         window?.contentView?.layoutSubtreeIfNeeded()
 
         sidebarSplitItem.isCollapsed = !snapshot.sidebarVisible
@@ -1569,6 +1569,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             }
         }
 
+        splitContainerViewController.setTree(workspace.splitTree, restoring: true)
         syncWorkspaceUI()
         syncActiveTabUI()
         window?.contentView?.layoutSubtreeIfNeeded()
