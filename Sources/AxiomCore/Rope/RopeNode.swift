@@ -1,3 +1,17 @@
+import Synchronization
+
+package final class RopeLineWidthMeasurer: Sendable {
+    fileprivate let measure: @Sendable (String) -> Int
+
+    package init(measure: @escaping @Sendable (String) -> Int) {
+        self.measure = measure
+    }
+
+    package func maximum(in rope: Rope) -> Int {
+        rope.root.maximumLineWidth(using: self)
+    }
+}
+
 internal final class RopeNode: Sendable {
     internal enum Content: Sendable {
         case leaf([UInt8])
@@ -10,6 +24,26 @@ internal final class RopeNode: Sendable {
     internal static let maxChildren = 8
 
     internal static let empty = RopeNode(leaf: [], summary: .zero)
+
+    private struct LineWidths: Sendable {
+        var firstNewline: Int?
+        var lastNewline: Int?
+        var interiorMaximum = 0
+    }
+
+    private struct CachedLineWidths: Sendable {
+        let measurer: RopeLineWidthMeasurer
+        var widths: LineWidths?
+        var leadingWidth: Int?
+        var trailingWidth: Int?
+    }
+
+    private enum LineEdge {
+        case leading
+        case trailing
+    }
+
+    private let lineWidthsCache = Mutex<CachedLineWidths?>(nil)
 
     internal let height: Int
     internal let summary: TextSummary
@@ -326,6 +360,100 @@ internal final class RopeNode: Sendable {
                 }
             }
         }
+    }
+
+    fileprivate func maximumLineWidth(using measurer: RopeLineWidthMeasurer) -> Int {
+        let widths = lineWidths(using: measurer)
+        let length = summary.byteCount
+        guard let firstNewline = widths.firstNewline, let lastNewline = widths.lastNewline else {
+            return measureEdge(.leading, byteCount: length, using: measurer)
+        }
+        return max(
+            widths.interiorMaximum,
+            measureEdge(.leading, byteCount: firstNewline, using: measurer),
+            measureEdge(.trailing, byteCount: length - lastNewline - 1, using: measurer)
+        )
+    }
+
+    private func lineWidths(using measurer: RopeLineWidthMeasurer) -> LineWidths {
+        guard summary.newlineCount > 0 else { return LineWidths() }
+        if let cached = lineWidthsCache.withLock({ $0?.measurer === measurer ? $0?.widths : nil }) {
+            return cached
+        }
+
+        var widths = LineWidths()
+        switch content {
+        case .leaf(let bytes):
+            for index in bytes.indices where bytes[index] == 0x0A {
+                if let last = widths.lastNewline {
+                    let line = String(decoding: bytes[(last + 1)..<index], as: UTF8.self)
+                    widths.interiorMaximum = max(widths.interiorMaximum, measurer.measure(line))
+                } else {
+                    widths.firstNewline = index
+                }
+                widths.lastNewline = index
+            }
+        case .branch(let children):
+            var offset = 0
+            for child in children {
+                let childWidths = child.lineWidths(using: measurer)
+                if let first = childWidths.firstNewline, let last = childWidths.lastNewline {
+                    if let previous = widths.lastNewline {
+                        let width = measureLine(in: (previous + 1)..<(offset + first), using: measurer)
+                        widths.interiorMaximum = max(widths.interiorMaximum, width)
+                    } else {
+                        widths.firstNewline = offset + first
+                    }
+                    widths.lastNewline = offset + last
+                    widths.interiorMaximum = max(widths.interiorMaximum, childWidths.interiorMaximum)
+                }
+                offset += child.summary.byteCount
+            }
+        }
+
+        lineWidthsCache.withLock {
+            if $0?.measurer !== measurer { $0 = CachedLineWidths(measurer: measurer) }
+            $0?.widths = widths
+        }
+        return widths
+    }
+
+    private func measureEdge(_ edge: LineEdge, byteCount: Int, using measurer: RopeLineWidthMeasurer) -> Int {
+        guard byteCount > 0 else { return 0 }
+
+        if case .branch(let children) = content {
+            let child = edge == .leading ? children[0] : children[children.count - 1]
+            if byteCount <= child.summary.byteCount {
+                return child.measureEdge(edge, byteCount: byteCount, using: measurer)
+            }
+        }
+
+        if let cached = lineWidthsCache.withLock({ cache -> Int? in
+            guard cache?.measurer === measurer else { return nil }
+            return edge == .leading ? cache?.leadingWidth : cache?.trailingWidth
+        }) {
+            return cached
+        }
+
+        let end = summary.byteCount
+        let range = edge == .leading ? 0..<byteCount : (end - byteCount)..<end
+        let width = measureLine(in: range, using: measurer)
+        lineWidthsCache.withLock {
+            if $0?.measurer !== measurer { $0 = CachedLineWidths(measurer: measurer) }
+            if edge == .leading {
+                $0?.leadingWidth = width
+            } else {
+                $0?.trailingWidth = width
+            }
+        }
+        return width
+    }
+
+    private func measureLine(in range: Range<Int>, using measurer: RopeLineWidthMeasurer) -> Int {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(range.count)
+        appendBytes(in: range, to: &bytes)
+        return measurer.measure(String(decoding: bytes, as: UTF8.self))
     }
 
     internal func newlineCount(beforeByteOffset offset: Int) -> Int {
