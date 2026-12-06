@@ -11,6 +11,8 @@ struct MappedScanOutcome: Sendable {
 struct MappedFileScanner: Sendable {
     static let defaultMaxFileBytes = 16 * 1024 * 1024
     private static let binaryProbeLimit = 8192
+    private static let scanChunkBytes = 16 * 1024
+    private static let readChunkBytes = 256 * 1024
     private static let skipped = MappedScanOutcome(matches: [], wasSearched: false, isTruncated: false)
     private struct MatchLimitReached: Error {}
 
@@ -29,21 +31,23 @@ struct MappedFileScanner: Sendable {
         query: ProjectSearchQuery,
         maxFileBytes: Int = defaultMaxFileBytes,
         maxMatches: Int? = nil,
+        cancellation: ProjectScanCancellation? = nil,
         read: ReadChunk = readChunk
     ) -> MappedScanOutcome {
         let matchLimit = min(query.maxMatchesPerFile, maxMatches ?? query.maxMatchesPerFile)
         guard !query.pattern.isEmpty, matchLimit > 0,
-              let data = readSnapshot(at: file.url, maxFileBytes: maxFileBytes, read: read)
+              let data = readSnapshot(at: file.url, maxFileBytes: maxFileBytes, cancellation: cancellation, read: read)
         else { return skipped }
 
         var outcome = data.withUnsafeBytes { rawBuffer in
-            guard !containsBinaryNull(rawBuffer) else { return skipped }
+            guard cancellation?.isCancelled != true, !containsBinaryNull(rawBuffer) else { return skipped }
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
             if query.isRegex {
-                return scanRegex(file: file, bytes: bytes, query: query, matchLimit: matchLimit)
+                return scanRegex(file: file, bytes: bytes, query: query, matchLimit: matchLimit, cancellation: cancellation)
             }
-            return scanLiteral(file: file, bytes: bytes, query: query, matchLimit: matchLimit)
+            return scanLiteral(file: file, bytes: bytes, query: query, matchLimit: matchLimit, cancellation: cancellation)
         }
+        guard cancellation?.isCancelled != true else { return skipped }
         if !outcome.matches.isEmpty {
             outcome.snapshot = SearchSnapshot(data)
         }
@@ -53,8 +57,10 @@ struct MappedFileScanner: Sendable {
     static func readSnapshot(
         at url: URL,
         maxFileBytes: Int,
+        cancellation: ProjectScanCancellation? = nil,
         read: ReadChunk = readChunk
     ) -> Data? {
+        guard cancellation?.isCancelled != true else { return nil }
         let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -72,7 +78,9 @@ struct MappedFileScanner: Sendable {
             let bytesRead = try data.withUnsafeMutableBytes { buffer in
                 var offset = 0
                 while offset < buffer.count {
-                    let remaining = UnsafeMutableRawBufferPointer(rebasing: buffer[offset...])
+                    try cancellation?.check()
+                    let end = cancellation == nil ? buffer.count : min(buffer.count, offset + readChunkBytes)
+                    let remaining = UnsafeMutableRawBufferPointer(rebasing: buffer[offset..<end])
                     let count = try read(fd, remaining, offset)
                     guard count >= 0, count <= remaining.count else { throw POSIXError(.EIO) }
                     if count == 0 { break }
@@ -80,6 +88,7 @@ struct MappedFileScanner: Sendable {
                 }
                 return offset
             }
+            try cancellation?.check()
             data.count = bytesRead
             return data
         } catch {
@@ -97,19 +106,33 @@ struct MappedFileScanner: Sendable {
         file: FileNode,
         bytes: UnsafeBufferPointer<UInt8>,
         query: ProjectSearchQuery,
-        matchLimit: Int
+        matchLimit: Int,
+        cancellation: ProjectScanCancellation?
     ) -> MappedScanOutcome {
         let patternBytes = Array(query.pattern.utf8)
         let isASCIIPattern = patternBytes.allSatisfy { $0 < 0x80 }
 
-        if query.isCaseSensitive || (isASCIIPattern && bytes.allSatisfy { $0 < 0x80 }) {
+        var isASCIIContent = isASCIIPattern
+        if !query.isCaseSensitive && isASCIIPattern {
+            for start in stride(from: 0, to: bytes.count, by: scanChunkBytes) {
+                guard cancellation?.isCancelled != true else { return skipped }
+                let end = min(bytes.count, start + scanChunkBytes)
+                if !bytes[start..<end].allSatisfy({ $0 < 0x80 }) {
+                    isASCIIContent = false
+                    break
+                }
+            }
+        }
+
+        if query.isCaseSensitive || isASCIIContent {
             return scanLiteralBytes(
                 file: file,
                 bytes: bytes,
                 patternBytes: patternBytes,
                 isCaseSensitive: query.isCaseSensitive,
                 isWholeWord: query.isWholeWord,
-                matchLimit: matchLimit
+                matchLimit: matchLimit,
+                cancellation: cancellation
             )
         }
 
@@ -117,7 +140,8 @@ struct MappedFileScanner: Sendable {
             file: file,
             bytes: bytes,
             query: query,
-            matchLimit: matchLimit
+            matchLimit: matchLimit,
+            cancellation: cancellation
         )
     }
 
@@ -127,7 +151,8 @@ struct MappedFileScanner: Sendable {
         patternBytes: [UInt8],
         isCaseSensitive: Bool,
         isWholeWord: Bool,
-        matchLimit: Int
+        matchLimit: Int,
+        cancellation: ProjectScanCancellation?
     ) -> MappedScanOutcome {
         let count = bytes.count
         let needleLength = patternBytes.count
@@ -142,30 +167,34 @@ struct MappedFileScanner: Sendable {
         let maxStart = count - needleLength
 
         var matches: [SearchMatch] = []
-        var lineTracker = LineTracker(bytes: bytes)
+        var lineTracker = LineTracker(bytes: bytes, cancellation: cancellation)
         var pos = 0
         var truncated = false
 
+        var checkpoint = 0
         while pos <= maxStart {
+            if pos >= checkpoint {
+                guard cancellation?.isCancelled != true else { return skipped }
+                checkpoint = min(maxStart + 1, pos + scanChunkBytes)
+            }
             if isCaseSensitive {
-                let remaining = maxStart - pos + 1
-                guard let hit = memchr(baseAddress.advanced(by: pos), Int32(firstByte), remaining) else {
-                    break
+                guard let hit = memchr(baseAddress.advanced(by: pos), Int32(firstByte), checkpoint - pos) else {
+                    pos = checkpoint
+                    continue
                 }
                 pos = baseAddress.distance(to: hit.assumingMemoryBound(to: UInt8.self))
             } else {
-                while pos <= maxStart && asciiLower(bytes[pos]) != firstByte {
+                while pos < checkpoint && asciiLower(bytes[pos]) != firstByte {
                     pos += 1
                 }
-                if pos > maxStart {
-                    break
-                }
+                if pos == checkpoint { continue }
             }
 
             var matched = true
             var j = 1
             if isCaseSensitive {
                 while j < needleLength {
+                    if j.isMultiple(of: scanChunkBytes), cancellation?.isCancelled == true { return skipped }
                     if bytes[pos + j] != needle[j] {
                         matched = false
                         break
@@ -174,6 +203,7 @@ struct MappedFileScanner: Sendable {
                 }
             } else {
                 while j < needleLength {
+                    if j.isMultiple(of: scanChunkBytes), cancellation?.isCancelled == true { return skipped }
                     if asciiLower(bytes[pos + j]) != needle[j] {
                         matched = false
                         break
@@ -191,13 +221,9 @@ struct MappedFileScanner: Sendable {
                     truncated = true
                     break
                 }
-                matches.append(
-                    lineTracker.makeMatch(
-                        file: file,
-                        matchStart: pos,
-                        matchEnd: matchEnd
-                    )
-                )
+                guard let match = lineTracker.makeMatch(file: file, matchStart: pos, matchEnd: matchEnd)
+                else { return skipped }
+                matches.append(match)
                 pos = matchEnd
             } else {
                 pos += 1
@@ -211,18 +237,20 @@ struct MappedFileScanner: Sendable {
         file: FileNode,
         bytes: UnsafeBufferPointer<UInt8>,
         query: ProjectSearchQuery,
-        matchLimit: Int
+        matchLimit: Int,
+        cancellation: ProjectScanCancellation?
     ) -> MappedScanOutcome {
         guard let content = String(bytes: bytes, encoding: .utf8) else {
             return MappedScanOutcome(matches: [], wasSearched: true, isTruncated: false)
         }
 
         var matches: [SearchMatch] = []
-        var lineTracker = LineTracker(bytes: bytes)
+        var lineTracker = LineTracker(bytes: bytes, cancellation: cancellation)
         var searchStart = content.startIndex
         var truncated = false
 
         while searchStart < content.endIndex,
+              cancellation?.isCancelled != true,
               let range = content.range(
                   of: query.pattern,
                   options: [.caseInsensitive],
@@ -236,13 +264,9 @@ struct MappedFileScanner: Sendable {
                     truncated = true
                     break
                 }
-                matches.append(
-                    lineTracker.makeMatch(
-                        file: file,
-                        matchStart: matchStart,
-                        matchEnd: matchEnd
-                    )
-                )
+                guard let match = lineTracker.makeMatch(file: file, matchStart: matchStart, matchEnd: matchEnd)
+                else { return skipped }
+                matches.append(match)
                 searchStart = range.upperBound > range.lowerBound
                     ? range.upperBound
                     : content.unicodeScalars.index(after: range.lowerBound)
@@ -258,7 +282,8 @@ struct MappedFileScanner: Sendable {
         file: FileNode,
         bytes: UnsafeBufferPointer<UInt8>,
         query: ProjectSearchQuery,
-        matchLimit: Int
+        matchLimit: Int,
+        cancellation: ProjectScanCancellation?
     ) -> MappedScanOutcome {
         guard let content = String(bytes: bytes, encoding: .utf8),
               let regex = try? compileRegex(pattern: query.pattern, isCaseSensitive: query.isCaseSensitive) else {
@@ -266,7 +291,7 @@ struct MappedFileScanner: Sendable {
         }
 
         var matches: [SearchMatch] = []
-        var lineTracker = LineTracker(bytes: bytes)
+        var lineTracker = LineTracker(bytes: bytes, cancellation: cancellation)
         var truncated = false
         var previousIndex = content.utf8.startIndex
         var previousOffset = 0
@@ -274,6 +299,7 @@ struct MappedFileScanner: Sendable {
         // The replacement callback iterates the original subject and lets us stop at the match cap.
         do {
             _ = try content.replacing(regex) { match -> String in
+                try cancellation?.check()
                 let range = match.range
                 let matchStart = previousOffset + content.utf8.distance(from: previousIndex, to: range.lowerBound)
                 let matchEnd = matchStart + content.utf8.distance(from: range.lowerBound, to: range.upperBound)
@@ -284,7 +310,8 @@ struct MappedFileScanner: Sendable {
                     return ""
                 }
                 guard matches.count < matchLimit else { throw MatchLimitReached() }
-                var result = lineTracker.makeMatch(file: file, matchStart: matchStart, matchEnd: matchEnd)
+                guard var result = lineTracker.makeMatch(file: file, matchStart: matchStart, matchEnd: matchEnd)
+                else { throw CancellationError() }
                 result.captures = match.output.map { capture in
                     let byteRange = capture.range.map { range in
                         let start = matchStart + content.utf8.distance(from: match.range.lowerBound, to: range.lowerBound)
@@ -316,6 +343,8 @@ struct MappedFileScanner: Sendable {
 
     private struct LineTracker {
         let bytes: UnsafeBufferPointer<UInt8>
+        let cancellation: ProjectScanCancellation?
+        private var column = 1
         private var scannedOffset: Int = 0
         private var lineNumber: Int = 1
         private var lineStart: Int = 0
@@ -323,19 +352,24 @@ struct MappedFileScanner: Sendable {
         private var cachedLineEnd: Int = -1
         private var cachedPreview: String = ""
 
-        init(bytes: UnsafeBufferPointer<UInt8>) {
+        init(bytes: UnsafeBufferPointer<UInt8>, cancellation: ProjectScanCancellation?) {
             self.bytes = bytes
+            self.cancellation = cancellation
         }
 
         mutating func makeMatch(
             file: FileNode,
             matchStart: Int,
             matchEnd: Int
-        ) -> SearchMatch {
+        ) -> SearchMatch? {
             while scannedOffset < matchStart {
+                if scannedOffset.isMultiple(of: scanChunkBytes), cancellation?.isCancelled == true { return nil }
                 if bytes[scannedOffset] == 0x0A {
                     lineNumber += 1
                     lineStart = scannedOffset + 1
+                    column = 1
+                } else if bytes[scannedOffset] & 0xC0 != 0x80 {
+                    column += 1
                 }
                 scannedOffset += 1
             }
@@ -348,6 +382,7 @@ struct MappedFileScanner: Sendable {
             } else {
                 var end = matchStart
                 while end < bytes.count && bytes[end] != 0x0A {
+                    if end.isMultiple(of: scanChunkBytes), cancellation?.isCancelled == true { return nil }
                     end += 1
                 }
                 let trimmedEnd = (end > lineStart && bytes[end - 1] == 0x0D) ? (end - 1) : end
@@ -358,7 +393,6 @@ struct MappedFileScanner: Sendable {
                 cachedPreview = preview
             }
 
-            let column = utf8ScalarCount(bytes, from: lineStart, to: matchStart) + 1
             return SearchMatch(
                 fileURL: file.url,
                 relativePath: file.relativePath,
@@ -380,18 +414,6 @@ struct MappedFileScanner: Sendable {
     @inline(__always)
     private static func isUTF8ScalarBoundary(_ bytes: UnsafeBufferPointer<UInt8>, at offset: Int) -> Bool {
         offset == 0 || offset == bytes.count || (bytes[offset] & 0xC0) != 0x80
-    }
-
-    private static func utf8ScalarCount(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Int {
-        var count = 0
-        var i = start
-        while i < end {
-            if (bytes[i] & 0xC0) != 0x80 {
-                count += 1
-            }
-            i += 1
-        }
-        return count
     }
 
     private static func isWholeWordBoundary(
