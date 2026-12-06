@@ -45,6 +45,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         (.never, "Never Restore"),
     ]
 
+    private static let wordWrapModes: [(mode: WordWrapMode, title: String)] = [
+        (.off, "Off"),
+        (.viewport, "Viewport Width"),
+        (.column, "Wrap at Column"),
+    ]
+
     public let configFileURL: URL
     public let themesDirectory: URL
     public private(set) var currentConfig: AxiomConfig
@@ -60,6 +66,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let fontSizeField: NSTextField
     public let fontSizeStepper: NSStepper
     public let tabWidthPopUp: NSPopUpButton
+    public let wordWrapPopUp: NSPopUpButton
+    public let wordWrapColumnField: NSTextField
     public let insertSpacesCheckbox: NSButton
     public let showLineNumbersCheckbox: NSButton
     public let showInlayHintsCheckbox: NSButton
@@ -107,6 +115,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.fontSizeField = NSTextField(string: "")
         self.fontSizeStepper = NSStepper()
         self.tabWidthPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        self.wordWrapPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        self.wordWrapColumnField = NSTextField(string: "")
         self.insertSpacesCheckbox = NSButton(checkboxWithTitle: "Insert spaces instead of tabs", target: nil, action: nil)
         self.showLineNumbersCheckbox = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
         self.showInlayHintsCheckbox = NSButton(checkboxWithTitle: "Show inlay hints", target: nil, action: nil)
@@ -311,6 +321,20 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         tabWidthPopUp.target = self
         tabWidthPopUp.action = #selector(tabWidthChanged(_:))
 
+        wordWrapPopUp.removeAllItems()
+        for entry in Self.wordWrapModes {
+            wordWrapPopUp.addItem(withTitle: entry.title)
+            wordWrapPopUp.lastItem?.representedObject = entry.mode.rawValue
+        }
+        wordWrapPopUp.target = self
+        wordWrapPopUp.action = #selector(wordWrapChanged(_:))
+
+        wordWrapColumnField.placeholderString = "80"
+        wordWrapColumnField.alignment = .right
+        wordWrapColumnField.delegate = self
+        wordWrapColumnField.target = self
+        wordWrapColumnField.action = #selector(textFieldCommitted(_:))
+
         insertSpacesCheckbox.target = self
         insertSpacesCheckbox.action = #selector(checkboxChanged(_:))
 
@@ -450,16 +474,24 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         fontFamilyField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
         fontSizeField.widthAnchor.constraint(equalToConstant: 64).isActive = true
         tabWidthPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        wordWrapPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        wordWrapColumnField.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
         let fontSizeStack = NSStackView(views: [fontSizeField, fontSizeStepper])
         fontSizeStack.orientation = .horizontal
         fontSizeStack.alignment = .centerY
         fontSizeStack.spacing = 6
 
+        let wordWrapStack = NSStackView(views: [wordWrapPopUp, wordWrapColumnField])
+        wordWrapStack.orientation = .horizontal
+        wordWrapStack.alignment = .centerY
+        wordWrapStack.spacing = 8
+
         return makeSettingsGrid(rows: [
             [makeLabel("Font Family:"), fontFamilyField],
             [makeLabel("Font Size:"), fontSizeStack],
             [makeLabel("Tab Width:"), tabWidthPopUp],
+            [makeLabel("Word Wrap:"), wordWrapStack],
             [makeLabel("Options:"), insertSpacesCheckbox],
             [NSGridCell.emptyContentView, showLineNumbersCheckbox],
             [NSGridCell.emptyContentView, showInlayHintsCheckbox],
@@ -570,6 +602,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         }
         tabWidthPopUp.selectItem(withTag: config.tabWidth)
 
+        if let wrapIndex = Self.wordWrapModes.firstIndex(where: { $0.mode == config.wordWrap }) {
+            wordWrapPopUp.selectItem(at: wrapIndex)
+        }
+        wordWrapColumnField.stringValue = "\(config.wordWrapColumn)"
+        wordWrapColumnField.isEnabled = config.wordWrap == .column
+
         insertSpacesCheckbox.state = config.insertSpaces ? .on : .off
         showLineNumbersCheckbox.state = config.showLineNumbers ? .on : .off
         showInlayHintsCheckbox.state = config.showInlayHints ? .on : .off
@@ -631,6 +669,11 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             field.stringValue = Self.formatFontSize(clamped)
             fontSizeStepper.doubleValue = clamped
             applyUserMutation { $0.fontSize = clamped }
+        } else if field === wordWrapColumnField {
+            let parsed = Int(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? currentConfig.wordWrapColumn
+            let clamped = min(max(parsed, 1), 500)
+            field.stringValue = "\(clamped)"
+            applyUserMutation { $0.wordWrapColumn = clamped }
         } else if field === terminalShellField {
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolved: String? = trimmed.isEmpty ? nil : trimmed
@@ -705,6 +748,16 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     @objc private func tabWidthChanged(_ sender: NSPopUpButton) {
         guard let tag = sender.selectedItem?.tag, tag > 0 else { return }
         applyUserMutation { $0.tabWidth = tag }
+    }
+
+    @objc private func wordWrapChanged(_ sender: NSPopUpButton) {
+        guard let rawValue = sender.selectedItem?.representedObject as? String,
+              let mode = WordWrapMode(rawValue: rawValue)
+        else {
+            return
+        }
+        wordWrapColumnField.isEnabled = mode == .column
+        applyUserMutation { $0.wordWrap = mode }
     }
 
     @objc private func checkboxChanged(_ sender: NSButton) {
