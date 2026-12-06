@@ -1,4 +1,5 @@
-import AxiomFS
+@testable import AxiomFS
+import Darwin
 import Foundation
 import XCTest
 
@@ -260,4 +261,127 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(cappedReport.fileResults.map(\.relativePath), ["small.txt"])
         XCTAssertEqual(cappedReport.totalMatchCount, 2)
     }
+    func testRegexAnchorsUseOriginalFileAndLineBoundaries() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "anchors.txt"
+        try writeFile("aaa", at: root, relativePath: path)
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let startOfLine = ProjectSearchQuery(pattern: "^a", isRegex: true)
+        let report = try ProjectSearcher.search(query: startOfLine, in: index)
+        XCTAssertEqual(report.fileResults.first?.matches.map(\.matchByteRange), [0..<1])
+        XCTAssertEqual(try ProjectSearcher.replaceAll(in: report, replacement: "X").replacementCount, 1)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: path), encoding: .utf8), "Xaa")
+
+        try writeFile("aaa\r\nbaa\naaa", at: root, relativePath: path)
+        let anchorCases: [(String, [Range<Int>])] = [
+            ("^a", [0..<1, 9..<10]),
+            ("a$", [2..<3, 7..<8, 11..<12]),
+            (#"\Aa"#, [0..<1]),
+            (#"a\z"#, [11..<12]),
+        ]
+        for (pattern, expected) in anchorCases {
+            let report = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: pattern, isRegex: true), in: index)
+            XCTAssertEqual(report.fileResults.first?.matches.map(\.matchByteRange), expected, pattern)
+        }
+    }
+
+    func testRegexSearchAndReplaceSupportEmptyFiles() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("", at: root, relativePath: "empty.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let literal = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "x"), in: index)
+        XCTAssertEqual(literal.searchedFileCount, 1)
+        XCTAssertEqual(literal.totalMatchCount, 0)
+
+        let regex = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "^$", isRegex: true), in: index)
+        XCTAssertEqual(regex.totalMatchCount, 1)
+        XCTAssertEqual(regex.fileResults.first?.matches.first?.matchByteRange, 0..<0)
+        XCTAssertEqual(try ProjectSearcher.replaceAll(in: regex, replacement: "filled").replacementCount, 1)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "empty.txt"), encoding: .utf8), "filled")
+    }
+
+    func testCaseEquivalentASCIIAndUnicodeQueriesUseTheSameRanges() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("k K", at: root, relativePath: "unicode.txt")
+        try writeFile("k K", at: root, relativePath: "ascii.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let ascii = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "k"), in: index)
+        let unicode = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "K"), in: index)
+        let expected = [[0..<1, 2..<3], [0..<1, 2..<5]]
+        for report in [ascii, unicode] {
+            XCTAssertEqual(report.fileResults.map { $0.matches.map(\.matchByteRange) }, expected)
+        }
+    }
+
+    func testReplaceUsesTheConfirmedCappedResultsEvenWhenAnotherFileWins() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("hit A", at: root, relativePath: "a.txt")
+        try writeFile("hit B", at: root, relativePath: "b.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let a = try XCTUnwrap(index.allFiles.first)
+        let b = try XCTUnwrap(index.allFiles.last)
+        let query = ProjectSearchQuery(pattern: "hit", maxTotalMatches: 1)
+
+        func reportWithWinningFile(_ winner: FileNode) throws -> ProjectSearchReport {
+            let snapshotIndex = ProjectIndex(rootURL: root, rootNode: index.rootNode, allFiles: [winner])
+            return try ProjectSearcher.search(query: query, in: snapshotIndex)
+        }
+
+        let confirmed = try reportWithWinningFile(a)
+        let later = try reportWithWinningFile(b)
+        XCTAssertEqual(confirmed.fileResults.map(\.relativePath), ["a.txt"])
+        XCTAssertEqual(later.fileResults.map(\.relativePath), ["b.txt"])
+        XCTAssertEqual(try ProjectSearcher.replaceAll(in: confirmed, replacement: "changed").replacementCount, 1)
+        XCTAssertEqual(try String(contentsOf: a.url, encoding: .utf8), "changed A")
+        XCTAssertEqual(try String(contentsOf: b.url, encoding: .utf8), "hit B")
+    }
+
+    func testReplaceRejectsStaleSnapshotEvenWhenMatchRangesAreStillValid() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("hit A", at: root, relativePath: "a.txt")
+        try writeFile("hit B", at: root, relativePath: "b.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let report = try ProjectSearcher.search(query: ProjectSearchQuery(pattern: "hit"), in: index)
+        try writeFile("hit C", at: root, relativePath: "b.txt")
+
+        XCTAssertThrowsError(try ProjectSearcher.replaceAll(in: report, replacement: "changed")) {
+            XCTAssertEqual($0 as? ProjectReplaceError, .staleResult("b.txt"))
+        }
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "a.txt"), encoding: .utf8), "hit A")
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "b.txt"), encoding: .utf8), "hit C")
+    }
+
+    func testShortReadUsesOnlyTheBytesActuallyRead() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pageSize = Int(getpagesize())
+        let firstPage = "hit " + String(repeating: "x", count: pageSize - 4)
+        try writeFile(firstPage + firstPage, at: root, relativePath: "shrinking.txt")
+        try writeFile("hit", at: root, relativePath: "other.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let shrinking = try XCTUnwrap(index.allFiles.first { $0.name == "shrinking.txt" })
+        let other = try XCTUnwrap(index.allFiles.first { $0.name == "other.txt" })
+        let query = ProjectSearchQuery(pattern: "hit")
+        var readOffsets: [Int] = []
+        let outcome = MappedFileScanner.scan(file: shrinking, query: query) { fd, buffer, offset in
+            readOffsets.append(offset)
+            if offset == 0 {
+                XCTAssertEqual(buffer.count, 2 * pageSize)
+                let handle = try FileHandle(forWritingTo: shrinking.url)
+                defer { try? handle.close() }
+                try handle.truncate(atOffset: UInt64(pageSize))
+            }
+            return try MappedFileScanner.readChunk(fd: fd, buffer: buffer, offset: offset)
+        }
+        XCTAssertEqual(readOffsets, [0, pageSize])
+        XCTAssertTrue(outcome.wasSearched)
+        XCTAssertEqual(outcome.matches.map(\.matchByteRange), [0..<3])
+        XCTAssertEqual(MappedFileScanner.scan(file: other, query: query).matches.map(\.matchByteRange), [0..<3])
+    }
+
 }
