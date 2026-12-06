@@ -519,6 +519,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             searchMatchRanges: searchMatchRanges,
             activeSearchMatchRange: activeSearchMatchRange,
             bracketMatch: bracketMatch,
+            fontLigatures: controller.config.fontLigatures,
+            syntaxFontStyles: controller.config.syntaxFontStyles,
             to: drawable
         )
     }
