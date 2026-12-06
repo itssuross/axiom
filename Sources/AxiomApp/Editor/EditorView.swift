@@ -61,6 +61,89 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public let controller: EditorController
     var commandRegistry: CommandRegistry?
+    private struct IntelligenceDocument: Equatable {
+        let url: URL
+        let version: Int
+        let manager: ObjectIdentifier
+        let generation: UInt64
+        let showHints: Bool
+        let showSemanticTokens: Bool
+    }
+
+    weak var intelligenceWorkspace: WorkspaceController?
+    var onSignatureInput: ((String) -> Void)?
+    private var intelligenceDocument: IntelligenceDocument?
+    private var intelligenceRange: Range<Int>?
+    private var intelligenceTask: Task<Void, Never>?
+    private var semanticTokens: [Int: [SyntaxToken]] = [:]
+    private var hasFullSemanticTokens = false
+
+    private func refreshIntelligence() {
+        let config = controller.config
+        guard let workspace = intelligenceWorkspace, let url = controller.fileURL?.standardizedFileURL,
+              let version = workspace.documentVersion(for: url),
+              config.showInlayHints || config.semanticHighlighting else {
+            intelligenceTask?.cancel()
+            intelligenceDocument = nil
+            intelligenceRange = nil
+            viewport.inlayHints = [:]
+            semanticTokens = [:]
+            return
+        }
+        let document = IntelligenceDocument(
+            url: url, version: version, manager: ObjectIdentifier(workspace.lspManager),
+            generation: workspace.intelligenceGeneration, showHints: config.showInlayHints,
+            showSemanticTokens: config.semanticHighlighting
+        )
+        let rope = controller.document.rope
+        let lines = viewport.visibleLineRange(lineCount: rope.lineCount)
+        if document != intelligenceDocument {
+            intelligenceDocument = document
+            intelligenceRange = nil
+            viewport.inlayHints = [:]
+            semanticTokens = [:]
+            hasFullSemanticTokens = false
+        }
+        guard !lines.isEmpty, lines != intelligenceRange else { return }
+        intelligenceRange = lines
+        intelligenceTask?.cancel()
+        let range = LSPRange(
+            start: LSPPosition(line: lines.lowerBound, character: 0),
+            end: LSPPosition(line: lines.upperBound - 1, character: rope.utf16Location(
+                forByteOffset: rope.byteOffset(atLine: lines.upperBound - 1, utf16Column: .max)
+            ).column)
+        )
+        let fetchTokens = document.showSemanticTokens && !hasFullSemanticTokens
+        intelligenceTask = Task { [weak self, weak workspace] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let workspace,
+                  let manager = await workspace.synchronizedLSP(for: url, version: version) else { return }
+            async let hints = document.showHints ? manager.inlayHints(for: url, version: version, range: range) : []
+            async let semantic = fetchTokens
+                ? manager.semanticTokens(for: url, version: version, range: range, rope: rope) : nil
+            let (newHints, newTokens) = await (hints, semantic)
+            guard let self, !Task.isCancelled, self.intelligenceDocument == document,
+                  self.intelligenceRange == lines, workspace.documentVersion(for: url) == version,
+                  workspace.intelligenceGeneration == document.generation,
+                  self.controller.document.rope.sharesStorage(with: rope) else { return }
+            let grouped = Dictionary(grouping: newHints.filter {
+                lines.contains($0.position.line) && $0.position.character >= 0
+            }, by: { $0.position.line })
+            self.viewport.inlayHints = grouped.mapValues {
+                $0.enumerated().sorted { lhs, rhs in
+                    let left = lhs.element.position.character
+                    let right = rhs.element.position.character
+                    return left == right ? lhs.offset < rhs.offset : left < right
+                }.map(\.element)
+            }
+            if let newTokens {
+                self.semanticTokens = newTokens.tokens
+                self.hasFullSemanticTokens = newTokens.isFull
+            }
+            self.requestRender()
+        }
+    }
+
     public private(set) var viewport: EditorViewport
     public var bottomContentInset: CGFloat = 6.0 {
         didSet {
@@ -340,6 +423,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func requestRender(immediatePresentation: Bool) {
+        refreshIntelligence()
         pendingCursorBlinkOnly = false
         if immediatePresentation {
             preferImmediatePresentation = true
@@ -436,11 +520,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func caretViewRect(at point: TextPoint, in rope: Rope) -> NSRect {
-        let visualCol = viewport.visualColumn(
-            in: rope.line(at: point.line),
-            utf8Offset: point.utf8Column,
-            tabWidth: controller.document.tabWidth
-        )
+        let visualCol = viewport.visualColumn(at: point, in: rope, tabWidth: controller.document.tabWidth)
         let vpRect = viewport.screenRect(
             forLine: point.line,
             columnRange: visualCol..<(visualCol + 1),
@@ -577,7 +657,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let newMetrics = FontMetrics(config: controller.config, backingScaleFactor: scale)
         renderer?.updateMetrics(newMetrics)
         let lineCount = controller.document.rope.lineCount
-        let updated = EditorViewport(
+        var updated = EditorViewport(
             viewportSize: bounds.size,
             scrollOffset: viewport.scrollOffset,
             metrics: newMetrics,
@@ -585,6 +665,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             highlightCurrentLine: controller.config.highlightCurrentLine,
             bottomPadding: bottomContentInset
         )
+        updated.inlayHints = viewport.inlayHints
         viewport = updated
         let columns = maxLineColumns()
         syncBottomPadding(maxColumns: columns, lineCount: lineCount)
@@ -693,6 +774,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             theme: controller.theme,
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
+            semanticTokens: semanticTokens,
             diagnosticIndex: diagnosticIndex,
             gitLineStatuses: gitLineStatuses,
             searchMatchRanges: searchMatchRanges,
@@ -911,7 +993,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         guard !lineDiagnostics.isEmpty else { return nil }
 
         let lineText = rope.line(at: line)
-        let lineColumns = viewport.visualColumn(in: lineText, tabWidth: controller.document.tabWidth)
+        let lineColumns = viewport.visualColumn(
+            at: TextPoint(line: line, utf8Column: lineText.utf8.count),
+            in: rope, tabWidth: controller.document.tabWidth
+        )
         guard let layout = FrameInstanceBuilder.inlineDiagnosticLayout(
             for: lineDiagnostics,
             line: line,
@@ -1262,6 +1347,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 ensurePrimaryCaretVisible()
                 resetCursorBlink()
                 onSelectionChanged?()
+                onSignatureInput?(text)
                 requestRender(immediatePresentation: true)
                 return
             }
@@ -1271,6 +1357,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 controller.notifyStateChanged()
                 onTextEdited?()
                 onSelectionChanged?()
+                onSignatureInput?(text)
                 requestRender(immediatePresentation: true)
                 return
             }
@@ -1284,6 +1371,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         onSelectionChanged?()
         requestRender(immediatePresentation: true)
 
+        onSignatureInput?(text)
         if text == "." {
             onRequestCompletion?()
         } else if text == ":" {
