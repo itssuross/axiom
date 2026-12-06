@@ -1,4 +1,5 @@
-import AxiomFS
+@testable import AxiomFS
+import Dispatch
 import Foundation
 import Synchronization
 import XCTest
@@ -208,4 +209,78 @@ final class AxiomFSTests: XCTestCase {
         wait(for: [expectation], timeout: 5.0)
         watcher.stop()
     }
+    func testCRLFGitignoreRulesAndDoubleStarPathComponents() {
+        let matcher = GitignoreMatcher(content: "*.o\r\n*.tmp\r\na/x**y\r\nb/**/y\r\n")
+        for path in ["a.o", "a.tmp", "a/x123y", "b/y", "b/x/sub/y"] {
+            XCTAssertTrue(matcher.isIgnored(relativePath: path, isDirectory: false), path)
+        }
+        XCTAssertFalse(matcher.isIgnored(relativePath: "a/x/sub/y", isDirectory: false))
+    }
+
+    func testWatcherSerializesOverlappingStartStopAndStreamGenerations() {
+        let lifecycle = WatchStreamLifecycle<Int>()
+        let events = Mutex<[String]>([])
+        let configuring = DispatchSemaphore(value: 0)
+        let finishConfiguring = DispatchSemaphore(value: 0)
+        let stopping = DispatchSemaphore(value: 0)
+        let overlap = DispatchGroup()
+        let queue = DispatchQueue.global()
+
+        let dispose: @Sendable (Int, Bool) -> Void = { id, started in
+            events.withLock { log in
+                if started { log.append("stop \(id)") }
+                log.append(contentsOf: ["invalidate \(id)", "release \(id)"])
+            }
+        }
+
+        queue.async(group: overlap) {
+            lifecycle.start(
+                create: {
+                    events.withLock { $0.append("create 1") }
+                    return 1
+                },
+                configure: { _ in
+                    events.withLock { $0.append("configure 1") }
+                    configuring.signal()
+                    if finishConfiguring.wait(timeout: .now() + 5) == .timedOut {
+                        events.withLock { $0.append("configure timed out") }
+                    }
+                },
+                start: { _ in
+                    events.withLock { $0.append("start 1") }
+                    return true
+                },
+                dispose: dispose
+            )
+        }
+        XCTAssertEqual(configuring.wait(timeout: .now() + 5), .success)
+        queue.async(group: overlap) {
+            stopping.signal()
+            lifecycle.stop(dispose: dispose)
+        }
+        XCTAssertEqual(stopping.wait(timeout: .now() + 5), .success)
+        finishConfiguring.signal()
+        XCTAssertEqual(overlap.wait(timeout: .now() + 5), .success)
+
+        lifecycle.start(
+            create: {
+                events.withLock { $0.append("create 2") }
+                return 2
+            },
+            configure: { _ in events.withLock { $0.append("configure 2") } },
+            start: { _ in
+                events.withLock { $0.append("start 2") }
+                return true
+            },
+            dispose: dispose
+        )
+        XCTAssertEqual(events.withLock { $0.last }, "start 2")
+        lifecycle.stop(dispose: dispose)
+        lifecycle.stop(dispose: dispose)
+        XCTAssertEqual(events.withLock { $0 }, [
+            "create 1", "configure 1", "start 1", "stop 1", "invalidate 1", "release 1",
+            "create 2", "configure 2", "start 2", "stop 2", "invalidate 2", "release 2",
+        ])
+    }
+
 }
