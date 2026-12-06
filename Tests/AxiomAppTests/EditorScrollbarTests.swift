@@ -10,6 +10,7 @@ final class EditorScrollbarTests: XCTestCase {
         controller.document.insertText(String(repeating: "line\n", count: 1_999) + longLine)
         let editor = EditorView(controller: controller, frame: NSRect(x: 0, y: 0, width: 420, height: 220))
         let window = NSWindow(contentRect: editor.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = editor
         defer { window.close() }
         editor.layoutSubtreeIfNeeded()
@@ -34,13 +35,22 @@ final class EditorScrollbarTests: XCTestCase {
         XCTAssertTrue(horizontal.sendAction(horizontal.action, to: horizontal.target))
         XCTAssertEqual(editor.viewport.scrollOffset.x, maxX * 0.4, accuracy: 0.01)
 
+        let verticalKnob = vertical.rect(for: .knob)
+        let verticalTrack = vertical.rect(for: .knobSlot)
+        let grab = vertical.convert(NSPoint(x: verticalKnob.midX, y: verticalKnob.midY), to: nil)
+        let destination = vertical.convert(
+            NSPoint(x: verticalKnob.midX, y: vertical.isFlipped ? verticalTrack.maxY : verticalTrack.minY), to: nil
+        )
+        vertical.mouseDown(with: try mouse(.leftMouseDown, at: grab, window: window))
+        vertical.mouseDragged(with: try mouse(.leftMouseDragged, at: destination, window: window))
+        vertical.mouseUp(with: try mouse(.leftMouseUp, at: destination, window: window))
+        XCTAssertEqual(editor.viewport.scrollOffset.y, maxY, accuracy: 0.01)
+
         let track = horizontal.rect(for: .knobSlot)
         XCTAssertGreaterThan(track.width, 0)
         let click = horizontal.convert(NSPoint(x: track.maxX - 1, y: track.midY), to: nil)
-        horizontal.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )))
+        horizontal.mouseDown(with: try mouse(.leftMouseDown, at: click, window: window))
+        horizontal.mouseUp(with: try mouse(.leftMouseUp, at: click, window: window))
         XCTAssertEqual(editor.viewport.scrollOffset.x, maxX, accuracy: 0.01)
 
         controller.document = .init(text: "short")
@@ -49,5 +59,12 @@ final class EditorScrollbarTests: XCTestCase {
         XCTAssertTrue(vertical.isHidden)
         XCTAssertTrue(horizontal.isHidden)
         XCTAssertEqual(editor.viewport.scrollOffset, .zero)
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
     }
 }
