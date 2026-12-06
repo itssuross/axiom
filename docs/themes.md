@@ -1,26 +1,32 @@
 # Themes
 
-Axiom ships with two built-in themes and supports custom TOML theme files loaded from `~/.config/axiom/themes/`. Theme files are watched on disk and reload automatically when saved.
+Axiom ships with two built-in palettes and loads custom TOML themes from `~/.config/axiom/themes/`. Saving a theme or `config.toml` updates open editor panes, terminal views, and workspace chrome without a restart.
 
 ## Built-in Themes
 
 - `axiom-dark` (default): Dark palette designed for low glare.
 - `axiom-light`: Light palette for bright environments.
 
-Choose **Toggle Theme** in the **View** menu or in the Command Palette (`Cmd+Shift+P`) to switch between dark and light. To assign a shortcut, bind `"view.toggleTheme"` in `~/.config/axiom/keymap.toml`.
+Choose **Toggle Theme** in the **View** menu or in the Command Palette (`Cmd+Shift+P`) to switch the current workspace to the other built-in palette for the session. To assign a shortcut, bind `"view.toggleTheme"` in `~/.config/axiom/keymap.toml`.
 
-To choose a theme in your configuration, set `appearance.theme` in `~/.config/axiom/config.toml`.
+To follow the macOS appearance, choose `auto` in **Settings > Appearance > Theme** or set it in `~/.config/axiom/config.toml`.
 
 ```toml
 [appearance]
-theme = "axiom-dark"
+theme = "auto"
+light_theme = "axiom-light"
+dark_theme = "axiom-dark"
 ```
+
+Set either appearance-specific key to a custom theme name to use it automatically. If you omit `theme` and supply either key, Axiom also follows macOS. Set `theme` to a built-in or custom name to keep that palette regardless of macOS appearance.
 
 ## Custom Themes
 
 Create a TOML file at `~/.config/axiom/themes/<name>.toml` and set `appearance.theme = "<name>"` in `config.toml`.
 
-All color values use `#RRGGBB` or `#RRGGBBAA` hex strings. Any omitted key inherits from `axiom-dark` when `theme.is_dark = true` (default) or from `axiom-light` when `theme.is_dark = false`.
+All color values use `#RRGGBB` or `#RRGGBBAA` hex strings. Missing or invalid color values inherit from `axiom-dark` when `theme.is_dark = true` (default) or from `axiom-light` when `theme.is_dark = false`. If an entire theme file is missing or its TOML cannot be parsed, automatic mode uses the built-in palette for the current system appearance. Explicit theme selection falls back to `axiom-dark`.
+
+Use `colors.ui_accent` to style selected sidebar buttons, tabs, and find options. It defaults to the cursor color. `colors.chrome_tint` tints the Liquid Glass surfaces in the sidebar, tab bar, Find and Replace, status bar, palettes, and popovers. Omit it for a subtle tint based on the editor background. Axiom uses opaque editor and terminal backgrounds even if their color strings specify an alpha channel.
 
 ### Complete Theme Schema
 
@@ -39,6 +45,8 @@ active_line_number = "#C7D0E0"
 current_line_highlight = "#1C2029"
 selection = "#2B4C7E8C"
 cursor = "#58A6FF"
+ui_accent = "#77B7FF"
+chrome_tint = "#30456840"
 search_match = "#E3B34147"
 active_search_match = "#F0883E8C"
 bracket_match = "#58A6FF4D"
@@ -88,7 +96,7 @@ A syntax entry can use a color string or a table with optional `color`, `bold`, 
 
 ### Table Reference
 
-- `[theme]`: `name` (display name) and `is_dark` (boolean, selects the fallback base palette and macOS window appearance).
-- `[colors]`: Editor viewport, gutter, selection, cursor, search highlights, bracket match, diagnostic underlines, and Git diff gutter bar colors.
-- `[syntax]`: Token colors for all `AxiomSyntax` token kinds, including ARM64 assembly tokens (`register`, `instruction`, `label`).
-- `[terminal]`: Terminal background, foreground, and the 16-color ANSI palette (`ansi_0` through `ansi_15`). 256-color and 24-bit truecolor escape sequences render directly.
+- `[theme]` defines the display name and appearance. The filename supplies the display name when `name` is omitted. `is_dark` selects the base palette and window appearance.
+- `[colors]` controls the editor, gutter, selection, cursor, search highlights, bracket match, diagnostic underlines, Git gutter bars, and workspace chrome.
+- `[syntax]` sets token colors for all `AxiomSyntax` token kinds, including ARM64 assembly tokens (`register`, `instruction`, `label`).
+- `[terminal]` sets the background, foreground, and the 16-color ANSI palette (`ansi_0` through `ansi_15`). 256-color and 24-bit truecolor escape sequences render directly.
