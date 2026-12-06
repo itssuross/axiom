@@ -31,6 +31,7 @@ public final class MetalTerminalRenderer {
     public private(set) var lastPipelineSwitchCount: Int = 0
     public private(set) var lastReusedRowCount: Int = 0
     public private(set) var lastRebuiltRowCount: Int = 0
+    public private(set) var lastCPUEncodeDurationSeconds: Double = 0
     public private(set) var lastGPUDurationSeconds: Double = 0
 
     public convenience init(device: MTLDevice, metrics: FontMetrics = FontMetrics()) throws {
@@ -175,7 +176,8 @@ public final class MetalTerminalRenderer {
         viewportSize: CGSize,
         backingScaleFactor: CGFloat = 2.0,
         showCursor: Bool = true,
-        selection: TerminalSelectionRange? = nil
+        selection: TerminalSelectionRange? = nil,
+        reusing reusableTarget: MTLTexture? = nil
     ) -> MTLTexture? {
         let clampedScale = max(1.0, backingScaleFactor)
         syncBackingScaleFactor(clampedScale)
@@ -183,18 +185,29 @@ public final class MetalTerminalRenderer {
         let pixelWidth = max(1, Int(round(viewportSize.width * clampedScale)))
         let pixelHeight = max(1, Int(round(viewportSize.height * clampedScale)))
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: pixelWidth,
-            height: pixelHeight,
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .shared
+        let targetTexture: MTLTexture
+        if let reusableTarget,
+           reusableTarget.width == pixelWidth,
+           reusableTarget.height == pixelHeight
+        {
+            targetTexture = reusableTarget
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: pixelWidth,
+                height: pixelHeight,
+                mipmapped: false
+            )
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .shared
+            guard let created = device.makeTexture(descriptor: descriptor) else {
+                return nil
+            }
+            targetTexture = created
+        }
 
-        guard let targetTexture = device.makeTexture(descriptor: descriptor),
-            let commandBuffer = context.commandQueue.makeCommandBuffer()
-        else {
+        let cpuStart = ContinuousClock.now
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
             return nil
         }
 
@@ -231,6 +244,8 @@ public final class MetalTerminalRenderer {
             semaphore.signal()
         }
         commandBuffer.commit()
+        let cpuElapsed = cpuStart.duration(to: .now)
+        lastCPUEncodeDurationSeconds = Self.seconds(from: cpuElapsed)
         glyphAtlas.recordRead(commandBuffer)
         commandBuffer.waitUntilCompleted()
         lastGPUDurationSeconds = max(0, commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
@@ -360,6 +375,11 @@ public final class MetalTerminalRenderer {
             result <<= 1
         }
         return result
+    }
+
+    private static func seconds(from duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) * 1e-18
     }
 
     private struct ViewportUniforms {
