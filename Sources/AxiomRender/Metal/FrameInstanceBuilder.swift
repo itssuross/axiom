@@ -478,8 +478,7 @@ public struct FrameInstanceBuilder {
         lineLayouts.reserveCapacity(visibleRange.count)
         var textGlyphs: [GlyphInstance] = []
 
-        for line in visibleRange {
-            let lineText = rope.line(at: line)
+        for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
             let lineTokens = syntaxTokens[line] ?? []
             var tokenIndex = 0
             let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
