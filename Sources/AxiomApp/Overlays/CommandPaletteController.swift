@@ -142,7 +142,6 @@ public final class CommandPaletteController: NSViewController,
     public func configure(commands: [IDECommandDescriptor], theme: EditorTheme = .axiomDark) {
         loadViewIfNeeded()
         allCommands = commands
-        currentTheme = theme
         applyTheme(theme)
 
         searchField.stringValue = ""
@@ -371,12 +370,13 @@ public final class CommandPaletteController: NSViewController,
         return cell
     }
 
-    private func applyTheme(_ theme: EditorTheme) {
+    func applyTheme(_ theme: EditorTheme) {
+        currentTheme = theme
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
         panel.appearance = appearance
         view.appearance = appearance
-        glassView.tintColor = Self.nsColor(theme.background)
+        glassView.applyChromeTheme(theme)
         dividerView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         emptyLabel.textColor = .secondaryLabelColor
         tableView.reloadData()
