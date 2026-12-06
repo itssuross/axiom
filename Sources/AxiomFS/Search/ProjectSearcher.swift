@@ -189,18 +189,28 @@ public struct ProjectSearcher: Sendable {
 
         for result in report.fileResults where !result.matches.isEmpty {
             if let original = matchesSnapshot(for: result, at: result.fileURL) {
-                var matchPreviews: [SearchMatchReplacementPreview] = []
-                matchPreviews.reserveCapacity(result.matches.count)
-
+                var expandedReplacements: [String] = []
+                expandedReplacements.reserveCapacity(result.matches.count)
+                var siblingsByLine: [Int: [(match: SearchMatch, replacement: String)]] = [:]
                 for match in result.matches {
                     let expanded = report.query.isRegex
                         ? expandRegexReplacement(
                             replacement, captures: match.captures, in: original, maxBytes: previewMatchBytes
                         )
                         : replacementPreview
+                    expandedReplacements.append(expanded)
+                    siblingsByLine[match.lineNumber, default: []].append((match, expanded))
+                }
+
+                var matchPreviews: [SearchMatchReplacementPreview] = []
+                matchPreviews.reserveCapacity(result.matches.count)
+
+                for (index, match) in result.matches.enumerated() {
+                    let expanded = expandedReplacements[index]
                     let (beforeLine, afterLine) = buildPreviewLines(
                         for: match,
                         replacementText: expanded,
+                        siblingMatches: siblingsByLine[match.lineNumber] ?? [(match, expanded)],
                         in: original
                     )
                     matchPreviews.append(
@@ -298,6 +308,7 @@ public struct ProjectSearcher: Sendable {
     private static func buildPreviewLines(
         for match: SearchMatch,
         replacementText: String,
+        siblingMatches: [(match: SearchMatch, replacement: String)],
         in data: Data
     ) -> (before: String, after: String) {
         let count = data.count
@@ -333,7 +344,36 @@ public struct ProjectSearcher: Sendable {
         let suffix = String(decoding: data[matchEnd..<end], as: UTF8.self) + (hasMoreSuffix ? "…" : "")
         let before = String(decoding: data[matchStart..<matchPreviewEnd], as: UTF8.self)
             + (matchPreviewEnd < matchEnd ? "…" : "")
-        return (prefix + before + suffix, prefix + replacementText + suffix)
+        let beforeLine = prefix + before + suffix
+
+        let windowSiblings = siblingMatches.filter { entry in
+            let lower = entry.match.matchByteRange.lowerBound
+            let upper = entry.match.matchByteRange.upperBound
+            return lower >= start && upper <= end && lower <= upper
+        }
+        if windowSiblings.count <= 1 {
+            return (beforeLine, prefix + replacementText + suffix)
+        }
+
+        var combinedAfter = start > lineStart ? "…" : ""
+        var cursor = start
+        for entry in windowSiblings {
+            let lower = entry.match.matchByteRange.lowerBound
+            let upper = entry.match.matchByteRange.upperBound
+            guard lower >= cursor else { continue }
+            combinedAfter.append(String(decoding: data[cursor..<lower], as: UTF8.self))
+            combinedAfter.append(entry.replacement)
+            cursor = upper
+        }
+        combinedAfter.append(String(decoding: data[cursor..<end], as: UTF8.self))
+        if hasMoreSuffix {
+            combinedAfter.append("…")
+        }
+        let maxAfterBytes = 2 * previewContextBytes + previewMatchBytes
+        let boundedAfter = combinedAfter.utf8.count > maxAfterBytes
+            ? previewPrefix(combinedAfter.utf8, maxBytes: maxAfterBytes)
+            : combinedAfter
+        return (beforeLine, boundedAfter)
     }
 
     private static func previewPrefix<Bytes: Collection>(_ bytes: Bytes, maxBytes: Int) -> String
