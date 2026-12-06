@@ -14,6 +14,26 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private static let minFontSize: Double = 8.0
     private static let maxFontSize: Double = 72.0
 
+    private final class EditorScroller: NSScroller {
+        var vertical = false
+
+        override func mouseDown(with event: NSEvent) {
+            if testPart(event.locationInWindow) == .knob {
+                super.mouseDown(with: event)
+                return
+            }
+            let point = convert(event.locationInWindow, from: nil)
+            let track = rect(for: .knobSlot)
+            let knob = rect(for: .knob)
+            let travel = vertical ? track.height - knob.height : track.width - knob.width
+            guard travel > 0 else { return }
+            let y = isFlipped ? point.y - track.minY : track.maxY - point.y
+            let distance = vertical ? y - knob.height / 2 : point.x - track.minX - knob.width / 2
+            doubleValue = min(max(distance / travel, 0), 1)
+            _ = sendAction(action, to: target)
+        }
+    }
+
     public let controller: EditorController
     var commandRegistry: CommandRegistry?
     public private(set) var viewport: EditorViewport
@@ -53,6 +73,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public var onRequestDefinition: (() -> Void)?
     public var onKeyEventInterceptor: ((NSEvent) -> Bool)?
 
+    private let verticalScroller = EditorScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
+    private let horizontalScroller = EditorScroller(frame: NSRect(x: 0, y: 0, width: 100, height: 12))
+    private var widthCache: (rope: Rope, metrics: FontMetrics, tabWidth: Int, columns: Int)?
+
     private var renderer: MetalEditorRenderer?
     private var highlighter = SyntaxHighlighter()
     private var defaultFontSize: Double
@@ -85,6 +109,15 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         super.init(frame: frameRect)
         self.wantsLayer = true
         self.layerContentsRedrawPolicy = .duringViewResize
+        verticalScroller.vertical = true
+        for scroller in [verticalScroller, horizontalScroller] {
+            scroller.scrollerStyle = .overlay
+            scroller.controlSize = .small
+            scroller.target = self
+            scroller.action = #selector(scrollbarDidMove(_:))
+            scroller.isHidden = true
+            addSubview(scroller)
+        }
     }
 
     @available(*, unavailable)
@@ -451,6 +484,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func renderNow() {
         needsRender = false
+        updateScrollbars()
         guard bounds.width > 0, bounds.height > 0,
             let renderer,
             let metalLayer,
@@ -528,39 +562,62 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func maxLineColumns() -> Int {
         let rope = controller.document.rope
-        let lineCount = rope.lineCount
-        guard lineCount > 0 else { return 0 }
-        let tabWidth = max(1, controller.document.tabWidth)
-        var maxCols = 0
-
-        if lineCount <= 5_000 {
-            for lineIndex in 0..<lineCount {
-                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
-                if cols > maxCols {
-                    maxCols = cols
-                }
-            }
-        } else {
-            let visible = viewport.visibleLineRange(lineCount: lineCount)
-            for lineIndex in visible {
-                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
-                if cols > maxCols {
-                    maxCols = cols
-                }
-            }
-            for selection in controller.document.selections.selections {
-                let clamped = min(max(selection.head, 0), rope.byteCount)
-                let lineIndex = rope.point(forByteOffset: clamped).line
-                let cols = viewport.visualColumn(in: rope.line(at: lineIndex), tabWidth: tabWidth)
-                if cols > maxCols {
-                    maxCols = cols
-                }
-            }
+        let tabWidth = controller.document.tabWidth
+        if let cache = widthCache, cache.rope.sharesStorage(with: rope),
+           cache.metrics == viewport.metrics, cache.tabWidth == tabWidth
+        {
+            return cache.columns
         }
-
-        return maxCols
+        var columns = 0
+        for line in 0..<rope.lineCount {
+            columns = max(columns, viewport.visualColumn(in: rope.line(at: line), tabWidth: tabWidth))
+        }
+        widthCache = (rope, viewport.metrics, tabWidth, columns)
+        return columns
     }
 
+    private func scrollbarLimits() -> CGPoint {
+        let lineCount = controller.document.rope.lineCount
+        return CGPoint(
+            x: viewport.maxScrollX(maxLineColumns: maxLineColumns(), lineCount: lineCount),
+            y: viewport.maxScrollY(lineCount: lineCount)
+        )
+    }
+
+    private func updateScrollbars() {
+        let limits = scrollbarLimits()
+        let thickness = NSScroller.scrollerWidth(for: .small, scrollerStyle: .overlay)
+        let cornerWidth = limits.y > 0 ? thickness : 0
+        let cornerHeight = limits.x > 0 ? thickness : 0
+        let textOrigin = viewport.textAreaOriginX(lineCount: controller.document.rope.lineCount)
+        verticalScroller.frame = NSRect(
+            x: bounds.maxX - thickness, y: bounds.minY + cornerHeight,
+            width: thickness, height: max(0, bounds.height - cornerHeight)
+        )
+        horizontalScroller.frame = NSRect(
+            x: bounds.minX + textOrigin, y: bounds.minY,
+            width: max(0, bounds.width - textOrigin - cornerWidth), height: thickness
+        )
+        for (scroller, offset, limit, visibleExtent) in [
+            (verticalScroller, viewport.scrollOffset.y, limits.y, bounds.height),
+            (horizontalScroller, viewport.scrollOffset.x, limits.x, max(0, bounds.width - textOrigin)),
+        ] {
+            scroller.isHidden = limit <= 0 || visibleExtent <= 0
+            guard !scroller.isHidden else { continue }
+            scroller.knobProportion = visibleExtent / (visibleExtent + limit)
+            scroller.doubleValue = min(max(offset / limit, 0), 1)
+        }
+    }
+
+    @objc private func scrollbarDidMove(_ sender: NSScroller) {
+        let limits = scrollbarLimits()
+        if sender === verticalScroller {
+            viewport.scrollOffset.y = sender.doubleValue * limits.y
+        } else {
+            viewport.scrollOffset.x = sender.doubleValue * limits.x
+        }
+        requestRender()
+    }
 
     // AppKit uses a bottom-left origin; EditorViewport uses a top-left origin.
     private func viewportPoint(fromWindowPoint windowPoint: NSPoint) -> CGPoint {
