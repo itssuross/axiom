@@ -119,6 +119,9 @@ public final class MetalEditorRenderer {
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
         showInlineDiagnostics: Bool = true,
+        showIndentGuides: Bool = true,
+        renderWhitespace: RenderWhitespaceMode = .none,
+        rulerColumn: Int? = nil,
         to drawable: CAMetalDrawable,
         presentationTimestamp: CFTimeInterval? = nil
     ) {
@@ -139,7 +142,10 @@ public final class MetalEditorRenderer {
             bracketMatch: bracketMatch,
             fontLigatures: fontLigatures,
             syntaxFontStyles: syntaxFontStyles,
-            showInlineDiagnostics: showInlineDiagnostics
+            showInlineDiagnostics: showInlineDiagnostics,
+            showIndentGuides: showIndentGuides,
+            renderWhitespace: renderWhitespace,
+            rulerColumn: rulerColumn
         )
         atlas.endDeferredUploads()
         lastReusedLineCount = frameCache.lastReusedLineCount
@@ -242,6 +248,9 @@ public final class MetalEditorRenderer {
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
         showInlineDiagnostics: Bool = true,
+        showIndentGuides: Bool = true,
+        renderWhitespace: RenderWhitespaceMode = .none,
+        rulerColumn: Int? = nil,
         reusing reusableTarget: MTLTexture? = nil
     ) -> MTLTexture? {
         let scale = viewport.metrics.backingScaleFactor
@@ -291,7 +300,10 @@ public final class MetalEditorRenderer {
             bracketMatch: bracketMatch,
             fontLigatures: fontLigatures,
             syntaxFontStyles: syntaxFontStyles,
-            showInlineDiagnostics: showInlineDiagnostics
+            showInlineDiagnostics: showInlineDiagnostics,
+            showIndentGuides: showIndentGuides,
+            renderWhitespace: renderWhitespace,
+            rulerColumn: rulerColumn
         )
         atlas.endDeferredUploads()
         lastReusedLineCount = frameCache.lastReusedLineCount
