@@ -285,11 +285,11 @@ public final class ProjectSearchSidebarViewController: NSViewController,
             let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
             cell.imageView?.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?
                 .withSymbolConfiguration(config)
-            cell.imageView?.contentTintColor = Self.nsColor(currentTheme.lineNumber)
+            cell.imageView?.contentTintColor = .secondaryLabelColor
             cell.textField?.stringValue = group.result.relativePath
             cell.textField?.textColor = Self.nsColor(currentTheme.foreground)
             cell.countLabel.stringValue = "\(group.matches.count)"
-            cell.countLabel.textColor = Self.nsColor(currentTheme.lineNumber)
+            cell.countLabel.textColor = .secondaryLabelColor
             return cell
         }
 
@@ -297,7 +297,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
             let cell = (outlineView.makeView(withIdentifier: Self.matchCellIdentifier, owner: self) as? MatchCellView)
                 ?? makeMatchCellView()
             cell.lineNumberLabel.stringValue = "\(matchItem.match.lineNumber)"
-            cell.lineNumberLabel.textColor = Self.nsColor(currentTheme.lineNumber)
+            cell.lineNumberLabel.textColor = .secondaryLabelColor
             cell.textField?.stringValue = matchItem.match.linePreview.trimmingCharacters(in: .whitespaces)
             cell.textField?.textColor = Self.nsColor(currentTheme.foreground)
             return cell
@@ -474,7 +474,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
             return
         }
 
-        summaryLabel.textColor = Self.nsColor(currentTheme.lineNumber)
+        summaryLabel.textColor = .secondaryLabelColor
         guard let report = currentReport else {
             summaryLabel.stringValue = ""
             return
