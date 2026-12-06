@@ -84,7 +84,8 @@ public final class MetalEditorRenderer {
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
         showInlineDiagnostics: Bool = true,
-        to drawable: CAMetalDrawable
+        to drawable: CAMetalDrawable,
+        presentationTimestamp: CFTimeInterval? = nil
     ) {
         atlas.beginDeferredUploads()
         let frames = FrameInstanceBuilder.build(
@@ -118,7 +119,11 @@ public final class MetalEditorRenderer {
             commandBuffer: commandBuffer
         )
 
-        commandBuffer.present(drawable)
+        if let presentationTimestamp {
+            commandBuffer.present(drawable, atTime: presentationTimestamp)
+        } else {
+            commandBuffer.present(drawable)
+        }
         commandBuffer.commit()
         atlas.recordRead(commandBuffer)
     }
