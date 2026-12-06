@@ -244,6 +244,7 @@ public final class CommandRegistry {
         register(id: "lsp.triggerCompletion", title: "Complete", category: "LSP", defaultBinding: KeystrokeBinding.parse("Ctrl+Space"))
         register(id: "lsp.codeActions", title: "Quick Fix / Code Actions…", category: "LSP", defaultBinding: KeystrokeBinding.parse("Cmd+."))
         register(id: "lsp.showHover", title: "Show Hover", category: "LSP", defaultBinding: KeystrokeBinding.parse("F1"))
+        register(id: "lsp.showLineDiagnostics", title: "Show Line Diagnostics", category: "LSP")
         register(id: "lsp.goToDefinition", title: "Go to Definition", category: "LSP", defaultBinding: KeystrokeBinding.parse("F12"))
         register(id: "lsp.findReferences", title: "Find All References", category: "LSP", defaultBinding: KeystrokeBinding.parse("Shift+F12"))
         register(id: "lsp.renameSymbol", title: "Rename Symbol…", category: "LSP", defaultBinding: KeystrokeBinding.parse("F2"))
