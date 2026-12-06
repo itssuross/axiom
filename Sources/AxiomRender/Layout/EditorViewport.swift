@@ -1,4 +1,5 @@
 import AxiomCore
+import AxiomLSP
 import CoreGraphics
 import CoreText
 import Foundation
@@ -23,6 +24,7 @@ public struct ViewportRect: Sendable, Equatable {
 }
 
 public struct EditorViewport: Sendable, Equatable {
+    public var inlayHints: [Int: [LSPInlayHint]] = [:]
     public var viewportSize: CGSize
     public var scrollOffset: CGPoint
     public let metrics: FontMetrics
@@ -139,7 +141,7 @@ public struct EditorViewport: Sendable, Equatable {
             nextOffset.y = lineBottom - visibleBottom
         }
 
-        let caretColumn = visualColumn(in: rope.line(at: clampedLine), utf8Offset: point.utf8Column, tabWidth: tabWidth)
+        let caretColumn = visualColumn(at: TextPoint(line: clampedLine, utf8Column: point.utf8Column), in: rope, tabWidth: tabWidth)
         let originX = textAreaOriginX(lineCount: lineCount)
         let textViewportWidth = max(0, viewportSize.width - originX)
         if textViewportWidth > 0 {
@@ -185,17 +187,42 @@ public struct EditorViewport: Sendable, Equatable {
         let lineText = rope.line(at: line)
         var currentColumn = 0
         var utf8Offset = 0
+        var utf16Offset = 0
+        var virtualColumns = 0
+        var hints = inlayHints[line, default: []][...]
         let font = metrics.makeCTFont()
         for character in lineText {
             let text = String(character)
+            while let hint = hints.first, hint.position.character <= utf16Offset {
+                virtualColumns += visualColumn(in: Self.inlayText(hint))
+                hints.removeFirst()
+            }
             let width = cellAdvance(for: text, column: currentColumn, tabWidth: tabWidth, font: font)
-            if width > 0 && targetColumn <= CGFloat(currentColumn) + CGFloat(width) / 2 {
+            if width > 0 && targetColumn <= CGFloat(currentColumn + virtualColumns) + CGFloat(width) / 2 {
                 break
             }
             utf8Offset += text.utf8.count
+            utf16Offset += text.utf16.count
             currentColumn += width
         }
         return TextPoint(line: line, utf8Column: utf8Offset)
+    }
+
+    static func inlayText(_ hint: LSPInlayHint) -> String {
+        let label = hint.label.prefix(128).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !label.isEmpty else { return "" }
+        return (hint.paddingLeft ? " " : "") + label + (hint.paddingRight ? " " : "")
+    }
+
+    public func visualColumn(at point: TextPoint, in rope: Rope, tabWidth: Int = 4) -> Int {
+        let text = rope.line(at: point.line)
+        let column = visualColumn(in: text, utf8Offset: point.utf8Column, tabWidth: tabWidth)
+        guard let hints = inlayHints[point.line], !hints.isEmpty else { return column }
+        let start = rope.lineByteRange(at: point.line).lowerBound
+        let offset = rope.utf16Location(forByteOffset: start + min(point.utf8Column, text.utf8.count)).column
+        return hints.reduce(column) { result, hint in
+            result + (hint.position.character <= offset ? visualColumn(in: Self.inlayText(hint)) : 0)
+        }
     }
 
     public func visualColumn(in line: String, utf8Offset: Int = .max, tabWidth: Int = 4) -> Int {
