@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomRender
 
 @MainActor
 public final class GoToLinePanelController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
@@ -9,6 +10,7 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
     public var isPresented: Bool { panel.isVisible }
 
     let panel: SymbolPalettePanel
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 16)
     private let locationField = NSTextField(string: "")
     private var rope = Rope()
 
@@ -25,9 +27,7 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
     }
 
     public override func loadView() {
-        let glassView = NSGlassEffectView(frame: NSRect(origin: .zero, size: Self.panelSize))
-        glassView.style = .regular
-        glassView.cornerRadius = 16
+        glassView.frame = NSRect(origin: .zero, size: Self.panelSize)
 
         let contentView = NSView(frame: glassView.bounds)
         contentView.autoresizingMask = [.width, .height]
@@ -65,6 +65,12 @@ public final class GoToLinePanelController: NSViewController, NSTextFieldDelegat
 
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(locationField)
+    }
+
+    func applyTheme(_ theme: EditorTheme) {
+        panel.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        glassView.applyChromeTheme(theme)
+        locationField.textColor = NSColor(themeColor: theme.foreground)
     }
 
     public func dismiss() {
