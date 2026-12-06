@@ -411,4 +411,63 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(MappedFileScanner.scan(file: other, query: query).matches.map(\.matchByteRange), [0..<3])
     }
 
+    func testReplacementPreviewExpandsRegexCapturesAppliesSelectedMatchesAndDetectsStaleAndTruncated() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try writeFile("func alpha() {}\nfunc beta() {}\n", at: root, relativePath: "A.swift")
+        try writeFile("func gamma() {}\n", at: root, relativePath: "B.swift")
+        try writeFile("func delta() {}\n", at: root, relativePath: "C.swift")
+
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let query = ProjectSearchQuery(
+            pattern: #"func\s+(\w+)\(\)"#,
+            isCaseSensitive: true,
+            isRegex: true,
+            maxTotalMatches: 3
+        )
+        let report = try ProjectSearcher.search(query: query, in: index)
+        XCTAssertTrue(report.isTruncated)
+
+        // Modify C.swift (or whichever 2nd/3rd file was included) after search to test stale detection.
+        let staleTarget = try XCTUnwrap(report.fileResults.last)
+        try writeFile("func modifiedOnDisk() {}\n", at: root, relativePath: staleTarget.relativePath)
+
+        let preview = ProjectSearcher.previewReplacements(in: report, replacement: "static func $1()")
+        XCTAssertTrue(preview.isTruncated)
+        XCTAssertEqual(preview.staleFileCount, 1)
+
+        let firstFile = try XCTUnwrap(preview.files.first { $0.relativePath == "A.swift" })
+        XCTAssertFalse(firstFile.isStale)
+        XCTAssertEqual(firstFile.matches.count, 2)
+        XCTAssertEqual(firstFile.matches[0].beforeLine, "func alpha() {}")
+        XCTAssertEqual(firstFile.matches[0].afterLine, "static func alpha() {}")
+        XCTAssertEqual(firstFile.matches[0].replacementText, "static func alpha()")
+        XCTAssertEqual(firstFile.matches[1].beforeLine, "func beta() {}")
+        XCTAssertEqual(firstFile.matches[1].afterLine, "static func beta() {}")
+
+        let stalePreview = try XCTUnwrap(preview.files.first { $0.relativePath == staleTarget.relativePath })
+        XCTAssertTrue(stalePreview.isStale)
+
+        // Apply only the first match in A.swift, excluding the second match and the stale file.
+        let selectedIDs: Set<String> = [firstFile.matches[0].id]
+        let applied = try ProjectSearcher.applyReplacementPreview(preview, includedMatchIDs: selectedIDs)
+        XCTAssertEqual(applied.modifiedFileCount, 1)
+        XCTAssertEqual(applied.replacementCount, 1)
+
+        XCTAssertEqual(
+            try String(contentsOf: root.appending(path: "A.swift"), encoding: .utf8),
+            "static func alpha() {}\nfunc beta() {}\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: root.appending(path: staleTarget.relativePath), encoding: .utf8),
+            "func modifiedOnDisk() {}\n"
+        )
+
+        // Re-applying with a stale snapshot throws staleResult.
+        XCTAssertThrowsError(try ProjectSearcher.applyReplacementPreview(preview, includedMatchIDs: [firstFile.matches[1].id])) { error in
+            XCTAssertEqual(error as? ProjectReplaceError, .staleResult("A.swift"))
+        }
+    }
+
 }
