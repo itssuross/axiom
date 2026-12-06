@@ -44,7 +44,7 @@ The bundle script builds and locally signs `build/Axiom.app` and creates the `./
 
 - [Getting Started](docs/getting-started.md)
 - [Configuration](docs/configuration.md)
-- [Themes](docs/themes.md)
+- [Automatic appearance and custom TOML themes](docs/themes.md)
 - [Keyboard Shortcuts](docs/shortcuts.md)
 - [Languages and LSP](docs/languages-and-lsp.md)
 - [Architecture](docs/architecture.md)
