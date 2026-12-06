@@ -95,6 +95,10 @@ public struct EditorTheme: Sendable, Equatable {
     public let gitAdded: RGBAColor
     public let gitModified: RGBAColor
     public let gitDeleted: RGBAColor
+    public let indentGuide: RGBAColor
+    public let activeIndentGuide: RGBAColor
+    public let whitespaceIndicator: RGBAColor
+    public let ruler: RGBAColor
     public struct SyntaxFontStyle: Sendable, Equatable {
         public var isBold: Bool
         public var isItalic: Bool
@@ -142,7 +146,11 @@ public struct EditorTheme: Sendable, Equatable {
         terminalPalette: [RGBAColor]? = nil,
         syntaxFontStyles: [SyntaxTokenKind: SyntaxFontStyle] = [:],
         uiAccent: RGBAColor? = nil,
-        chromeTint: RGBAColor? = nil
+        chromeTint: RGBAColor? = nil,
+        indentGuide: RGBAColor? = nil,
+        activeIndentGuide: RGBAColor? = nil,
+        whitespaceIndicator: RGBAColor? = nil,
+        ruler: RGBAColor? = nil
     ) {
         self.name = name
         self.isDark = isDark
@@ -173,6 +181,14 @@ public struct EditorTheme: Sendable, Equatable {
             ?? (isDark ? RGBAColor(hex: "#58A6FF")! : RGBAColor(hex: "#0969DA")!)
         self.gitDeleted = gitDeleted
             ?? (isDark ? RGBAColor(hex: "#F85149")! : RGBAColor(hex: "#CF222E")!)
+        self.indentGuide = indentGuide
+            ?? RGBAColor(r: gutterSeparator.r, g: gutterSeparator.g, b: gutterSeparator.b, a: isDark ? 0.65 : 0.72)
+        self.activeIndentGuide = activeIndentGuide
+            ?? RGBAColor(r: activeLineNumber.r, g: activeLineNumber.g, b: activeLineNumber.b, a: isDark ? 0.55 : 0.50)
+        self.whitespaceIndicator = whitespaceIndicator
+            ?? RGBAColor(r: lineNumber.r, g: lineNumber.g, b: lineNumber.b, a: isDark ? 0.55 : 0.50)
+        self.ruler = ruler
+            ?? RGBAColor(r: gutterSeparator.r, g: gutterSeparator.g, b: gutterSeparator.b, a: isDark ? 0.75 : 0.80)
         if let syntaxColors {
             self.syntaxColors = syntaxColors
         } else {
@@ -319,6 +335,10 @@ public struct EditorTheme: Sendable, Equatable {
         let gitAdded = parseColor(colorsTable?["git_added"]) ?? base.gitAdded
         let gitModified = parseColor(colorsTable?["git_modified"]) ?? base.gitModified
         let gitDeleted = parseColor(colorsTable?["git_deleted"]) ?? base.gitDeleted
+        let indentGuide = parseColor(colorsTable?["indent_guide"])
+        let activeIndentGuide = parseColor(colorsTable?["active_indent_guide"])
+        let whitespaceIndicator = parseColor(colorsTable?["whitespace_indicator"])
+        let ruler = parseColor(colorsTable?["ruler"])
 
         var syntaxColors = base.syntaxColors
         syntaxColors[.plain] = foreground
@@ -390,7 +410,11 @@ public struct EditorTheme: Sendable, Equatable {
             terminalPalette: terminalPalette,
             syntaxFontStyles: syntaxFontStyles,
             uiAccent: parseColor(colorsTable?["ui_accent"]),
-            chromeTint: parseColor(colorsTable?["chrome_tint"])
+            chromeTint: parseColor(colorsTable?["chrome_tint"]),
+            indentGuide: indentGuide,
+            activeIndentGuide: activeIndentGuide,
+            whitespaceIndicator: whitespaceIndicator,
+            ruler: ruler
         )
     }
 
