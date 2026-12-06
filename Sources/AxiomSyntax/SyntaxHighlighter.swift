@@ -8,15 +8,20 @@ public struct SyntaxHighlighter: Sendable {
         var tokens: [SyntaxToken]
     }
 
+    private var cachedRope: Rope?
     private var cachedLanguage: SyntaxLanguage = .plainText
     private var cachedLines: [CachedLine] = []
     public private(set) var lastLexedLineCount: Int = 0
+
+    public private(set) var lastReadLineCount: Int = 0
 
     public init() {}
 
     public mutating func invalidate() {
         cachedLines.removeAll(keepingCapacity: true)
+        cachedRope = nil
         lastLexedLineCount = 0
+        lastReadLineCount = 0
     }
 
     public static func scanLine(
@@ -50,6 +55,7 @@ public struct SyntaxHighlighter: Sendable {
         language: SyntaxLanguage
     ) -> [Int: [SyntaxToken]] {
         lastLexedLineCount = 0
+        lastReadLineCount = 0
 
         if language != cachedLanguage {
             cachedLanguage = language
@@ -71,13 +77,16 @@ public struct SyntaxHighlighter: Sendable {
             cachedLines.removeLast(cachedLines.count - lineCount)
         }
 
-        // Walk forward from line 0 to clampedUpper, reusing cached entries whenever
-        // both the line text and incoming lexer state match (converging immediately
-        // after localized edits).
-        var state = LineLexerState.initial
+        let unchanged = cachedRope?.sharesStorage(with: rope) == true
+        let start = unchanged ? min(cachedLines.count, clampedUpper) : 0
+        if !unchanged, cachedLines.count > clampedUpper {
+            cachedLines.removeLast(cachedLines.count - clampedUpper)
+        }
+        var state = start == 0 ? .initial : cachedLines[start - 1].outgoingState
         var lexed = 0
 
-        for lineIndex in 0..<clampedUpper {
+        for lineIndex in start..<clampedUpper {
+            lastReadLineCount += 1
             let lineText = rope.line(at: lineIndex)
 
             if lineIndex < cachedLines.count {
@@ -113,6 +122,7 @@ public struct SyntaxHighlighter: Sendable {
             }
         }
 
+        cachedRope = rope
         lastLexedLineCount = lexed
 
         var result: [Int: [SyntaxToken]] = [:]
