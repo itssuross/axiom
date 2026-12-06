@@ -141,9 +141,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
     internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
     internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
-    internal var displayLinkFrameLatency: Int? { displayLinkPacer?.preferredFrameLatency }
+    internal var displayLinkFrameLatency: Float? { displayLinkPacer?.preferredFrameLatency }
     internal private(set) var renderedFrameCount: Int = 0
-    internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
+    internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
+    internal var nextDrawableProvider: ((CAMetalDrawable) -> CAMetalDrawable?)?
     private var isFocusedInWindow: Bool { window?.firstResponder === self }
     private var canRender: Bool {
         window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
@@ -268,11 +269,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         super.layout()
         updateDrawableSize()
         updateScrollbars()
-        if canRender && (renderedFrameCount == 0 || nextDrawableProvider != nil) {
-            renderImmediate()
-        } else {
-            requestRender()
-        }
+        requestRender()
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -613,12 +610,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func handleDisplayLinkUpdate(_ update: CAMetalDisplayLink.Update) -> Bool {
-        guard needsRender, canRender, let metalLayer else {
+        guard needsRender, canRender else {
             return true
         }
         let drawable: CAMetalDrawable?
         if let nextDrawableProvider {
-            drawable = nextDrawableProvider(metalLayer)
+            drawable = nextDrawableProvider(update.drawable)
         } else {
             drawable = update.drawable
         }
@@ -626,27 +623,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             needsRender = true
             return false
         }
-        let timestamp: CFTimeInterval? = preferImmediatePresentation ? nil : update.targetPresentationTimestamp
-        render(to: drawable, presentationTimestamp: timestamp)
-        return true
-    }
-
-    private func renderImmediate() {
-        updateScrollbars()
-        guard canRender,
-            let metalLayer
-        else {
-            displayLinkPacer?.pause()
-            return
-        }
-        let acquiredDrawable = nextDrawableProvider != nil ? nextDrawableProvider?(metalLayer) : metalLayer.nextDrawable()
-        guard let drawable = acquiredDrawable else {
-            needsRender = true
-            ensureDisplayLink()?.requestFrame()
-            return
-        }
+        lastTargetPresentationTimestamp = update.targetPresentationTimestamp
+        // CAMetalDisplayLink paces presentation to targetPresentationTimestamp automatically; present(atTime:) is forbidden on its drawables.
         render(to: drawable, presentationTimestamp: nil)
-        displayLinkPacer?.pause()
+        return true
     }
 
     private func render(to drawable: CAMetalDrawable, presentationTimestamp: CFTimeInterval?) {
