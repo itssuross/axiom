@@ -1,6 +1,15 @@
 public struct TextDocument: Sendable, Equatable {
     public private(set) var rope: Rope
-    public var selections: SelectionSet
+    public var selections: SelectionSet {
+        get { storedSelections }
+        set {
+            if storedSelections != newValue {
+                undoHistory.breakCoalescing()
+            }
+            storedSelections = newValue
+        }
+    }
+    private var storedSelections: SelectionSet
     public private(set) var undoHistory: UndoHistory
     public private(set) var isDirty: Bool
     public var tabWidth: Int
@@ -18,7 +27,7 @@ public struct TextDocument: Sendable, Equatable {
         let initialRope = Rope(text)
         self.rope = initialRope
         self.savedRope = initialRope
-        self.selections = .caret(at: 0)
+        self.storedSelections = .caret(at: 0)
         self.undoHistory = UndoHistory()
         self.isDirty = false
         self.tabWidth = tabWidth
@@ -97,9 +106,13 @@ public struct TextDocument: Sendable, Equatable {
             let prev = previousWordBoundary(before: selection.start)
             return EditOperation(range: prev..<selection.start, replacement: "")
         }
+        let merged = SelectionSet(
+            edits.map { Selection(anchor: $0.range.lowerBound, head: $0.range.upperBound) },
+            primaryIndex: activeSelections.primaryIndex
+        )
         applyEdits(
-            edits,
-            primaryIndex: activeSelections.primaryIndex,
+            merged.selections.map { EditOperation(range: $0.range, replacement: "") },
+            primaryIndex: merged.primaryIndex,
             coalescingKind: .none,
             timestampNanoseconds: timestampNanoseconds
         )
@@ -114,9 +127,13 @@ public struct TextDocument: Sendable, Equatable {
             let next = nextWordBoundary(after: selection.end)
             return EditOperation(range: selection.end..<next, replacement: "")
         }
+        let merged = SelectionSet(
+            edits.map { Selection(anchor: $0.range.lowerBound, head: $0.range.upperBound) },
+            primaryIndex: activeSelections.primaryIndex
+        )
         applyEdits(
-            edits,
-            primaryIndex: activeSelections.primaryIndex,
+            merged.selections.map { EditOperation(range: $0.range, replacement: "") },
+            primaryIndex: merged.primaryIndex,
             coalescingKind: .none,
             timestampNanoseconds: timestampNanoseconds
         )
@@ -261,8 +278,7 @@ public struct TextDocument: Sendable, Equatable {
         let active = normalizedSelections()
         let updated = active.selections.map { selection -> Selection in
             let line = rope.point(forByteOffset: selection.head).line
-            let range = rope.lineByteRange(at: line)
-            let newHead = line < rope.newlineCount ? range.upperBound - 1 : range.upperBound
+            let newHead = lineContentEnd(at: line)
             return extendingSelection
                 ? Selection(anchor: selection.anchor, head: newHead)
                 : .caret(at: newHead)
@@ -636,7 +652,7 @@ public struct TextDocument: Sendable, Equatable {
         let resolvedReplacement: String
         if isRegex {
             let matchedText = rope.slice(byteRange: match.byteRange)
-            resolvedReplacement = expandRegexReplacement(replacement, captures: [matchedText])
+            resolvedReplacement = expandRegexReplacement(replacement, captures: match.captures ?? [matchedText])
         } else {
             resolvedReplacement = replacement
         }
@@ -792,7 +808,7 @@ public struct TextDocument: Sendable, Equatable {
             cumulativeDelta += insertedBytes - edit.range.count
         }
 
-        selections = SelectionSet(newCarets, primaryIndex: primaryIndex)
+        storedSelections = SelectionSet(newCarets, primaryIndex: primaryIndex)
         isDirty = rope != savedRope
     }
 
@@ -1020,6 +1036,16 @@ public struct TextDocument: Sendable, Equatable {
             }
         }
         return merged
+    }
+
+    public var finalLineEnding: String {
+        lineEnding(forLine: rope.newlineCount)
+    }
+
+    private func lineEnding(forLine line: Int) -> String {
+        guard rope.newlineCount > 0 else { return "\n" }
+        let terminatedLine = min(line, rope.newlineCount - 1)
+        return rope.slice(byteRange: lineContentEnd(at: terminatedLine)..<rope.lineByteRange(at: terminatedLine).upperBound)
     }
 
     private func lineContentEnd(at line: Int) -> Int {
