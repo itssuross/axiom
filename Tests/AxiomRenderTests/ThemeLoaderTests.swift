@@ -196,6 +196,39 @@ final class ThemeLoaderTests: XCTestCase {
         XCTAssertEqual(resolved.background, RGBAColor(hex: "#123456"))
     }
 
+    func testVisualGuideThemeKeysAndPaletteFallbackDerivation() throws {
+        let derived = try EditorTheme.load(fromTOML: """
+        [theme]
+        name = "derived-guides"
+        is_dark = true
+
+        [colors]
+        gutter_separator = "#334455"
+        line_number = "#778899"
+        active_line_number = "#AABBCC"
+        """)
+        XCTAssertEqual(derived.indentGuide.r, RGBAColor(hex: "#334455")!.r, accuracy: 0.001)
+        XCTAssertEqual(derived.activeIndentGuide.r, RGBAColor(hex: "#AABBCC")!.r, accuracy: 0.001)
+        XCTAssertEqual(derived.whitespaceIndicator.r, RGBAColor(hex: "#778899")!.r, accuracy: 0.001)
+        XCTAssertEqual(derived.ruler.r, RGBAColor(hex: "#334455")!.r, accuracy: 0.001)
+
+        let explicit = try EditorTheme.load(fromTOML: """
+        [theme]
+        name = "explicit-guides"
+        is_dark = false
+
+        [colors]
+        indent_guide = "#11223380"
+        active_indent_guide = "#223344CC"
+        whitespace_indicator = "#44556699"
+        ruler = "#778899AA"
+        """)
+        XCTAssertEqual(explicit.indentGuide, RGBAColor(hex: "#11223380"))
+        XCTAssertEqual(explicit.activeIndentGuide, RGBAColor(hex: "#223344CC"))
+        XCTAssertEqual(explicit.whitespaceIndicator, RGBAColor(hex: "#44556699"))
+        XCTAssertEqual(explicit.ruler, RGBAColor(hex: "#778899AA"))
+    }
+
     func testBuiltInThemesMeetWCAGAAContrast() {
         for theme in [EditorTheme.axiomDark, .axiomLight] {
             XCTAssertGreaterThanOrEqual(contrastRatio(theme.foreground, theme.background), 4.5, "\(theme.name) foreground")
