@@ -438,7 +438,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func requestCursorBlinkRender() {
-        if !needsRender, renderer?.canRenderCursorBlinkOnly == true {
+        if !needsRender, renderer?.canRenderCursorBlinkOnly(for: controller.theme) == true {
             pendingCursorBlinkOnly = true
         } else {
             pendingCursorBlinkOnly = false
