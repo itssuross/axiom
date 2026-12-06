@@ -51,6 +51,13 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         (.column, "Wrap at Column"),
     ]
 
+    private static let whitespaceModes: [(mode: RenderWhitespaceMode, title: String)] = [
+        (.none, "None"),
+        (.selection, "Selection"),
+        (.trailing, "Trailing"),
+        (.all, "All"),
+    ]
+
     public let configFileURL: URL
     public let themesDirectory: URL
     public private(set) var currentConfig: AxiomConfig
@@ -68,8 +75,11 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let tabWidthPopUp: NSPopUpButton
     public let wordWrapPopUp: NSPopUpButton
     public let wordWrapColumnField: NSTextField
+    public let renderWhitespacePopUp: NSPopUpButton
+    public let rulerColumnField: NSTextField
     public let insertSpacesCheckbox: NSButton
     public let showLineNumbersCheckbox: NSButton
+    public let showIndentGuidesCheckbox: NSButton
     public let showInlayHintsCheckbox: NSButton
     public let semanticHighlightingCheckbox: NSButton
     public let showInlineDiagnosticsCheckbox: NSButton
@@ -117,8 +127,11 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.tabWidthPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         self.wordWrapPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         self.wordWrapColumnField = NSTextField(string: "")
+        self.renderWhitespacePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        self.rulerColumnField = NSTextField(string: "")
         self.insertSpacesCheckbox = NSButton(checkboxWithTitle: "Insert spaces instead of tabs", target: nil, action: nil)
         self.showLineNumbersCheckbox = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
+        self.showIndentGuidesCheckbox = NSButton(checkboxWithTitle: "Show indent guides", target: nil, action: nil)
         self.showInlayHintsCheckbox = NSButton(checkboxWithTitle: "Show inlay hints", target: nil, action: nil)
         self.semanticHighlightingCheckbox = NSButton(checkboxWithTitle: "Semantic highlighting", target: nil, action: nil)
         self.showInlineDiagnosticsCheckbox = NSButton(checkboxWithTitle: "Show inline diagnostics", target: nil, action: nil)
@@ -335,11 +348,28 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         wordWrapColumnField.target = self
         wordWrapColumnField.action = #selector(textFieldCommitted(_:))
 
+        renderWhitespacePopUp.removeAllItems()
+        for entry in Self.whitespaceModes {
+            renderWhitespacePopUp.addItem(withTitle: entry.title)
+            renderWhitespacePopUp.lastItem?.representedObject = entry.mode.rawValue
+        }
+        renderWhitespacePopUp.target = self
+        renderWhitespacePopUp.action = #selector(renderWhitespaceChanged(_:))
+
+        rulerColumnField.placeholderString = "Off"
+        rulerColumnField.alignment = .right
+        rulerColumnField.delegate = self
+        rulerColumnField.target = self
+        rulerColumnField.action = #selector(textFieldCommitted(_:))
+
         insertSpacesCheckbox.target = self
         insertSpacesCheckbox.action = #selector(checkboxChanged(_:))
 
         showLineNumbersCheckbox.target = self
         showLineNumbersCheckbox.action = #selector(checkboxChanged(_:))
+
+        showIndentGuidesCheckbox.target = self
+        showIndentGuidesCheckbox.action = #selector(checkboxChanged(_:))
 
         showInlayHintsCheckbox.target = self
         showInlayHintsCheckbox.action = #selector(checkboxChanged(_:))
@@ -476,6 +506,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         tabWidthPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         wordWrapPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
         wordWrapColumnField.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        renderWhitespacePopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        rulerColumnField.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
         let fontSizeStack = NSStackView(views: [fontSizeField, fontSizeStepper])
         fontSizeStack.orientation = .horizontal
@@ -492,8 +524,11 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             [makeLabel("Font Size:"), fontSizeStack],
             [makeLabel("Tab Width:"), tabWidthPopUp],
             [makeLabel("Word Wrap:"), wordWrapStack],
+            [makeLabel("Whitespace:"), renderWhitespacePopUp],
+            [makeLabel("Column Ruler:"), rulerColumnField],
             [makeLabel("Options:"), insertSpacesCheckbox],
             [NSGridCell.emptyContentView, showLineNumbersCheckbox],
+            [NSGridCell.emptyContentView, showIndentGuidesCheckbox],
             [NSGridCell.emptyContentView, showInlayHintsCheckbox],
             [NSGridCell.emptyContentView, semanticHighlightingCheckbox],
             [NSGridCell.emptyContentView, showInlineDiagnosticsCheckbox],
@@ -608,8 +643,14 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         wordWrapColumnField.stringValue = "\(config.wordWrapColumn)"
         wordWrapColumnField.isEnabled = config.wordWrap == .column
 
+        if let whitespaceIndex = Self.whitespaceModes.firstIndex(where: { $0.mode == config.renderWhitespace }) {
+            renderWhitespacePopUp.selectItem(at: whitespaceIndex)
+        }
+        rulerColumnField.stringValue = config.rulerColumn.map(String.init) ?? ""
+
         insertSpacesCheckbox.state = config.insertSpaces ? .on : .off
         showLineNumbersCheckbox.state = config.showLineNumbers ? .on : .off
+        showIndentGuidesCheckbox.state = config.showIndentGuides ? .on : .off
         showInlayHintsCheckbox.state = config.showInlayHints ? .on : .off
         semanticHighlightingCheckbox.state = config.semanticHighlighting ? .on : .off
         showInlineDiagnosticsCheckbox.state = config.showInlineDiagnostics ? .on : .off
@@ -674,6 +715,17 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             let clamped = min(max(parsed, 1), 500)
             field.stringValue = "\(clamped)"
             applyUserMutation { $0.wordWrapColumn = clamped }
+        } else if field === rulerColumnField {
+            let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                applyUserMutation { $0.rulerColumn = nil }
+            } else if let parsed = Int(trimmed), parsed > 0 {
+                let clamped = min(max(parsed, 1), 500)
+                field.stringValue = "\(clamped)"
+                applyUserMutation { $0.rulerColumn = clamped }
+            } else {
+                field.stringValue = currentConfig.rulerColumn.map(String.init) ?? ""
+            }
         } else if field === terminalShellField {
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolved: String? = trimmed.isEmpty ? nil : trimmed
@@ -760,12 +812,23 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         applyUserMutation { $0.wordWrap = mode }
     }
 
+    @objc private func renderWhitespaceChanged(_ sender: NSPopUpButton) {
+        guard let rawValue = sender.selectedItem?.representedObject as? String,
+              let mode = RenderWhitespaceMode(rawValue: rawValue)
+        else {
+            return
+        }
+        applyUserMutation { $0.renderWhitespace = mode }
+    }
+
     @objc private func checkboxChanged(_ sender: NSButton) {
         let enabled = sender.state == .on
         if sender === insertSpacesCheckbox {
             applyUserMutation { $0.insertSpaces = enabled }
         } else if sender === showLineNumbersCheckbox {
             applyUserMutation { $0.showLineNumbers = enabled }
+        } else if sender === showIndentGuidesCheckbox {
+            applyUserMutation { $0.showIndentGuides = enabled }
         } else if sender === showInlayHintsCheckbox {
             applyUserMutation { $0.showInlayHints = enabled }
         } else if sender === semanticHighlightingCheckbox {
