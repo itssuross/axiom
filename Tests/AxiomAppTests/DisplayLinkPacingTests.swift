@@ -175,6 +175,93 @@ final class DisplayLinkPacingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(observedTicks, 2)
     }
 
+    func testMiniaturizedAndHiddenWindowSuspendsCursorBlinkAndDisplayLinkAndRecoversOnRestore() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+
+        let editor = EditorView(controller: EditorController(config: .default), frame: frame)
+        let editorWindow = NSWindow(
+            contentRect: frame, styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false
+        )
+        editorWindow.isReleasedWhenClosed = false
+        editorWindow.contentView = editor
+        defer { editorWindow.close() }
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor))
+        XCTAssertTrue(editor.isCursorBlinkActive)
+        try await waitUntil { !editor.hasPendingRender && editor.isDisplayLinkPaused }
+
+        let terminal = TerminalView(theme: .axiomDark, config: .default, frame: frame)
+        let terminalWindow = NSWindow(
+            contentRect: frame, styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false
+        )
+        terminalWindow.isReleasedWhenClosed = false
+        terminalWindow.contentView = terminal
+        defer { terminalWindow.close() }
+        try await waitUntil { !terminal.hasPendingRender && terminal.isDisplayLinkPaused }
+
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: editorWindow)
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: terminalWindow)
+
+        XCTAssertFalse(editor.canRender)
+        XCTAssertFalse(terminal.canRender)
+        XCTAssertFalse(editor.isCursorBlinkActive)
+        XCTAssertTrue(editor.isDisplayLinkPaused)
+        XCTAssertTrue(terminal.isDisplayLinkPaused)
+
+        let editorFramesWhileMiniaturized = editor.renderedFrameCount
+        let editorTicksWhileMiniaturized = editor.displayLinkTickCount
+        let terminalFramesWhileMiniaturized = terminal.renderedFrameCount
+        let terminalTicksWhileMiniaturized = terminal.displayLinkTickCount
+
+        editor.requestRender()
+        terminal.requestRender()
+        try await Task.sleep(for: .milliseconds(60))
+
+        XCTAssertTrue(editor.hasPendingRender)
+        XCTAssertTrue(terminal.hasPendingRender)
+        XCTAssertTrue(editor.isDisplayLinkPaused)
+        XCTAssertTrue(terminal.isDisplayLinkPaused)
+        XCTAssertEqual(editor.renderedFrameCount, editorFramesWhileMiniaturized)
+        XCTAssertEqual(editor.displayLinkTickCount, editorTicksWhileMiniaturized)
+        XCTAssertEqual(terminal.renderedFrameCount, terminalFramesWhileMiniaturized)
+        XCTAssertEqual(terminal.displayLinkTickCount, terminalTicksWhileMiniaturized)
+
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: editorWindow)
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: terminalWindow)
+
+        XCTAssertTrue(editor.canRender)
+        XCTAssertTrue(terminal.canRender)
+        XCTAssertTrue(editor.isCursorBlinkActive)
+        try await waitUntil {
+            editor.renderedFrameCount > editorFramesWhileMiniaturized
+                && !editor.hasPendingRender
+                && editor.isDisplayLinkPaused
+        }
+        try await waitUntil {
+            terminal.renderedFrameCount > terminalFramesWhileMiniaturized
+                && !terminal.hasPendingRender
+                && terminal.isDisplayLinkPaused
+        }
+
+        NotificationCenter.default.post(name: NSApplication.didHideNotification, object: nil)
+        XCTAssertFalse(editor.canRender)
+        XCTAssertFalse(terminal.canRender)
+        XCTAssertFalse(editor.isCursorBlinkActive)
+        let editorFramesHidden = editor.renderedFrameCount
+        editor.requestRender()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(editor.renderedFrameCount, editorFramesHidden)
+
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: nil)
+        XCTAssertTrue(editor.canRender)
+        XCTAssertTrue(terminal.canRender)
+        XCTAssertTrue(editor.isCursorBlinkActive)
+        try await waitUntil {
+            editor.renderedFrameCount > editorFramesHidden
+                && !editor.hasPendingRender
+                && editor.isDisplayLinkPaused
+        }
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline {
