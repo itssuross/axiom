@@ -325,6 +325,14 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         sidebarContainerViewController.searchViewController.onDidReplaceAll = { [weak self] in
             self?.handleProjectReplaceAll()
         }
+        sidebarContainerViewController.searchViewController.dirtyOpenFileURLsProvider = { [weak self] in
+            guard let self else { return [] }
+            let dirtyURLs = self.workspace.panes
+                .flatMap(\.tabs)
+                .filter { $0.document.isDirty }
+                .compactMap { $0.fileURL?.standardizedFileURL }
+            return Set(dirtyURLs)
+        }
         sidebarContainerViewController.sourceControlViewController.onOpenFile = { [weak self] url in
             self?.openFile(at: url)
         }
