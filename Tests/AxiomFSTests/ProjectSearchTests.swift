@@ -505,7 +505,11 @@ final class ProjectSearchTests: XCTestCase {
             isRegex: true,
             maxTotalMatches: 3
         )
-        let report = try ProjectSearcher.search(query: query, in: index)
+        let report = try ProjectSearcher.search(query: query, in: index) { count, scan in
+            for idx in 0..<count {
+                scan(idx)
+            }
+        }
         XCTAssertTrue(report.isTruncated)
 
         // Modify C.swift (or whichever 2nd/3rd file was included) after search to test stale detection.
