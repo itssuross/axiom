@@ -79,7 +79,15 @@ public final class GlyphAtlas {
         case shapedRun(GlyphKey)
     }
 
+    struct ShapedCluster: Equatable {
+        let columnOffset: Int
+        let cellCount: Int
+        let text: String
+        let isLigature: Bool
+    }
+
     private var cache: [AtlasKey: (entry: GlyphEntry, page: Int, advance: CGFloat)] = [:]
+    private var shapedClusterCache: [GlyphKey: [ShapedCluster]] = [:]
     private var unshapedKeys: Set<GlyphKey> = []
     private var cursorX: Int = GlyphAtlas.padding
     private var cursorY: Int = GlyphAtlas.padding
@@ -138,6 +146,7 @@ public final class GlyphAtlas {
         textures = [Self.makeTexture(device: device, dimension: dimension)]
         atlasReads.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
+        shapedClusterCache.removeAll(keepingCapacity: true)
         unshapedKeys.removeAll(keepingCapacity: true)
         resetShelf()
     }
@@ -162,6 +171,123 @@ public final class GlyphAtlas {
         let page = textures.count - 1
         cache[atlasKey] = (entry, page, 0)
         return (entry, page)
+    }
+
+    func shapedClusters(for key: GlyphKey) -> [ShapedCluster]? {
+        if let cached = shapedClusterCache[key] { return cached }
+        guard !unshapedKeys.contains(key) else { return nil }
+
+        let utf16 = Array(key.text.utf16)
+        guard utf16.count > 1 else { return nil }
+        let shaped = line(for: key, ligatures: 2)
+        let font = fontForStyle(isBold: key.isBold, isItalic: key.isItalic)
+        var nominal = [CGGlyph](repeating: 0, count: utf16.count)
+        guard CTFontGetGlyphsForCharacters(font, utf16, &nominal, utf16.count) else {
+            recordUnshaped(key)
+            return nil
+        }
+
+        let runs = CTLineGetGlyphRuns(shaped) as! [CTRun]
+        var glyphEntries: [(glyph: CGGlyph, index: Int)] = []
+        for run in runs {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+            CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &indices)
+            for i in 0..<count {
+                glyphEntries.append((glyphs[i], indices[i]))
+            }
+        }
+
+        guard !glyphEntries.isEmpty else {
+            recordUnshaped(key)
+            return nil
+        }
+        let substituted = glyphEntries.map(\.glyph)
+        guard substituted != nominal else {
+            recordUnshaped(key)
+            return nil
+        }
+
+        var groups: [(startIndex: Int, glyphs: [CGGlyph])] = []
+        for entry in glyphEntries {
+            guard entry.index >= 0 && entry.index < utf16.count else {
+                recordUnshaped(key)
+                return nil
+            }
+            if let last = groups.last {
+                if entry.index < last.startIndex {
+                    recordUnshaped(key)
+                    return nil
+                }
+                if entry.index == last.startIndex {
+                    groups[groups.count - 1].glyphs.append(entry.glyph)
+                } else {
+                    groups.append((entry.index, [entry.glyph]))
+                }
+            } else {
+                groups.append((entry.index, [entry.glyph]))
+            }
+        }
+
+        guard let firstGroup = groups.first, firstGroup.startIndex == 0 else {
+            recordUnshaped(key)
+            return nil
+        }
+
+        let bytes = Array(key.text.utf8)
+        guard bytes.count == utf16.count else {
+            recordUnshaped(key)
+            return nil
+        }
+
+        var clusters: [ShapedCluster] = []
+        var pendingLigatureStart: Int?
+
+        func flushPendingLigature(upTo end: Int) {
+            guard let start = pendingLigatureStart else { return }
+            let slice = String(decoding: bytes[start..<end], as: UTF8.self)
+            clusters.append(
+                ShapedCluster(
+                    columnOffset: start,
+                    cellCount: end - start,
+                    text: slice,
+                    isLigature: end - start > 1
+                )
+            )
+            pendingLigatureStart = nil
+        }
+
+        for i in groups.indices {
+            let start = groups[i].startIndex
+            let end = i + 1 < groups.count ? groups[i + 1].startIndex : utf16.count
+            let isPlain = (end - start == 1)
+                && groups[i].glyphs.count == 1
+                && groups[i].glyphs[0] == nominal[start]
+            if isPlain {
+                flushPendingLigature(upTo: start)
+                let slice = String(decoding: bytes[start..<end], as: UTF8.self)
+                clusters.append(
+                    ShapedCluster(columnOffset: start, cellCount: 1, text: slice, isLigature: false)
+                )
+            } else if pendingLigatureStart == nil {
+                pendingLigatureStart = start
+            }
+        }
+        flushPendingLigature(upTo: utf16.count)
+
+        guard clusters.contains(where: \.isLigature) else {
+            recordUnshaped(key)
+            return nil
+        }
+
+        if shapedClusterCache.count >= 4_096 {
+            shapedClusterCache.removeAll(keepingCapacity: true)
+        }
+        shapedClusterCache[key] = clusters
+        return clusters
     }
 
     func shapedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int, advance: CGFloat)? {
@@ -191,11 +317,15 @@ public final class GlyphAtlas {
             }
         }
 
+        recordUnshaped(key)
+        return nil
+    }
+
+    private func recordUnshaped(_ key: GlyphKey) {
         if unshapedKeys.count >= 4_096 {
             unshapedKeys.removeAll(keepingCapacity: true)
         }
         unshapedKeys.insert(key)
-        return nil
     }
 
     private func line(for key: GlyphKey, ligatures: Int?) -> CTLine {
