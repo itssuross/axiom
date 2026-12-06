@@ -38,6 +38,13 @@ public final class EditorPaneViewController: NSViewController {
     public private(set) var documentSymbols: [LSPDocumentSymbol] = []
     private var documentSymbolsURL: URL?
     private var documentSymbolsVersion: Int?
+    private var documentSymbolsGeneration: UInt64 = 0
+    private var cachedEnclosingState: (
+        url: URL?,
+        symbolsGeneration: UInt64,
+        caret: LSPPosition,
+        symbols: [LSPDocumentSymbol]
+    )?
     private var symbolFetchGeneration: UInt64 = 0
     private var pendingSymbolRefreshTask: Task<Void, Never>?
 
@@ -207,6 +214,7 @@ public final class EditorPaneViewController: NSViewController {
             documentSymbols = []
             documentSymbolsURL = activeURL
             documentSymbolsVersion = nil
+            documentSymbolsGeneration &+= 1
             refreshDocumentSymbols()
         } else if activeURL != nil && activeVersion != documentSymbolsVersion {
             refreshDocumentSymbols()
@@ -428,6 +436,7 @@ public final class EditorPaneViewController: NSViewController {
         documentSymbolsURL = standardized
         documentSymbolsVersion = version
         documentSymbols = symbols
+        documentSymbolsGeneration &+= 1
         syncBreadcrumbs(for: active)
         return true
     }
@@ -444,6 +453,7 @@ public final class EditorPaneViewController: NSViewController {
             documentSymbols = []
             documentSymbolsURL = nil
             documentSymbolsVersion = nil
+            documentSymbolsGeneration &+= 1
             if let pane = workspace.pane(for: paneID) {
                 syncBreadcrumbs(for: pane.activeEditor)
             }
@@ -473,16 +483,35 @@ public final class EditorPaneViewController: NSViewController {
     private func syncBreadcrumbs(for active: EditorController) {
         let activeURL = active.fileURL?.standardizedFileURL
         let validSymbols: [LSPDocumentSymbol]
+        let activeSymbolsGeneration: UInt64
         if let activeURL, activeURL == documentSymbolsURL {
             validSymbols = documentSymbols
+            activeSymbolsGeneration = documentSymbolsGeneration
         } else {
             validSymbols = []
+            activeSymbolsGeneration = 0
         }
 
-        let rope = active.document.rope
-        let head = min(max(active.document.selections.primary.head, 0), rope.byteCount)
-        let caretPosition = WorkspaceController.lspPosition(forByteOffset: head, in: rope)
-        let enclosing = LSPDocumentSymbol.enclosingChain(for: caretPosition, in: validSymbols)
+        let enclosing: [LSPDocumentSymbol]
+        if validSymbols.isEmpty {
+            enclosing = []
+            cachedEnclosingState = nil
+        } else {
+            let rope = active.document.rope
+            let head = min(max(active.document.selections.primary.head, 0), rope.byteCount)
+            let caretPosition = WorkspaceController.lspPosition(forByteOffset: head, in: rope)
+            if let cached = cachedEnclosingState,
+               cached.url == activeURL,
+               cached.symbolsGeneration == activeSymbolsGeneration,
+               cached.caret == caretPosition
+            {
+                enclosing = cached.symbols
+            } else {
+                let computed = LSPDocumentSymbol.enclosingChain(for: caretPosition, in: validSymbols)
+                cachedEnclosingState = (activeURL, activeSymbolsGeneration, caretPosition, computed)
+                enclosing = computed
+            }
+        }
 
         breadcrumbBarView.update(
             fileURL: activeURL,
