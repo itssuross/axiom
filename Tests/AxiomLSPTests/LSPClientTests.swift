@@ -261,6 +261,71 @@ final class LSPClientTests: XCTestCase {
         XCTAssertLessThan(stopElapsed, .seconds(1))
     }
 
+    func testStopMeetsDeadlineWhenServerStdinIsFull() async throws {
+        let stalled = workspaceURL.appending(path: "stdin-stalled")
+        let client = LSPClient(spec: LSPServerSpec(
+            language: .swift, executableURL: serverURL, arguments: ["--stall-stdin", stalled.path]
+        ))
+        try await client.start(rootURL: workspaceURL)
+
+        let clock = ContinuousClock()
+        let readinessDeadline = clock.now.advanced(by: .seconds(2))
+        while !FileManager.default.fileExists(atPath: stalled.path), clock.now < readinessDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stalled.path))
+
+        let uri = LSPURI.fromFileURL(workspaceURL.appending(path: "blocked.swift"))
+        let text = String(repeating: "x", count: 2 * 1024 * 1024)
+        let blockedWrite = Task { try await client.didChange(uri: uri, version: 2, text: text) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let start = clock.now
+        await client.stop()
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(1))
+        switch await blockedWrite.result {
+        case .failure: break
+        case .success: XCTFail("The stalled change should fail when the server is terminated")
+        }
+    }
+
+    func testDocumentSyncOptionsControlOpenCloseAndSaveOnTheWire() async throws {
+        let cases: [(options: String, expected: [String], savedText: String?)] = [
+            (#"{"openClose":false,"change":0,"save":{"includeText":false}}"#, ["didSave"], nil),
+            (#"{"openClose":true,"save":false}"#, ["didOpen", "didClose"], nil),
+            (#"{"openClose":true,"save":true}"#, ["didOpen", "didSave", "didClose"], nil),
+            (#"{"save":{"includeText":true}}"#, ["didSave"], "saved text"),
+            ("{}", [], nil),
+        ]
+        for (index, scenario) in cases.enumerated() {
+            let wireLog = workspaceURL.appending(path: "sync-wire-\(index).jsonl")
+            let client = LSPClient(spec: LSPServerSpec(
+                language: .swift, executableURL: serverURL,
+                arguments: ["--sync-options", scenario.options, "--record-documents", wireLog.path]
+            ))
+            try await client.start(rootURL: workspaceURL)
+            let uri = LSPURI.fromFileURL(workspaceURL.appending(path: "sync.swift"))
+            try await client.didOpen(uri: uri, languageID: "swift", version: 1, text: "original")
+            try await client.didChange(uri: uri, version: 2, text: "changed")
+            try await client.didSave(uri: uri, text: "saved text")
+            try await client.didClose(uri: uri)
+            _ = try await client.hover(uri: uri, position: LSPPosition(line: 0, character: 0))
+            await client.stop()
+
+            let wireText = (try? String(contentsOf: wireLog, encoding: .utf8)) ?? ""
+            let messages = try wireText.split(separator: "\n").map { line in
+                try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            }
+            XCTAssertEqual(messages.compactMap { $0["method"] as? String }, scenario.expected.map { "textDocument/" + $0 })
+            if let save = messages.first(where: { $0["method"] as? String == "textDocument/didSave" }) {
+                let params = try XCTUnwrap(save["params"] as? [String: Any])
+                XCTAssertEqual((params["textDocument"] as? [String: String])?["uri"], uri)
+                XCTAssertEqual(params["text"] as? String, scenario.savedText)
+                XCTAssertEqual(Set(params.keys), scenario.savedText == nil ? ["textDocument"] : ["textDocument", "text"])
+            }
+        }
+    }
+
     func testDocumentSyncModesIncrementalUTF16AndNone() async throws {
         let incrementalLog = workspaceURL.appendingPathComponent("incremental-changes.jsonl")
         let incrementalClient = LSPClient(
@@ -287,6 +352,11 @@ final class LSPClientTests: XCTestCase {
             "😀ab",
             "😀a!b",
             "😀a!\nline2",
+            "😀a!\r\nline2",
+            "😀a!\nline2",
+            "😀a!\r\nline2",
+            "😀a!\rX\nline2",
+            "😀a!\rX\nend",
         ]
         try await incrementalClient.didOpen(uri: uri, languageID: "swift", version: 1, text: states[0])
         for index in 1..<states.count {
@@ -330,6 +400,12 @@ final class LSPClientTests: XCTestCase {
                 XCTAssertEqual(range.start, LSPPosition(line: 0, character: 3))
                 XCTAssertEqual(range.end, LSPPosition(line: 0, character: 3))
                 XCTAssertEqual(replacement, "!")
+            } else if idx == 5 || idx == 7 {
+                XCTAssertEqual(range.start, LSPPosition(line: 0, character: 4))
+                XCTAssertEqual(range.end, LSPPosition(line: 1, character: 0))
+                XCTAssertEqual(replacement, idx == 5 ? "\n" : "\rX\n")
+            } else if idx == 8 {
+                XCTAssertEqual(range.start, LSPPosition(line: 2, character: 0))
             }
 
             reconstructed = applyUTF16RangeEdit(range, replacement: replacement, to: reconstructed)
@@ -482,6 +558,40 @@ final class LSPClientTests: XCTestCase {
         await manager.shutdownAll()
     }
 
+    func testDiagnosticsFromClosedGenerationStayClearedAfterReopen() async throws {
+        let config = try AxiomConfig.load(fromTOML: "[lsp]\nswift = \"\(serverURL.path)\"")
+        let manager = LSPWorkspaceManager(rootURL: workspaceURL, config: config)
+        defer { Task { await manager.shutdownAll() } }
+
+        let received = Mutex<[String]>([])
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        await manager.setDiagnosticsUpdateHandler { _, diagnostics in
+            for diagnostic in diagnostics {
+                received.withLock { $0.append(diagnostic.message) }
+                continuation.yield(diagnostic.message)
+            }
+        }
+        defer { continuation.finish() }
+
+        let fileURL = workspaceURL.appending(path: "reopen.swift")
+        await manager.documentOpened(url: fileURL, language: .swift, text: "ERROR")
+        _ = try await waitForDiagnostic(in: stream, matching: { $0.hasPrefix("open:") }, timeoutSeconds: 5)
+        await manager.documentChanged(url: fileURL, text: "HOLD_DIAGNOSTICS")
+        let firstVersion = await manager.documentVersion(for: fileURL)
+        XCTAssertEqual(firstVersion, 2)
+        await manager.documentClosed(url: fileURL)
+        await manager.documentOpened(url: fileURL, language: .swift, text: "REOPEN_DELAYED")
+        let reopenedVersion = await manager.documentVersion(for: fileURL)
+        XCTAssertEqual(reopenedVersion, 3)
+
+        await manager.documentChanged(url: fileURL, text: "PUBLISH_CURRENT_VERSION")
+        _ = try await waitForDiagnostic(in: stream, matching: { $0 == "versioned:v4" }, timeoutSeconds: 5)
+        let diagnostics = await manager.diagnostics(for: fileURL)
+        XCTAssertEqual(diagnostics.map(\.message), ["versioned:v4"])
+        XCTAssertFalse(received.withLock { $0.contains("closed generation") })
+        await manager.shutdownAll()
+    }
+
     func testRegisteredClientDeallocatesAfterShutdownAndAfterServerExit() async throws {
         let toml = """
         [lsp]
@@ -538,7 +648,13 @@ final class LSPClientTests: XCTestCase {
                 }
                 let unit = value.utf16[index]
                 index = value.utf16.index(after: index)
-                if unit == 0x0A {
+                if unit == 0x0D {
+                    if index < value.utf16.endIndex, value.utf16[index] == 0x0A {
+                        index = value.utf16.index(after: index)
+                    }
+                    line += 1
+                    col = 0
+                } else if unit == 0x0A {
                     line += 1
                     col = 0
                 } else {
@@ -770,6 +886,11 @@ final class LSPClientTests: XCTestCase {
         return args[idx + 1]
     }
     let syncModeOverride = argValue("--sync-mode").flatMap(Int.init)
+    let syncOptions = argValue("--sync-options").flatMap {
+        try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+    }
+    let recordDocuments = argValue("--record-documents")
+    let stalled = argValue("--stall-stdin")
     let recordChangesPath = argValue("--record-changes")
     let delayShutdownMs = argValue("--delay-shutdown-ms").flatMap(Int.init) ?? 0
     let delayHoverMs = argValue("--delay-hover-ms").flatMap(Int.init) ?? 0
@@ -786,6 +907,7 @@ final class LSPClientTests: XCTestCase {
 
     var ackedProgress = false
     var ackedConfig = false
+    var heldDiagnostics: [String: Int] = [:]
 
     while let message = readMessage() {
         let method = message["method"] as? String
@@ -804,6 +926,13 @@ final class LSPClientTests: XCTestCase {
             continue
         }
 
+        if let recordDocuments, method?.hasPrefix("textDocument/did") == true,
+           let payload = try? JSONSerialization.data(withJSONObject: message),
+           let line = String(data: payload, encoding: .utf8)
+        {
+            appendLine(line, to: recordDocuments)
+        }
+
         switch method {
         case "initialize":
             if let initSignalFile {
@@ -815,7 +944,8 @@ final class LSPClientTests: XCTestCase {
                     }
                 }
             }
-            let syncCapability: Any = syncModeOverride ?? ["openClose": true, "change": 1]
+            let syncCapability: Any = syncModeOverride.map { $0 as Any }
+                ?? syncOptions ?? ["openClose": true, "change": 1]
             sendMessage([
                 "jsonrpc": "2.0",
                 "id": id ?? 0,
@@ -830,6 +960,11 @@ final class LSPClientTests: XCTestCase {
             ])
 
         case "initialized":
+            if let stalled {
+                try? Data().write(to: URL(fileURLWithPath: stalled))
+                sleep(3)
+                continue
+            }
             sendMessage([
                 "jsonrpc": "2.0",
                 "id": "srv-progress-1",
@@ -855,11 +990,20 @@ final class LSPClientTests: XCTestCase {
                let text = doc["text"] as? String
             {
                 let diagURI = lowercaseDiagURI ? lowercasePercentEscapes(uri) : uri
-                if text.contains("ERROR") || text.contains("REPLAY") {
+                if text == "REOPEN_DELAYED", let held = heldDiagnostics.removeValue(forKey: uri) {
+                    publishDiagnostics(uri: uri, message: "closed generation", version: held)
+                } else if text.contains("ERROR") || text.contains("REPLAY") {
                     publishDiagnostics(uri: diagURI, message: "open:v\(version):\(text)", severity: 1)
                 } else {
                     publishDiagnostics(uri: diagURI, message: nil)
                 }
+            }
+
+        case "textDocument/didClose":
+            if let doc = params?["textDocument"] as? [String: Any], let uri = doc["uri"] as? String,
+               let held = heldDiagnostics[uri]
+            {
+                publishDiagnostics(uri: uri, message: "closed generation", version: held)
             }
 
         case "textDocument/didChange":
@@ -880,7 +1024,9 @@ final class LSPClientTests: XCTestCase {
                 if text.contains("TRIGGER_CRASH") {
                     Darwin._exit(42)
                 }
-                if text.contains("PUBLISH_STALE_V1") {
+                if text == "HOLD_DIAGNOSTICS" {
+                    heldDiagnostics[uri] = version
+                } else if text.contains("PUBLISH_STALE_V1") {
                     publishDiagnostics(uri: diagURI, message: "stale:v1", severity: 1, version: 1)
                 } else if text.contains("PUBLISH_CURRENT_VERSION") {
                     publishDiagnostics(uri: diagURI, message: "versioned:v\(version)", severity: 1, version: version)
