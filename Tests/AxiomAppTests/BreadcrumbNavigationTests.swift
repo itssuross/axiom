@@ -35,6 +35,9 @@ final class BreadcrumbNavigationTests: XCTestCase {
         try workspace.openDirectory(url: root)
         try workspace.openFile(url: file)
 
+        workspace.notifyDocumentChanged(url: file, text: "struct Intermediate {}")
+        workspace.notifyDocumentChanged(url: file, text: "struct Shared {}")
+
         let windowController = EditorWindowController(workspace: workspace)
         windowController.suppressWelcomeView = true
         defer {
@@ -102,12 +105,22 @@ final class BreadcrumbNavigationTests: XCTestCase {
         try output.write(contentsOf: Data("Content-Length: \(payload.count)\r\n\r\n".utf8) + payload)
     }
 
+    var versions: [Int] = []
+    var text = ""
     while let message = try readMessage() {
         let method = message["method"] as? String
         let id = message["id"] ?? 0
         switch method {
         case "initialize":
             try send(["capabilities": ["textDocumentSync": 1, "documentSymbolProvider": true]], to: id)
+        case "textDocument/didOpen", "textDocument/didChange":
+            if let params = message["params"] as? [String: Any],
+               let document = params["textDocument"] as? [String: Any],
+               let version = document["version"] as? Int {
+                versions.append(version)
+                let changes = params["contentChanges"] as? [[String: Any]]
+                text = document["text"] as? String ?? changes?.last?["text"] as? String ?? ""
+            }
         case "textDocument/documentSymbol":
             try record.write(contentsOf: Data("request\n".utf8))
             for _ in 0..<500 where !FileManager.default.fileExists(atPath: release.path) {
@@ -115,7 +128,8 @@ final class BreadcrumbNavigationTests: XCTestCase {
             }
             let position = ["line": 0, "character": 0]
             let range = ["start": position, "end": position]
-            try send([["name": "Shared", "kind": 23, "range": range, "selectionRange": range]], to: id)
+            let name = versions == [1, 2, 3] && text == "struct Shared {}" ? "Shared" : "OutOfOrder"
+            try send([["name": name, "kind": 23, "range": range, "selectionRange": range]], to: id)
         case "shutdown":
             try send(NSNull(), to: id)
         case "exit":
