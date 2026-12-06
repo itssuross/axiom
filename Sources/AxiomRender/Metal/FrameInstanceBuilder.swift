@@ -207,13 +207,13 @@ public struct FrameInstanceBuilder {
             utf16OffsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
 
             func appendGlyph(
-                _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xScale: CGFloat = 1
+                _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
             ) {
                 guard entry.pixelWidth > 0, entry.pixelHeight > 0 else { return }
-                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
-                let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) * xScale / scale, scale: scale)
+                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x + xOffset
+                let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
                 let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
-                let glyphW = CGFloat(entry.pixelWidth) * xScale / scale
+                let glyphW = CGFloat(entry.pixelWidth) / scale
                 let glyphH = CGFloat(entry.pixelHeight) / scale
                 guard glyphX + glyphW >= gutterWidth, glyphX <= viewport.viewportSize.width else { return }
 
@@ -235,11 +235,34 @@ public struct FrameInstanceBuilder {
 
             func flushRun() {
                 guard !run.isEmpty else { return }
-                if run.utf8.count > 1, let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: run)) {
-                    appendGlyph(
-                        shaped.entry, page: shaped.page, at: runColumn, color: runStyle.color,
-                        xScale: CGFloat(run.utf8.count) * cellWidth / shaped.advance
-                    )
+                if run.utf8.count > 1, let clusters = atlas.shapedClusters(for: runStyle.glyphKey(for: run)) {
+                    for cluster in clusters {
+                        if cluster.isLigature,
+                            let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: cluster.text))
+                        {
+                            let slotWidth = CGFloat(cluster.cellCount) * cellWidth
+                            let xOffset = max(0, (slotWidth - shaped.advance) * 0.5)
+                            appendGlyph(
+                                shaped.entry,
+                                page: shaped.page,
+                                at: runColumn + cluster.columnOffset,
+                                color: runStyle.color,
+                                xOffset: xOffset
+                            )
+                        } else {
+                            for (offset, character) in cluster.text.enumerated() {
+                                let (entry, page) = atlas.rasterizedGlyph(
+                                    for: runStyle.glyphKey(for: String(character))
+                                )
+                                appendGlyph(
+                                    entry,
+                                    page: page,
+                                    at: runColumn + cluster.columnOffset + offset,
+                                    color: runStyle.color
+                                )
+                            }
+                        }
+                    }
                 } else {
                     for (offset, character) in run.enumerated() {
                         let (entry, page) = atlas.rasterizedGlyph(for: runStyle.glyphKey(for: String(character)))
