@@ -1159,7 +1159,7 @@ public final class WorkspaceController {
         if let themesDirectory {
             self.themesDirectory = themesDirectory
         }
-        applyConfiguration(EditorController.loadDefaultConfig(from: configURL))
+        applyConfiguration(EditorController.loadConfigIfValid(from: configURL) ?? config)
     }
 
     public func toggleTheme() {
