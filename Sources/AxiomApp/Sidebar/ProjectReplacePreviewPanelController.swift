@@ -12,6 +12,11 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
     private static let defaultSize = NSSize(width: 680, height: 480)
     private static let fileCellIdentifier = NSUserInterfaceItemIdentifier("AxiomReplacePreviewFileCell")
     private static let matchCellIdentifier = NSUserInterfaceItemIdentifier("AxiomReplacePreviewMatchCell")
+    private static let initialExpandedFileLimit = 20
+    private static let initialExpandedMatchBudget = 100
+    private static let maxPreviewLinesPerSide = 6
+    private static let diffLineHeight: CGFloat = 15.0
+    private static let matchRowVerticalChrome: CGFloat = 8.0
 
     private final class FileRowItem {
         let preview: FileReplacementPreview
@@ -80,6 +85,10 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
 
     private let theme: EditorTheme
     private let fileItems: [FileRowItem]
+    private let fileItemByPath: [String: FileRowItem]
+    private let matchLocationByID: [String: (fileItem: FileRowItem, matchItem: MatchRowItem)]
+    private let dirtyMatchedFileCount: Int
+    private var didCompleteDismissal = false
     private weak var presentedParentWindow: NSWindow?
 
     private let headerGlassView = NSGlassEffectView(chromeCornerRadius: 10)
@@ -97,6 +106,7 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
     public init(
         preview: ProjectReplacePreview,
         theme: EditorTheme,
+        dirtyOpenFileURLs: Set<URL> = [],
         onConfirm: ((ProjectReplacePreview, Set<String>) -> Void)? = nil,
         onCancel: (() -> Void)? = nil
     ) {
@@ -104,7 +114,26 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
         self.theme = theme
         self.onConfirm = onConfirm
         self.onCancel = onCancel
-        self.fileItems = preview.files.map(FileRowItem.init)
+        let createdFileItems = preview.files.map(FileRowItem.init)
+        self.fileItems = createdFileItems
+
+        var byPath: [String: FileRowItem] = [:]
+        byPath.reserveCapacity(createdFileItems.count)
+        var byMatchID: [String: (fileItem: FileRowItem, matchItem: MatchRowItem)] = [:]
+        byMatchID.reserveCapacity(preview.totalMatchCount)
+        for fileItem in createdFileItems {
+            byPath[fileItem.preview.relativePath] = fileItem
+            for matchItem in fileItem.matchItems {
+                byMatchID[matchItem.preview.id] = (fileItem, matchItem)
+            }
+        }
+        self.fileItemByPath = byPath
+        self.matchLocationByID = byMatchID
+
+        let standardizedDirty = Set(dirtyOpenFileURLs.map(\.standardizedFileURL))
+        self.dirtyMatchedFileCount = preview.files.reduce(0) { count, file in
+            count + (!file.isStale && standardizedDirty.contains(file.fileURL.standardizedFileURL) ? 1 : 0)
+        }
 
         var initialIncluded = Set<String>()
         for file in preview.files where !file.isStale {
@@ -131,8 +160,18 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
         setupUI(in: panel)
         updateSummaryAndControls()
         outlineView.reloadData()
+
+        var expandedFiles = 0
+        var expandedMatches = 0
         for item in fileItems {
-            outlineView.expandItem(item)
+            let matchesInFile = item.matchItems.count
+            let withinBudget = expandedFiles < Self.initialExpandedFileLimit
+                && expandedMatches + matchesInFile <= Self.initialExpandedMatchBudget
+            if expandedFiles == 0 || withinBudget {
+                outlineView.expandItem(item)
+                expandedFiles += 1
+                expandedMatches += matchesInFile
+            }
         }
     }
 
@@ -153,10 +192,10 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
     }
 
     public func setFileIncluded(_ included: Bool, relativePath: String) {
-        guard let file = preview.files.first(where: { $0.relativePath == relativePath }), !file.isStale else {
+        guard let fileItem = fileItemByPath[relativePath], !fileItem.preview.isStale else {
             return
         }
-        for match in file.matches {
+        for match in fileItem.preview.matches {
             if included {
                 includedMatchIDs.insert(match.id)
             } else {
@@ -164,13 +203,11 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
             }
         }
         updateSummaryAndControls()
-        outlineView.reloadData()
+        outlineView.reloadItem(fileItem, reloadChildren: true)
     }
 
     public func setMatchIncluded(_ included: Bool, matchID: String) {
-        guard let file = preview.files.first(where: { $0.matches.contains(where: { $0.id == matchID }) }),
-              !file.isStale
-        else {
+        guard let location = matchLocationByID[matchID], !location.fileItem.preview.isStale else {
             return
         }
         if included {
@@ -179,20 +216,40 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
             includedMatchIDs.remove(matchID)
         }
         updateSummaryAndControls()
-        outlineView.reloadData()
+        outlineView.reloadItem(location.fileItem, reloadChildren: false)
+        outlineView.reloadItem(location.matchItem, reloadChildren: false)
     }
 
     public func confirmApply() {
-        guard selectedMatchCount > 0 else { return }
+        guard !didCompleteDismissal, selectedMatchCount > 0 else { return }
+        didCompleteDismissal = true
         let selected = includedMatchIDs
         let targetPreview = preview
+        let confirmHandler = onConfirm
+        onConfirm = nil
+        onCancel = nil
         dismissSheetOrWindow()
-        onConfirm?(targetPreview, selected)
+        confirmHandler?(targetPreview, selected)
     }
 
     public func cancel() {
+        guard !didCompleteDismissal else { return }
+        didCompleteDismissal = true
+        let cancelHandler = onCancel
+        onConfirm = nil
+        onCancel = nil
         dismissSheetOrWindow()
-        onCancel?()
+        cancelHandler?()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        presentedParentWindow = nil
+        guard !didCompleteDismissal else { return }
+        didCompleteDismissal = true
+        let cancelHandler = onCancel
+        onConfirm = nil
+        onCancel = nil
+        cancelHandler?()
     }
 
     public func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -214,7 +271,23 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
     }
 
     public func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-        item is FileRowItem ? 26 : 38
+        if item is FileRowItem {
+            return 26
+        }
+        guard let matchItem = item as? MatchRowItem else { return 38 }
+        let beforeLines = Self.formatDiffBlock(
+            prefix: "- ",
+            text: matchItem.preview.beforeLine,
+            maxLines: Self.maxPreviewLinesPerSide
+        ).lineCount
+        let afterLines = matchItem.isStale
+            ? 1
+            : Self.formatDiffBlock(
+                prefix: "+ ",
+                text: matchItem.preview.afterLine,
+                maxLines: Self.maxPreviewLinesPerSide
+            ).lineCount
+        return max(38, CGFloat(beforeLines + afterLines) * Self.diffLineHeight + Self.matchRowVerticalChrome)
     }
 
     public func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
@@ -256,14 +329,24 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
             cell.lineLabel.stringValue = ":\(previewItem.match.lineNumber)"
             cell.lineLabel.textColor = .secondaryLabelColor
 
-            cell.beforeLabel.stringValue = "- \(previewItem.beforeLine.trimmingCharacters(in: .whitespaces))"
+            let beforeFormatted = Self.formatDiffBlock(
+                prefix: "- ",
+                text: previewItem.beforeLine,
+                maxLines: Self.maxPreviewLinesPerSide
+            )
+            cell.beforeLabel.stringValue = beforeFormatted.text
             cell.beforeLabel.textColor = NSColor(themeColor: theme.diagnosticError)
 
             if matchItem.isStale {
                 cell.afterLabel.stringValue = "File changed on disk since searching"
                 cell.afterLabel.textColor = NSColor(themeColor: theme.diagnosticWarning)
             } else {
-                cell.afterLabel.stringValue = "+ \(previewItem.afterLine.trimmingCharacters(in: .whitespaces))"
+                let afterFormatted = Self.formatDiffBlock(
+                    prefix: "+ ",
+                    text: previewItem.afterLine,
+                    maxLines: Self.maxPreviewLinesPerSide
+                )
+                cell.afterLabel.stringValue = afterFormatted.text
                 cell.afterLabel.textColor = NSColor(themeColor: theme.gitAdded)
             }
             return cell
@@ -364,7 +447,7 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
         footerStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(footerStack)
 
-        let hasWarning = preview.isTruncated || preview.staleFileCount > 0
+        let hasWarning = preview.isTruncated || preview.staleFileCount > 0 || dirtyMatchedFileCount > 0
         warningBanner.isHidden = !hasWarning
 
         var constraints: [NSLayoutConstraint] = [
@@ -480,11 +563,17 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
         cell.beforeLabel.translatesAutoresizingMaskIntoConstraints = false
         cell.beforeLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         cell.beforeLabel.lineBreakMode = .byTruncatingTail
+        cell.beforeLabel.maximumNumberOfLines = 0
+        cell.beforeLabel.usesSingleLineMode = false
+        cell.beforeLabel.cell?.wraps = false
         cell.beforeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         cell.afterLabel.translatesAutoresizingMaskIntoConstraints = false
         cell.afterLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         cell.afterLabel.lineBreakMode = .byTruncatingTail
+        cell.afterLabel.maximumNumberOfLines = 0
+        cell.afterLabel.usesSingleLineMode = false
+        cell.afterLabel.cell?.wraps = false
         cell.afterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         cell.addSubview(cell.checkbox)
@@ -526,6 +615,10 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
         if preview.staleFileCount > 0 {
             let suffix = preview.staleFileCount == 1 ? "file changed" : "files changed"
             warnings.append("\(preview.staleFileCount) \(suffix) on disk since searching and cannot be applied until you search again.")
+        }
+        if dirtyMatchedFileCount > 0 {
+            let suffix = dirtyMatchedFileCount == 1 ? "open file has" : "open files have"
+            warnings.append("\(dirtyMatchedFileCount) \(suffix) unsaved edits that may conflict with disk replacements.")
         }
         warningLabel.stringValue = warnings.joined(separator: " ")
 
@@ -577,5 +670,41 @@ public final class ProjectReplacePreviewPanelController: NSWindowController,
 
     @objc private func handleApply(_ sender: Any?) {
         confirmApply()
+    }
+
+    internal static func formatDiffBlock(
+        prefix: String,
+        text: String,
+        maxLines: Int
+    ) -> (text: String, lineCount: Int) {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.count <= maxLines {
+            return (lines.map { prefix + $0 }.joined(separator: "\n"), max(1, lines.count))
+        }
+        let kept = max(1, maxLines - 1)
+        let omitted = lines.count - kept
+        var formatted = lines.prefix(kept).map { prefix + $0 }
+        formatted.append("\(prefix)… (+\(omitted) more lines)")
+        return (formatted.joined(separator: "\n"), formatted.count)
+    }
+
+    internal var expandedFileCountForTesting: Int {
+        fileItems.reduce(0) { $0 + (outlineView.isItemExpanded($1) ? 1 : 0) }
+    }
+
+    internal func rowHeightForMatch(id: String) -> CGFloat? {
+        guard let location = matchLocationByID[id] else { return nil }
+        return outlineView(outlineView, heightOfRowByItem: location.matchItem)
+    }
+
+    internal func displayedDiffTextsForMatch(id: String) -> (before: String, after: String)? {
+        guard let location = matchLocationByID[id],
+              let cell = outlineView(outlineView, viewFor: nil, item: location.matchItem) as? MatchPreviewCellView
+        else {
+            return nil
+        }
+        return (cell.beforeLabel.stringValue, cell.afterLabel.stringValue)
     }
 }
