@@ -97,14 +97,11 @@ public struct GitRepositoryClient: Sendable {
                     "Refusing to remove path outside repository root: \(relativePath)"
                 )
             }
-            var info = stat()
-            guard lstat(resolvedTarget.path, &info) == 0, (info.st_mode & S_IFMT) != S_IFDIR else {
-                throw GitRepositoryError.commandFailed("Expected an untracked file: \(relativePath)")
-            }
-            do {
-                try FileManager.default.removeItem(at: resolvedTarget)
-            } catch {
-                throw GitRepositoryError.commandFailed(error.localizedDescription)
+            guard unlink(resolvedTarget.path) == 0 else {
+                let code = errno
+                throw GitRepositoryError.commandFailed(
+                    "Could not discard \(relativePath): \(String(cString: strerror(code)))"
+                )
             }
             return
         }
