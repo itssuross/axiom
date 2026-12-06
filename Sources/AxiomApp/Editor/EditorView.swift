@@ -282,6 +282,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     isolated deinit {
+        intelligenceTask?.cancel()
         stopBlinkTimer()
         displayLinkPacer?.invalidate()
     }
