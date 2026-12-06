@@ -1,3 +1,4 @@
+import AxiomCore
 import AxiomRender
 import AxiomSyntax
 import Foundation
@@ -129,4 +130,43 @@ final class ThemeLoaderTests: XCTestCase {
         XCTAssertEqual(EditorTheme.resolve(named: "axiom-light", themesDirectory: tempDir), .axiomLight)
         XCTAssertEqual(EditorTheme.resolve(named: "missing-theme", themesDirectory: tempDir), .axiomDark)
     }
+
+    func testChromeColorsAndOpaqueViewports() throws {
+        let theme = try EditorTheme.load(fromTOML: """
+            [colors]
+            background = "#12345622"
+            ui_accent = "#AA4455"
+            chrome_tint = "#ABCDEF33"
+            selection = "#00112244"
+            [terminal]
+            background = "#45678922"
+            """)
+        XCTAssertEqual(theme.background, RGBAColor(hex: "#123456"))
+        XCTAssertEqual(theme.terminalBackground, RGBAColor(hex: "#456789"))
+        XCTAssertEqual(theme.uiAccent, RGBAColor(hex: "#AA4455"))
+        XCTAssertEqual(theme.chromeTint, RGBAColor(hex: "#ABCDEF33"))
+        XCTAssertEqual(theme.selection, RGBAColor(hex: "#00112244"))
+    }
+
+    func testAppearanceSelectionFallsBackToMatchingBuiltIn() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "[colors]\nui_accent = \"invalid\"".write(
+            to: directory.appending(path: "night.toml"), atomically: true, encoding: .utf8
+        )
+        try "[colors".write(
+            to: directory.appending(path: "broken.toml"), atomically: true, encoding: .utf8
+        )
+        var config = AxiomConfig(lightTheme: "broken", darkTheme: "night")
+        let night = EditorTheme.resolve(config: config, systemIsDark: true, themesDirectory: directory)
+        XCTAssertEqual(night.name, "night")
+        XCTAssertEqual(night.uiAccent, night.cursor)
+        XCTAssertEqual(EditorTheme.resolve(config: config, systemIsDark: false, themesDirectory: directory), .axiomLight)
+        config.theme = "axiom-light"
+        XCTAssertEqual(EditorTheme.resolve(config: config, systemIsDark: true, themesDirectory: directory), .axiomLight)
+        config.theme = "../night"
+        XCTAssertEqual(EditorTheme.resolve(config: config, systemIsDark: false, themesDirectory: directory), .axiomDark)
+    }
+
 }
