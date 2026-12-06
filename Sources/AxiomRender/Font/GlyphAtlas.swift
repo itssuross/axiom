@@ -49,26 +49,48 @@ public struct GlyphEntry: Sendable, Equatable {
 
 @MainActor
 public final class GlyphAtlas {
-    private static let padding = 1
+    private nonisolated static let padding = 1
+    private nonisolated static let uploadRingSlots = 3
     private static let bgraBitmapInfo: UInt32 =
         CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
 
-    public var texture: MTLTexture { textures[textures.count - 1] }
-    private(set) var textures: [MTLTexture]
+    public var texture: MTLTexture { arrayTexture }
+    public var pageCount: Int { arrayTexture.arrayLength }
+    private(set) var arrayTexture: MTLTexture
     private var atlasReads: [ObjectIdentifier: MTLCommandBuffer] = [:]
 
+    private struct SliceState {
+        var cursorX: Int = GlyphAtlas.padding
+        var cursorY: Int = GlyphAtlas.padding
+        var shelfHeight: Int = 0
+        var lastUsedFrame: UInt64 = 0
+    }
+
     private enum PendingOperation {
-        case copy(source: MTLTexture, destination: MTLTexture, width: Int, height: Int)
-        case upload(texture: MTLTexture, x: Int, y: Int, width: Int, height: Int, bytesPerRow: Int, pixels: [UInt8])
+        case copySlices(source: MTLTexture, destination: MTLTexture, sliceCount: Int, width: Int, height: Int)
+        case upload(
+            texture: MTLTexture,
+            slice: Int,
+            x: Int,
+            y: Int,
+            width: Int,
+            height: Int,
+            bytesPerRow: Int,
+            pixels: [UInt8]
+        )
     }
 
     private var pendingOperations: [PendingOperation] = []
+    private var uploadBuffers: [MTLBuffer?] = Array(repeating: nil, count: GlyphAtlas.uploadRingSlots)
+    private var uploadSlotCommands: [MTLCommandBuffer?] = Array(repeating: nil, count: GlyphAtlas.uploadRingSlots)
+    private var uploadSlotCursor: Int = 0
     private var deferredUploadDepth: Int = 0
+
     internal private(set) var gpuBlitCopyCount: Int = 0
     internal private(set) var gpuBlitUploadCount: Int = 0
+    internal private(set) var evictionCount: Int = 0
     internal private(set) var atlasGeneration: UInt64 = 0
     internal private(set) var growthGeneration: UInt64 = 0
-    internal private(set) var lastGrownPage: Int = 0
     internal private(set) var lastGrowthUVScale: SIMD2<Float> = SIMD2<Float>(1, 1)
     internal var pendingOperationCount: Int { pendingOperations.count }
 
@@ -79,8 +101,9 @@ public final class GlyphAtlas {
     }
 
     private let device: MTLDevice
+    private let initialDimension: Int
     private let maxDimension: Int
-    private let maxPages: Int
+    public let maxPages: Int
     private let colorSpace: CGColorSpace
     private let whiteColor: CGColor
     private let measureContext: CGContext?
@@ -105,16 +128,17 @@ public final class GlyphAtlas {
     private var cache: [AtlasKey: (entry: GlyphEntry, page: Int, advance: CGFloat)] = [:]
     private var shapedClusterCache: [GlyphKey: [ShapedCluster]] = [:]
     private var unshapedKeys: Set<GlyphKey> = []
-    private var cursorX: Int = GlyphAtlas.padding
-    private var cursorY: Int = GlyphAtlas.padding
-    private var shelfHeight: Int = 0
+    private var sliceStates: [SliceState] = [SliceState()]
+    private var activeSlice: Int = 0
+    private var currentFrameIndex: UInt64 = 1
 
     public init(
         device: MTLDevice,
         metrics: FontMetrics,
         initialDimension: Int = 1024,
         maxDimension: Int = 4096,
-        maxPages: Int = 4
+        maxPages: Int = 4,
+        prewarmASCII: Bool = false
     ) {
         let clampedInitial = max(64, initialDimension)
         let clampedMax = max(clampedInitial, maxDimension)
@@ -122,6 +146,7 @@ public final class GlyphAtlas {
 
         self.device = device
         self.metrics = metrics
+        self.initialDimension = clampedInitial
         self.maxDimension = clampedMax
         self.maxPages = max(1, maxPages)
         self.colorSpace = colorSpace
@@ -136,18 +161,31 @@ public final class GlyphAtlas {
             space: colorSpace,
             bitmapInfo: Self.bgraBitmapInfo
         )
-        self.textures = [Self.makeTexture(device: device, dimension: clampedInitial)]
+        self.arrayTexture = Self.makeArrayTexture(device: device, dimension: clampedInitial, arrayLength: 1)
+        self.sliceStates = [SliceState(lastUsedFrame: 1)]
         self.regularFont = metrics.makeCTFont(isBold: false, isItalic: false)
         self.boldFont = metrics.makeCTFont(isBold: true, isItalic: false)
         self.italicFont = metrics.makeCTFont(isBold: false, isItalic: true)
         self.boldItalicFont = metrics.makeCTFont(isBold: true, isItalic: true)
+
+        if prewarmASCII {
+            self.prewarmASCII()
+        }
+    }
+
+    public func prewarmASCII() {
+        let styles: [(Bool, Bool)] = [(false, false), (true, false), (false, true)]
+        for (isBold, isItalic) in styles {
+            for scalarValue in 0x20...0x7E {
+                guard let scalar = Unicode.Scalar(scalarValue) else { continue }
+                _ = rasterizedGlyph(for: GlyphKey(text: String(scalar), isBold: isBold, isItalic: isItalic))
+            }
+        }
     }
 
     func beginFrame() {
         pruneCompletedReads()
-        if textures.count > maxPages {
-            clearAtlas(dimension: maxDimension)
-        }
+        currentFrameIndex &+= 1
     }
 
     func beginDeferredUploads() {
@@ -167,14 +205,14 @@ public final class GlyphAtlas {
 
         var totalStagingBytes = 0
         for operation in pendingOperations {
-            if case .upload(_, _, _, _, _, _, let pixels) = operation {
+            if case .upload(_, _, _, _, _, _, _, let pixels) = operation {
                 totalStagingBytes += pixels.count
             }
         }
 
         let stagingBuffer: MTLBuffer?
         if totalStagingBytes > 0 {
-            stagingBuffer = device.makeBuffer(length: totalStagingBytes, options: .storageModeShared)
+            stagingBuffer = acquireUploadBuffer(byteCount: totalStagingBytes, for: commandBuffer)
         } else {
             stagingBuffer = nil
         }
@@ -186,21 +224,24 @@ public final class GlyphAtlas {
         var stagingOffset = 0
         for operation in pendingOperations {
             switch operation {
-            case .copy(let source, let destination, let width, let height):
-                blit.copy(
-                    from: source,
-                    sourceSlice: 0,
-                    sourceLevel: 0,
-                    sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                    sourceSize: MTLSize(width: width, height: height, depth: 1),
-                    to: destination,
-                    destinationSlice: 0,
-                    destinationLevel: 0,
-                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
-                )
+            case .copySlices(let source, let destination, let sliceCount, let width, let height):
+                let safeSlices = min(sliceCount, min(source.arrayLength, destination.arrayLength))
+                for slice in 0..<safeSlices {
+                    blit.copy(
+                        from: source,
+                        sourceSlice: slice,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: MTLSize(width: width, height: height, depth: 1),
+                        to: destination,
+                        destinationSlice: slice,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                }
                 gpuBlitCopyCount += 1
 
-            case .upload(let destination, let x, let y, let width, let height, let bytesPerRow, let pixels):
+            case .upload(let destination, let slice, let x, let y, let width, let height, let bytesPerRow, let pixels):
                 guard let stagingBuffer else { continue }
                 pixels.withUnsafeBytes { rawBuffer in
                     guard let baseAddress = rawBuffer.baseAddress else { return }
@@ -215,7 +256,7 @@ public final class GlyphAtlas {
                     sourceBytesPerImage: bytesPerRow * height,
                     sourceSize: MTLSize(width: width, height: height, depth: 1),
                     to: destination,
-                    destinationSlice: 0,
+                    destinationSlice: slice,
                     destinationLevel: 0,
                     destinationOrigin: MTLOrigin(x: x, y: y, z: 0)
                 )
@@ -226,6 +267,27 @@ public final class GlyphAtlas {
 
         blit.endEncoding()
         pendingOperations.removeAll(keepingCapacity: true)
+    }
+
+    private func acquireUploadBuffer(byteCount: Int, for commandBuffer: MTLCommandBuffer) -> MTLBuffer? {
+        for offset in 0..<Self.uploadRingSlots {
+            let slot = (uploadSlotCursor + offset) % Self.uploadRingSlots
+            if let previous = uploadSlotCommands[slot],
+               previous.status != .completed && previous.status != .error
+            {
+                continue
+            }
+            if uploadBuffers[slot] == nil || (uploadBuffers[slot]?.length ?? 0) < byteCount {
+                let capacity = max(65_536, Self.nextPowerOfTwo(byteCount))
+                uploadBuffers[slot] = device.makeBuffer(length: capacity, options: .storageModeShared)
+            }
+            uploadSlotCommands[slot] = commandBuffer
+            uploadSlotCursor = (slot + 1) % Self.uploadRingSlots
+            return uploadBuffers[slot]
+        }
+
+        let capacity = max(65_536, Self.nextPowerOfTwo(byteCount))
+        return device.makeBuffer(length: capacity, options: .storageModeShared)
     }
 
     private func pruneCompletedReads() {
@@ -245,20 +307,15 @@ public final class GlyphAtlas {
     }
 
     private func clearAtlas(dimension: Int) {
-        textures = [Self.makeTexture(device: device, dimension: dimension)]
+        arrayTexture = Self.makeArrayTexture(device: device, dimension: dimension, arrayLength: 1)
         atlasReads.removeAll(keepingCapacity: true)
         pendingOperations.removeAll(keepingCapacity: true)
         cache.removeAll(keepingCapacity: true)
         shapedClusterCache.removeAll(keepingCapacity: true)
         unshapedKeys.removeAll(keepingCapacity: true)
+        sliceStates = [SliceState(lastUsedFrame: currentFrameIndex)]
+        activeSlice = 0
         atlasGeneration &+= 1
-        resetShelf()
-    }
-
-    private func resetShelf() {
-        cursorX = Self.padding
-        cursorY = Self.padding
-        shelfHeight = 0
     }
 
     public func glyph(for key: GlyphKey) -> GlyphEntry {
@@ -268,11 +325,13 @@ public final class GlyphAtlas {
     func rasterizedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int) {
         let atlasKey = AtlasKey.glyph(key)
         if let cached = cache[atlasKey] {
+            if sliceStates.indices.contains(cached.page) {
+                sliceStates[cached.page].lastUsedFrame = currentFrameIndex
+            }
             return (cached.entry, cached.page)
         }
 
-        let entry = rasterize(line(for: key, ligatures: nil), text: key.text)
-        let page = textures.count - 1
+        let (entry, page) = rasterize(line(for: key, ligatures: nil), text: key.text)
         cache[atlasKey] = (entry, page, 0)
         return (entry, page)
     }
@@ -396,7 +455,12 @@ public final class GlyphAtlas {
 
     func shapedGlyph(for key: GlyphKey) -> (entry: GlyphEntry, page: Int, advance: CGFloat)? {
         let atlasKey = AtlasKey.shapedRun(key)
-        if let cached = cache[atlasKey] { return cached }
+        if let cached = cache[atlasKey] {
+            if sliceStates.indices.contains(cached.page) {
+                sliceStates[cached.page].lastUsedFrame = currentFrameIndex
+            }
+            return cached
+        }
         guard !unshapedKeys.contains(key) else { return nil }
 
         let shaped = line(for: key, ligatures: 2)
@@ -413,9 +477,9 @@ public final class GlyphAtlas {
         }
 
         if advance > 0, nominalAvailable, nominal != substituted {
-            let entry = rasterize(shaped, text: key.text)
+            let (entry, page) = rasterize(shaped, text: key.text)
             if entry.pixelWidth > 0 {
-                let result = (entry: entry, page: textures.count - 1, advance: CGFloat(advance))
+                let result = (entry: entry, page: page, advance: CGFloat(advance))
                 cache[atlasKey] = result
                 return result
             }
@@ -445,7 +509,7 @@ public final class GlyphAtlas {
         return CTLineCreateWithAttributedString(NSAttributedString(string: key.text, attributes: attributes))
     }
 
-    private func rasterize(_ line: CTLine, text: String) -> GlyphEntry {
+    private func rasterize(_ line: CTLine, text: String) -> (entry: GlyphEntry, page: Int) {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
@@ -467,7 +531,7 @@ public final class GlyphAtlas {
                     bearingY: 0,
                     advanceCells: advanceCells
                 )
-                return empty
+                return (empty, activeSlice)
             }
             bounds = CGRect(
                 x: 0,
@@ -487,9 +551,12 @@ public final class GlyphAtlas {
 
         guard pixelWidth <= maxDimension - 2 * Self.padding,
               pixelHeight <= maxDimension - 2 * Self.padding else {
-            return GlyphEntry(
-                uvMin: .zero, uvMax: .zero, pixelWidth: 0, pixelHeight: 0,
-                bearingX: 0, bearingY: 0, advanceCells: advanceCells
+            return (
+                GlyphEntry(
+                    uvMin: .zero, uvMax: .zero, pixelWidth: 0, pixelHeight: 0,
+                    bearingX: 0, bearingY: 0, advanceCells: advanceCells
+                ),
+                activeSlice
             )
         }
 
@@ -525,7 +592,8 @@ public final class GlyphAtlas {
         if shouldDeferGPUWrites {
             pendingOperations.append(
                 .upload(
-                    texture: texture,
+                    texture: arrayTexture,
+                    slice: slot.slice,
                     x: slot.x,
                     y: slot.y,
                     width: pixelWidth,
@@ -537,17 +605,19 @@ public final class GlyphAtlas {
         } else {
             pixels.withUnsafeBytes { rawBuffer in
                 guard let baseAddress = rawBuffer.baseAddress else { return }
-                texture.replace(
+                arrayTexture.replace(
                     region: MTLRegionMake2D(slot.x, slot.y, pixelWidth, pixelHeight),
                     mipmapLevel: 0,
+                    slice: slot.slice,
                     withBytes: baseAddress,
-                    bytesPerRow: bytesPerRow
+                    bytesPerRow: bytesPerRow,
+                    bytesPerImage: bytesPerRow * pixelHeight
                 )
             }
         }
 
-        let invWidth = 1.0 / Float(texture.width)
-        let invHeight = 1.0 / Float(texture.height)
+        let invWidth = 1.0 / Float(arrayTexture.width)
+        let invHeight = 1.0 / Float(arrayTexture.height)
         let entry = GlyphEntry(
             uvMin: SIMD2<Float>(Float(slot.x) * invWidth, Float(slot.y) * invHeight),
             uvMax: SIMD2<Float>(
@@ -561,7 +631,7 @@ public final class GlyphAtlas {
             advanceCells: advanceCells,
             isColorGlyph: isColorGlyph
         )
-        return entry
+        return (entry, slot.slice)
     }
 
     public func reset(metrics: FontMetrics) {
@@ -570,7 +640,7 @@ public final class GlyphAtlas {
         self.boldFont = metrics.makeCTFont(isBold: true, isItalic: false)
         self.italicFont = metrics.makeCTFont(isBold: false, isItalic: true)
         self.boldItalicFont = metrics.makeCTFont(isBold: true, isItalic: true)
-        clearAtlas(dimension: texture.width)
+        clearAtlas(dimension: initialDimension)
     }
 
     private func fontForStyle(isBold: Bool, isItalic: Bool) -> CTFont {
@@ -582,72 +652,53 @@ public final class GlyphAtlas {
         }
     }
 
-    private func allocateSlot(width: Int, height: Int) -> (x: Int, y: Int) {
+    private func allocateSlot(width: Int, height: Int) -> (slice: Int, x: Int, y: Int) {
         while true {
-            if cursorX + width + Self.padding > texture.width {
-                cursorX = Self.padding
-                cursorY += shelfHeight + Self.padding
-                shelfHeight = 0
+            var state = sliceStates[activeSlice]
+            if state.cursorX + width + Self.padding > arrayTexture.width {
+                state.cursorX = Self.padding
+                state.cursorY += state.shelfHeight + Self.padding
+                state.shelfHeight = 0
             }
 
-            if cursorY + height + Self.padding <= texture.height
-                && cursorX + width + Self.padding <= texture.width
+            if state.cursorY + height + Self.padding <= arrayTexture.height
+                && state.cursorX + width + Self.padding <= arrayTexture.width
             {
-                let origin = (x: cursorX, y: cursorY)
-                cursorX += width + Self.padding
-                shelfHeight = max(shelfHeight, height)
-                return origin
+                let originX = state.cursorX
+                let originY = state.cursorY
+                state.cursorX += width + Self.padding
+                state.shelfHeight = max(state.shelfHeight, height)
+                state.lastUsedFrame = currentFrameIndex
+                sliceStates[activeSlice] = state
+                return (slice: activeSlice, x: originX, y: originY)
             }
 
-            if texture.width < maxDimension {
-                growAtlas()
+            sliceStates[activeSlice] = state
+
+            if arrayTexture.width < maxDimension {
+                growAtlasDimension()
+            } else if arrayTexture.arrayLength < maxPages {
+                appendAtlasSlice()
             } else {
-                textures.append(Self.makeTexture(device: device, dimension: maxDimension))
-                resetShelf()
+                evictLeastRecentlyUsedSlice()
             }
         }
     }
 
-    private func growAtlas() {
-        let oldTexture = texture
+    private func growAtlasDimension() {
+        let oldTexture = arrayTexture
         let oldWidth = oldTexture.width
         let oldHeight = oldTexture.height
+        let oldSliceCount = oldTexture.arrayLength
         let newDimension = min(maxDimension, oldWidth * 2)
-        let newTexture = Self.makeTexture(device: device, dimension: newDimension)
+        let newTexture = Self.makeArrayTexture(device: device, dimension: newDimension, arrayLength: oldSliceCount)
 
-        if shouldDeferGPUWrites {
-            pendingOperations.append(
-                .copy(
-                    source: oldTexture,
-                    destination: newTexture,
-                    width: oldWidth,
-                    height: oldHeight
-                )
-            )
-        } else {
-            let bytesPerRow = oldWidth * 4
-            var staging = [UInt8](repeating: 0, count: bytesPerRow * oldHeight)
-            staging.withUnsafeMutableBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return }
-                oldTexture.getBytes(
-                    baseAddress,
-                    bytesPerRow: bytesPerRow,
-                    from: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
-                    mipmapLevel: 0
-                )
-                newTexture.replace(
-                    region: MTLRegionMake2D(0, 0, oldWidth, oldHeight),
-                    mipmapLevel: 0,
-                    withBytes: baseAddress,
-                    bytesPerRow: bytesPerRow
-                )
-            }
-        }
+        copyExistingSlices(from: oldTexture, to: newTexture, sliceCount: oldSliceCount, width: oldWidth, height: oldHeight)
 
         let scaleX = Float(oldWidth) / Float(newDimension)
         let scaleY = Float(oldHeight) / Float(newDimension)
         let uvScale = SIMD2<Float>(scaleX, scaleY)
-        for (key, cached) in cache where cached.page == textures.count - 1 {
+        for (key, cached) in cache {
             let entry = cached.entry
             cache[key] = (GlyphEntry(
                 uvMin: entry.uvMin * uvScale,
@@ -661,24 +712,116 @@ public final class GlyphAtlas {
             ), cached.page, cached.advance)
         }
 
-        textures[textures.count - 1] = newTexture
-        lastGrownPage = textures.count - 1
+        arrayTexture = newTexture
         lastGrowthUVScale = uvScale
         growthGeneration &+= 1
         atlasGeneration &+= 1
     }
 
-    private static func makeTexture(device: MTLDevice, dimension: Int) -> MTLTexture {
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+    private func appendAtlasSlice() {
+        let oldTexture = arrayTexture
+        let oldSliceCount = oldTexture.arrayLength
+        let newSliceCount = oldSliceCount + 1
+        let dimension = oldTexture.width
+        let newTexture = Self.makeArrayTexture(device: device, dimension: dimension, arrayLength: newSliceCount)
+
+        copyExistingSlices(
+            from: oldTexture,
+            to: newTexture,
+            sliceCount: oldSliceCount,
             width: dimension,
-            height: dimension,
-            mipmapped: false
+            height: dimension
         )
+
+        arrayTexture = newTexture
+        sliceStates.append(SliceState(lastUsedFrame: currentFrameIndex))
+        activeSlice = newSliceCount - 1
+        atlasGeneration &+= 1
+    }
+
+    private func evictLeastRecentlyUsedSlice() {
+        var victim = 0
+        var oldestFrame = UInt64.max
+        for index in sliceStates.indices {
+            let used = sliceStates[index].lastUsedFrame
+            if used < oldestFrame || (used == oldestFrame && index != activeSlice && victim == activeSlice) {
+                oldestFrame = used
+                victim = index
+            }
+        }
+
+        cache = cache.filter { $0.value.page != victim }
+        sliceStates[victim] = SliceState(lastUsedFrame: currentFrameIndex)
+        activeSlice = victim
+        evictionCount += 1
+        atlasGeneration &+= 1
+    }
+
+    private func copyExistingSlices(
+        from source: MTLTexture,
+        to destination: MTLTexture,
+        sliceCount: Int,
+        width: Int,
+        height: Int
+    ) {
+        if shouldDeferGPUWrites {
+            pendingOperations.append(
+                .copySlices(
+                    source: source,
+                    destination: destination,
+                    sliceCount: sliceCount,
+                    width: width,
+                    height: height
+                )
+            )
+        } else {
+            let bytesPerRow = width * 4
+            let bytesPerImage = bytesPerRow * height
+            var staging = [UInt8](repeating: 0, count: bytesPerImage)
+            staging.withUnsafeMutableBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress else { return }
+                for slice in 0..<sliceCount {
+                    source.getBytes(
+                        baseAddress,
+                        bytesPerRow: bytesPerRow,
+                        bytesPerImage: bytesPerImage,
+                        from: MTLRegionMake2D(0, 0, width, height),
+                        mipmapLevel: 0,
+                        slice: slice
+                    )
+                    destination.replace(
+                        region: MTLRegionMake2D(0, 0, width, height),
+                        mipmapLevel: 0,
+                        slice: slice,
+                        withBytes: baseAddress,
+                        bytesPerRow: bytesPerRow,
+                        bytesPerImage: bytesPerImage
+                    )
+                }
+            }
+        }
+    }
+
+    private static func nextPowerOfTwo(_ value: Int) -> Int {
+        var result = 1
+        while result < value {
+            result <<= 1
+        }
+        return result
+    }
+
+    private static func makeArrayTexture(device: MTLDevice, dimension: Int, arrayLength: Int) -> MTLTexture {
+        let descriptor = MTLTextureDescriptor()
+        descriptor.textureType = .type2DArray
+        descriptor.pixelFormat = .bgra8Unorm
+        descriptor.width = dimension
+        descriptor.height = dimension
+        descriptor.arrayLength = max(1, arrayLength)
+        descriptor.mipmapLevelCount = 1
         descriptor.usage = [.shaderRead]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else {
-            fatalError("Failed to allocate Metal glyph atlas texture (\(dimension)x\(dimension))")
+            fatalError("Failed to allocate Metal 2D-array glyph atlas texture (\(dimension)x\(dimension)x\(arrayLength))")
         }
         return texture
     }
