@@ -15,6 +15,7 @@ public struct ANSIVTParser: Sendable {
     public private(set) var title: String?
     public private(set) var bracketedPasteEnabled: Bool
 
+    private var replies = Data()
     private var state: State
     private var utf8Buffer: [UInt8]
     private var utf8ExpectedLength: Int
@@ -39,16 +40,20 @@ public struct ANSIVTParser: Sendable {
         self.oscPayload = []
     }
 
-    public mutating func feed(_ data: Data, into grid: inout TerminalGrid) {
+    @discardableResult
+    public mutating func feed(_ data: Data, into grid: inout TerminalGrid) -> Data {
         data.withUnsafeBytes { rawBuffer in
             feed(rawBuffer, into: &grid)
         }
     }
 
-    public mutating func feed(_ bytes: UnsafeRawBufferPointer, into grid: inout TerminalGrid) {
+    @discardableResult
+    public mutating func feed(_ bytes: UnsafeRawBufferPointer, into grid: inout TerminalGrid) -> Data {
         for byte in bytes {
             processByte(byte, into: &grid)
         }
+        defer { replies = Data() }
+        return replies
     }
 
     private mutating func processByte(_ byte: UInt8, into grid: inout TerminalGrid) {
@@ -311,7 +316,11 @@ public struct ANSIVTParser: Sendable {
     private mutating func dispatchCSI(finalByte: UInt8, into grid: inout TerminalGrid) {
         let paramString = String(decoding: csiParams, as: UTF8.self)
 
+        guard csiIntermediates.isEmpty else { return }
         if let marker = csiPrivateMarker {
+            if marker == 0x3E, finalByte == 0x63, paramString.isEmpty || paramString == "0" {
+                replies.append(contentsOf: "\u{1B}[>0;0;0c".utf8)
+            }
             if marker == 0x3F && (finalByte == 0x68 || finalByte == 0x6C) {
                 let enabled = finalByte == 0x68
                 for mode in parseIntParams(paramString) {
@@ -338,11 +347,13 @@ public struct ANSIVTParser: Sendable {
             return
         }
 
-        if !csiIntermediates.isEmpty {
-            return
-        }
-
         switch finalByte {
+        case 0x63 where paramString.isEmpty || paramString == "0":
+            replies.append(contentsOf: "\u{1B}[?1;2c".utf8)
+        case 0x6E where paramString == "5":
+            replies.append(contentsOf: "\u{1B}[0n".utf8)
+        case 0x6E where paramString == "6":
+            replies.append(contentsOf: "\u{1B}[\(grid.cursor.row + 1);\(grid.cursor.column + 1)R".utf8)
         case 0x41: // 'A' CUU
             grid.moveCursorRelative(dRow: -positiveParam(paramString, index: 0, defaultValue: 1), dColumn: 0)
         case 0x42: // 'B' CUD
