@@ -153,19 +153,180 @@ public struct FrameInstanceBuilder {
         public let severity: LSPDiagnosticSeverity
         public let text: String
         public let additionalCount: Int
+        public let visualColumns: Int
+        public let isCompactBadge: Bool
 
-        public init(severity: LSPDiagnosticSeverity, text: String, additionalCount: Int) {
+        public init(
+            severity: LSPDiagnosticSeverity,
+            text: String,
+            additionalCount: Int,
+            visualColumns: Int? = nil,
+            isCompactBadge: Bool = false
+        ) {
             self.severity = severity
             self.text = text
             self.additionalCount = additionalCount
+            self.visualColumns = visualColumns ?? text.count
+            self.isCompactBadge = isCompactBadge
+        }
+    }
+
+    public struct InlineDiagnosticLayout: Sendable, Equatable {
+        public let summary: InlineDiagnosticSummary
+        public let pillRect: ViewportRect
+        public let textOriginX: CGFloat
+        public let clipMinX: CGFloat
+        public let clipMaxX: CGFloat
+
+        public init(
+            summary: InlineDiagnosticSummary,
+            pillRect: ViewportRect,
+            textOriginX: CGFloat,
+            clipMinX: CGFloat,
+            clipMaxX: CGFloat
+        ) {
+            self.summary = summary
+            self.pillRect = pillRect
+            self.textOriginX = textOriginX
+            self.clipMinX = clipMinX
+            self.clipMaxX = clipMaxX
         }
     }
 
     public static func inlineDiagnosticSummary(
         for diagnostics: [LSPDiagnostic],
-        maxColumns: Int
+        maxColumns: Int,
+        cellWidth: ((Character) -> Int)? = nil
     ) -> InlineDiagnosticSummary? {
-        guard !diagnostics.isEmpty, maxColumns >= 4 else { return nil }
+        guard !diagnostics.isEmpty, maxColumns >= 1 else { return nil }
+        guard let (primary, additional) = primaryDiagnostic(in: diagnostics) else { return nil }
+        let severity = primary.severity ?? .warning
+        let cleaned = normalizeInlineMessage(primary.message)
+        guard !cleaned.isEmpty else { return nil }
+
+        let measure = cellWidth ?? Self.estimatedCellWidth(for:)
+        if maxColumns < 4 {
+            return compactDiagnosticSummary(severity: severity, additionalCount: additional, maxColumns: maxColumns)
+        }
+
+        let suffix = additional > 0 ? " (+\(additional) more)" : ""
+        let full = cleaned + suffix
+        let fullColumns = visualWidth(of: full, measure: measure)
+        let ellipsisColumns = max(1, measure("…"))
+
+        let truncated: String
+        let finalColumns: Int
+        if fullColumns <= maxColumns {
+            truncated = full
+            finalColumns = fullColumns
+        } else {
+            let suffixColumns = visualWidth(of: suffix, measure: measure)
+            if !suffix.isEmpty, suffixColumns + ellipsisColumns + 2 <= maxColumns {
+                let prefixBudget = maxColumns - suffixColumns - ellipsisColumns
+                let prefix = prefixFittingColumns(cleaned, maxColumns: prefixBudget, measure: measure)
+                truncated = prefix.text + "…" + suffix
+                finalColumns = prefix.columns + ellipsisColumns + suffixColumns
+            } else {
+                let prefixBudget = max(0, maxColumns - ellipsisColumns)
+                let prefix = prefixFittingColumns(full, maxColumns: prefixBudget, measure: measure)
+                truncated = prefix.text + "…"
+                finalColumns = prefix.columns + ellipsisColumns
+            }
+        }
+
+        return InlineDiagnosticSummary(
+            severity: severity,
+            text: truncated,
+            additionalCount: additional,
+            visualColumns: finalColumns,
+            isCompactBadge: false
+        )
+    }
+
+    public static func inlineDiagnosticLayout(
+        for diagnostics: [LSPDiagnostic],
+        line: Int,
+        lineColumns: Int,
+        lineCount: Int,
+        viewport: EditorViewport,
+        rightEdgeInset: CGFloat? = nil
+    ) -> InlineDiagnosticLayout? {
+        guard !diagnostics.isEmpty else { return nil }
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textAreaOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let cellWidth = max(1.0, viewport.metrics.cellWidthPoints)
+        let lineHeight = viewport.metrics.lineHeightPoints
+        let pillPaddingX = cellWidth * 0.4
+        let resolvedRightInset = max(rightEdgeInset ?? max(cellWidth * 2.0, 16.0), cellWidth)
+        let rightLimit = max(gutterWidth, viewport.viewportSize.width - resolvedRightInset)
+        guard rightLimit > gutterWidth else { return nil }
+
+        let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+        let naturalStartX = textAreaOriginX + CGFloat(lineColumns + Self.inlineDiagnosticColumnGap) * cellWidth - viewport.scrollOffset.x
+        let availableFromNatural = (rightLimit - pillPaddingX) - naturalStartX
+        let maxColumnsFromNatural = Int(floor(availableFromNatural / cellWidth))
+
+        if maxColumnsFromNatural < 4 {
+            guard let (primary, additional) = primaryDiagnostic(in: diagnostics) else { return nil }
+            let severity = primary.severity ?? .warning
+            let badgeBudget = min(6, Int(floor((rightLimit - gutterWidth - pillPaddingX * 2) / cellWidth)))
+            guard let badge = compactDiagnosticSummary(
+                severity: severity,
+                additionalCount: additional,
+                maxColumns: badgeBudget
+            ) else {
+                return nil
+            }
+            let pillWidth = CGFloat(badge.visualColumns) * cellWidth + pillPaddingX * 2
+            let pillX = max(gutterWidth, rightLimit - pillWidth)
+            let clippedWidth = min(pillWidth, rightLimit - pillX)
+            guard clippedWidth > 0 else { return nil }
+            return InlineDiagnosticLayout(
+                summary: badge,
+                pillRect: ViewportRect(
+                    x: pillX,
+                    y: lineTopY + 1,
+                    width: clippedWidth,
+                    height: max(1, lineHeight - 2)
+                ),
+                textOriginX: pillX + pillPaddingX,
+                clipMinX: gutterWidth,
+                clipMaxX: rightLimit
+            )
+        }
+
+        let measure: (Character) -> Int = { character in
+            max(1, viewport.visualColumn(in: String(character)))
+        }
+        guard let summary = inlineDiagnosticSummary(
+            for: diagnostics,
+            maxColumns: maxColumnsFromNatural,
+            cellWidth: measure
+        ) else {
+            return nil
+        }
+
+        let rawPillLeft = naturalStartX - pillPaddingX
+        let rawPillRight = naturalStartX + CGFloat(summary.visualColumns) * cellWidth + pillPaddingX
+        let clippedLeft = max(gutterWidth, rawPillLeft)
+        let clippedRight = min(rightLimit, rawPillRight)
+        guard clippedRight > clippedLeft else { return nil }
+
+        return InlineDiagnosticLayout(
+            summary: summary,
+            pillRect: ViewportRect(
+                x: clippedLeft,
+                y: lineTopY + 1,
+                width: clippedRight - clippedLeft,
+                height: max(1, lineHeight - 2)
+            ),
+            textOriginX: naturalStartX,
+            clipMinX: gutterWidth,
+            clipMaxX: rightLimit
+        )
+    }
+
+    private static func primaryDiagnostic(in diagnostics: [LSPDiagnostic]) -> (LSPDiagnostic, Int)? {
         let ordered = diagnostics.enumerated().sorted { lhs, rhs in
             let lhsRank = (lhs.element.severity ?? .warning).rawValue
             let rhsRank = (rhs.element.severity ?? .warning).rawValue
@@ -178,27 +339,83 @@ public struct FrameInstanceBuilder {
             return lhs.offset < rhs.offset
         }
         guard let primary = ordered.first?.element else { return nil }
-        let additional = ordered.count - 1
-        let cleaned = normalizeInlineMessage(primary.message)
-        guard !cleaned.isEmpty else { return nil }
+        return (primary, ordered.count - 1)
+    }
 
-        let suffix = additional > 0 ? " (+\(additional) more)" : ""
-        let full = cleaned + suffix
-        let truncated: String
-        if full.count <= maxColumns {
-            truncated = full
-        } else if !suffix.isEmpty, suffix.count + 4 <= maxColumns {
-            let prefixBudget = maxColumns - suffix.count - 1
-            truncated = String(cleaned.prefix(prefixBudget)) + "…" + suffix
-        } else {
-            truncated = String(full.prefix(maxColumns - 1)) + "…"
+    private static func compactDiagnosticSummary(
+        severity: LSPDiagnosticSeverity,
+        additionalCount: Int,
+        maxColumns: Int
+    ) -> InlineDiagnosticSummary? {
+        guard maxColumns >= 1 else { return nil }
+        let tag: String
+        switch severity {
+        case .error: tag = "E"
+        case .warning: tag = "W"
+        case .information: tag = "I"
+        case .hint: tag = "H"
         }
-
+        let text: String
+        if additionalCount > 0 {
+            let expanded = "\(tag)+\(additionalCount)"
+            text = expanded.count <= maxColumns ? expanded : tag
+        } else {
+            text = tag
+        }
         return InlineDiagnosticSummary(
-            severity: primary.severity ?? .warning,
-            text: truncated,
-            additionalCount: additional
+            severity: severity,
+            text: text,
+            additionalCount: additionalCount,
+            visualColumns: text.count,
+            isCompactBadge: true
         )
+    }
+
+    private static func visualWidth(of text: String, measure: (Character) -> Int) -> Int {
+        text.reduce(0) { $0 + max(1, measure($1)) }
+    }
+
+    private static func prefixFittingColumns(
+        _ text: String,
+        maxColumns: Int,
+        measure: (Character) -> Int
+    ) -> (text: String, columns: Int) {
+        var result = ""
+        var used = 0
+        for character in text {
+            let width = max(1, measure(character))
+            if used + width > maxColumns {
+                break
+            }
+            result.append(character)
+            used += width
+        }
+        return (result, used)
+    }
+
+    private static func estimatedCellWidth(for character: Character) -> Int {
+        let text = String(character)
+        if text.utf8.count == 1, let byte = text.utf8.first, (0x20...0x7E).contains(byte) {
+            return 1
+        }
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isEmojiPresentation {
+                return 2
+            }
+            let v = scalar.value
+            if (0x1100...0x115F).contains(v)
+                || (0x2E80...0xA4CF).contains(v)
+                || (0xAC00...0xD7A3).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+                || (0xFE10...0xFE6F).contains(v)
+                || (0xFF00...0xFF60).contains(v)
+                || (0xFFE0...0xFFE6).contains(v)
+                || (0x20000...0x3FFFD).contains(v)
+            {
+                return 2
+            }
+        }
+        return 1
     }
 
     public static func inlineDiagnosticColor(
@@ -528,6 +745,9 @@ public struct FrameInstanceBuilder {
                 }
             }
 
+        var overlayBadgeRects: [RectInstance] = []
+        var overlayBadgeGlyphs: [GlyphInstance] = []
+
         if showInlineDiagnostics && !diagnostics.isEmpty && !visibleRange.isEmpty {
             var diagnosticsByLine: [Int: [LSPDiagnostic]] = [:]
             for diagnostic in diagnostics {
@@ -537,72 +757,93 @@ public struct FrameInstanceBuilder {
                 }
             }
 
-            let rightLimit = max(gutterWidth, viewport.viewportSize.width - cellWidth)
             for line in diagnosticsByLine.keys.sorted() {
                 guard let layout = lineLayouts[line],
-                      let lineDiagnostics = diagnosticsByLine[line]
+                      let lineDiagnostics = diagnosticsByLine[line],
+                      let inlineLayout = Self.inlineDiagnosticLayout(
+                          for: lineDiagnostics,
+                          line: line,
+                          lineColumns: layout.totalColumns,
+                          lineCount: lineCount,
+                          viewport: viewport
+                      )
                 else {
                     continue
                 }
-                let startCol = layout.totalColumns + Self.inlineDiagnosticColumnGap
-                let startX = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                let availableWidth = rightLimit - max(startX, gutterWidth)
-                let maxColumns = Int(floor(availableWidth / max(1.0, cellWidth)))
-                guard let summary = Self.inlineDiagnosticSummary(for: lineDiagnostics, maxColumns: maxColumns) else {
-                    continue
-                }
 
+                let summary = inlineLayout.summary
                 let severityColor = Self.inlineDiagnosticColor(for: summary.severity, theme: theme)
                 let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
                 let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
 
-                let pillPaddingX = cellWidth * 0.4
-                let pillX = startX - pillPaddingX
-                let pillWidth = CGFloat(summary.text.count) * cellWidth + pillPaddingX * 2
-                if pillX + pillWidth >= gutterWidth && pillX <= viewport.viewportSize.width {
+                let pillRect = inlineLayout.pillRect
+                if summary.isCompactBadge {
+                    let bg = theme.background
+                    let tint: Float = 0.22
+                    let badgeBg = SIMD4<Float>(
+                        bg.r * (1 - tint) + severityColor.r * tint,
+                        bg.g * (1 - tint) + severityColor.g * tint,
+                        bg.b * (1 - tint) + severityColor.b * tint,
+                        0.96
+                    )
+                    overlayBadgeRects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(pillRect.x), Float(pillRect.y)),
+                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
+                            color: badgeBg
+                        )
+                    )
+                } else {
                     let pillColor = SIMD4<Float>(severityColor.r, severityColor.g, severityColor.b, 0.11)
                     backgroundRects.append(
                         RectInstance(
-                            origin: SIMD2<Float>(Float(pillX), Float(lineTopY + 1)),
-                            size: SIMD2<Float>(Float(pillWidth), Float(max(1, lineHeight - 2))),
+                            origin: SIMD2<Float>(Float(pillRect.x), Float(pillRect.y)),
+                            size: SIMD2<Float>(Float(pillRect.width), Float(pillRect.height)),
                             color: pillColor
                         )
                     )
                 }
 
-                var col = startCol
+                var colOffset = 0
                 for character in summary.text {
                     let text = String(character)
-                    let key = GlyphKey(text: text, isBold: false, isItalic: syntaxFontStyles)
+                    let key = GlyphKey(text: text, isBold: summary.isCompactBadge, isItalic: !summary.isCompactBadge && syntaxFontStyles)
                     let (entry, page) = atlas.rasterizedGlyph(for: key)
                     if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
-                        let cellX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                        let cellX = inlineLayout.textOriginX + CGFloat(colOffset) * cellWidth
                         let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
                         let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
                         let glyphW = CGFloat(entry.pixelWidth) / scale
                         let glyphH = CGFloat(entry.pixelHeight) / scale
-                        if glyphX + glyphW >= gutterWidth && glyphX <= viewport.viewportSize.width {
+                        if glyphX >= inlineLayout.clipMinX && glyphX + glyphW <= inlineLayout.clipMaxX {
                             let dimension = Float(atlas.textures[page].width)
-                            textGlyphs.append(
-                                GlyphInstance(
-                                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
-                                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                                    uvMin: entry.uvMin * dimension,
-                                    uvMax: entry.uvMax * dimension,
-                                    color: severityColor.simd,
-                                    isColorGlyph: entry.isColorGlyph ? 1 : 0,
-                                    atlasPage: UInt32(page)
-                                )
+                            let instance = GlyphInstance(
+                                origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                                size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                                uvMin: entry.uvMin * dimension,
+                                uvMax: entry.uvMax * dimension,
+                                color: severityColor.simd,
+                                isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                                atlasPage: UInt32(page)
                             )
+                            if summary.isCompactBadge {
+                                overlayBadgeGlyphs.append(instance)
+                            } else {
+                                textGlyphs.append(instance)
+                            }
                         }
                     }
-                    col += max(1, entry.advanceCells)
+                    colOffset += max(1, viewport.visualColumn(in: text))
                 }
             }
         }
 
         var gutterRects: [RectInstance] = []
         var gutterGlyphs: [GlyphInstance] = []
+        if !overlayBadgeRects.isEmpty {
+            gutterRects.append(contentsOf: overlayBadgeRects)
+            gutterGlyphs.append(contentsOf: overlayBadgeGlyphs)
+        }
         if viewport.showLineNumbers && gutterWidth > 0 {
             gutterRects.append(
                 RectInstance(
