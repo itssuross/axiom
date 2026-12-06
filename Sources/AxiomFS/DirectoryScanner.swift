@@ -30,10 +30,12 @@ public struct DirectoryScanner: Sendable {
         defer { buffer.deallocate() }
 
         var allFiles: [FileNode] = []
+        var ignoreScratch = GitignoreMatcher.ScanScratch()
         let children = try scanDirectory(
             url: standardizedRoot,
             relativePath: "",
             matcher: baseMatcher,
+            ignoreScratch: &ignoreScratch,
             buffer: buffer,
             allFiles: &allFiles,
             isRoot: true,
@@ -72,6 +74,7 @@ public struct DirectoryScanner: Sendable {
         url: URL,
         relativePath: String,
         matcher: GitignoreMatcher,
+        ignoreScratch: inout GitignoreMatcher.ScanScratch,
         buffer: UnsafeMutableRawPointer,
         allFiles: inout [FileNode],
         isRoot: Bool,
@@ -101,20 +104,24 @@ public struct DirectoryScanner: Sendable {
         var nodes: [FileNode] = []
         nodes.reserveCapacity(entries.count)
 
+        let parentPathLength = ignoreScratch.pathLength
         for entry in entries {
             try cancellation?.check()
-            let entryRelPath = relativePath.isEmpty ? entry.name : "\(relativePath)/\(entry.name)"
+            let nameStart = ignoreScratch.appendComponent(entry.name)
+            defer { ignoreScratch.restorePath(to: parentPathLength) }
             let isDir = entry.kind == .directory
-            if localMatcher.isIgnored(relativePath: entryRelPath, isDirectory: isDir) {
+            if localMatcher.isIgnoredInAdmittedDirectory(nameStart: nameStart, isDirectory: isDir, scratch: &ignoreScratch) {
                 continue
             }
 
+            let entryRelPath = relativePath.isEmpty ? entry.name : "\(relativePath)/\(entry.name)"
             let entryURL = url.appendingPathComponent(entry.name, isDirectory: isDir)
             if isDir {
                 let childNodes = try scanDirectory(
                     url: entryURL,
                     relativePath: entryRelPath,
                     matcher: localMatcher,
+                    ignoreScratch: &ignoreScratch,
                     buffer: buffer,
                     allFiles: &allFiles,
                     isRoot: false,
