@@ -240,12 +240,17 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
     public let textDocumentSync: LSPTextDocumentSyncKind?
     private let syncOptions: TextDocumentSyncOptions?
 
+    private var usesLegacyDocumentSync: Bool {
+        syncOptions == nil && (textDocumentSync == .full || textDocumentSync == .incremental)
+    }
+
     var synchronizesOpenClose: Bool {
-        syncOptions?.openClose ?? (syncOptions == nil && textDocumentSync != nil)
+        syncOptions?.openClose ?? usesLegacyDocumentSync
     }
 
     var synchronizesSave: Bool {
-        switch syncOptions?.save {
+        if usesLegacyDocumentSync { return true }
+        return switch syncOptions?.save {
         case .bool(true), .object: true
         default: false
         }
