@@ -10,6 +10,18 @@ public actor LSPWorkspaceManager {
         var text: String
     }
 
+    private struct SymbolKey: Equatable, Sendable {
+        let client: ObjectIdentifier
+        let version: Int
+    }
+
+    private struct SymbolRequest {
+        let key: SymbolKey
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<[LSPDocumentSymbol], Never>]
+    }
+
     private static let maxRestartAttempts = 3
 
     public let rootURL: URL
@@ -22,6 +34,10 @@ public actor LSPWorkspaceManager {
     private var closedDocumentVersions: [String: Int] = [:]
     private var diagnosticsByURI: [String: [LSPDiagnostic]] = [:]
     private var diagnosticsUpdateHandler: (@Sendable (String, [LSPDiagnostic]) -> Void)?
+    private var documentSync: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var restartingClients: [SyntaxLanguage: Task<Void, Never>] = [:]
+    private var symbolRequests: [String: SymbolRequest] = [:]
+    private var symbolResults: [String: (key: SymbolKey, symbols: [LSPDocumentSymbol])] = [:]
     private var isShuttingDown = false
     private var lifecycleGeneration: UInt64 = 0
 
@@ -43,18 +59,20 @@ public actor LSPWorkspaceManager {
         let version = (openDocuments[uri]?.version ?? closedDocumentVersions.removeValue(forKey: uri) ?? 0) + 1
         openDocuments[uri] = OpenDocumentState(language: language, openingVersion: version, version: version, text: text)
 
-        guard let client = await ensureClient(for: language) else {
-            return
+        invalidateSymbols(for: uri)
+        await synchronizeDocument(uri) { manager in
+            if let restart = manager.restartingClients[language] { await restart.value }
+            guard !Task.isCancelled, manager.openDocuments[uri]?.openingVersion == version,
+                  let client = await manager.ensureClient(for: language),
+                  manager.openDocuments[uri]?.openingVersion == version
+            else { return }
+            try? await client.didOpen(
+                uri: uri,
+                languageID: Self.lspLanguageID(for: language),
+                version: version,
+                text: text
+            )
         }
-        guard let currentDoc = openDocuments[uri], currentDoc.openingVersion == version else {
-            return
-        }
-        try? await client.didOpen(
-            uri: uri,
-            languageID: Self.lspLanguageID(for: language),
-            version: currentDoc.version,
-            text: currentDoc.text
-        )
     }
 
     public func documentChanged(url: URL, text: String) async {
@@ -63,29 +81,63 @@ public actor LSPWorkspaceManager {
         doc.version += 1
         doc.text = text
         openDocuments[uri] = doc
+        invalidateSymbols(for: uri)
 
-        guard let client = await activeClient(for: doc.language) else { return }
-        try? await client.didChange(uri: uri, version: doc.version, text: doc.text)
+        let language = doc.language
+        let version = doc.version
+        await synchronizeDocument(uri) { manager in
+            if let restart = manager.restartingClients[language] { await restart.value }
+            guard !Task.isCancelled, let client = await manager.activeClient(for: language),
+                  manager.openDocuments[uri]?.version == version
+            else { return }
+            try? await client.didChange(uri: uri, version: version, text: text)
+        }
+    }
+
+    private func synchronizeDocument(
+        _ uri: String,
+        operation: @escaping @Sendable (isolated LSPWorkspaceManager) async -> Void
+    ) async {
+        let previous = documentSync[uri]?.task
+        let id = UUID()
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation(self)
+        }
+        documentSync[uri] = (id, task)
+        await task.value
+        if documentSync[uri]?.id == id {
+            documentSync.removeValue(forKey: uri)
+        }
     }
 
     public func documentSaved(url: URL, text: String?) async {
         let uri = LSPURI.fromFileURL(url)
         guard let doc = openDocuments[uri] else { return }
-        guard let client = await activeClient(for: doc.language) else { return }
+        await documentSync[uri]?.task.value
+        guard openDocuments[uri]?.openingVersion == doc.openingVersion,
+              let client = await activeClient(for: doc.language)
+        else { return }
         try? await client.didSave(uri: uri, text: text)
     }
 
     public func documentClosed(url: URL) async {
         let uri = LSPURI.fromFileURL(url)
         let removedDoc = openDocuments.removeValue(forKey: uri)
+        invalidateSymbols(for: uri)
         if let removedDoc {
             closedDocumentVersions[uri] = removedDoc.version
         }
         diagnosticsByURI.removeValue(forKey: uri)
         diagnosticsUpdateHandler?(uri, [])
 
-        guard let doc = removedDoc, let client = clients[doc.language] else { return }
-        try? await client.didClose(uri: uri)
+        guard let doc = removedDoc else { return }
+        await synchronizeDocument(uri) { manager in
+            if let restart = manager.restartingClients[doc.language] { await restart.value }
+            guard !Task.isCancelled, let client = manager.clients[doc.language] else { return }
+            try? await client.didClose(uri: uri)
+        }
     }
 
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
@@ -131,14 +183,82 @@ public actor LSPWorkspaceManager {
         return try await client.definition(uri: uri, position: position)
     }
 
-    public func documentSymbols(for url: URL) async -> [LSPDocumentSymbol] {
+    public func documentSymbols(for url: URL, expectedVersion: Int? = nil) async -> [LSPDocumentSymbol] {
         let uri = LSPURI.fromFileURL(url)
-        guard let doc = openDocuments[uri],
-              let client = await activeClient(for: doc.language)
-        else {
+        guard let doc = openDocuments[uri], expectedVersion == nil || expectedVersion == doc.version else { return [] }
+        if let restart = restartingClients[doc.language] { await restart.value }
+        if clients[doc.language] == nil && startingClients[doc.language] == nil {
+            await documentSync[uri]?.task.value
+        }
+        guard let client = await activeClient(for: doc.language),
+              clients[doc.language] === client,
+              openDocuments[uri]?.version == doc.version,
+              !Task.isCancelled
+        else { return [] }
+
+        let key = SymbolKey(client: ObjectIdentifier(client), version: doc.version)
+        if let cached = symbolResults[uri], cached.key == key { return cached.symbols }
+        let waiter = UUID()
+        let symbols: [LSPDocumentSymbol] = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                if symbolRequests[uri]?.key == key {
+                    symbolRequests[uri]?.waiters[waiter] = continuation
+                } else {
+                    cancelSymbolRequest(for: uri)
+                    let requestID = UUID()
+                    let sync = documentSync[uri]?.task
+                    let task = Task {
+                        await sync?.value
+                        guard !Task.isCancelled else { return }
+                        let result = try? await client.documentSymbols(uri: uri)
+                        self.finishSymbolRequest(for: uri, id: requestID, result: result)
+                    }
+                    symbolRequests[uri] = SymbolRequest(
+                        key: key, id: requestID, task: task, waiters: [waiter: continuation]
+                    )
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelSymbolWaiter(waiter, uri: uri) }
+        }
+        guard !Task.isCancelled, clients[doc.language] === client, openDocuments[uri]?.version == doc.version else {
             return []
         }
-        return (try? await client.documentSymbols(uri: uri)) ?? []
+        return symbols
+    }
+
+    private func finishSymbolRequest(for uri: String, id: UUID, result: [LSPDocumentSymbol]?) {
+        guard let request = symbolRequests[uri], request.id == id else { return }
+        symbolRequests.removeValue(forKey: uri)
+        if let result { symbolResults[uri] = (request.key, result) }
+        for continuation in request.waiters.values {
+            continuation.resume(returning: result ?? [])
+        }
+    }
+
+    private func cancelSymbolWaiter(_ waiter: UUID, uri: String) {
+        guard let continuation = symbolRequests[uri]?.waiters.removeValue(forKey: waiter) else { return }
+        if symbolRequests[uri]?.waiters.isEmpty == true {
+            symbolRequests.removeValue(forKey: uri)?.task.cancel()
+        }
+        continuation.resume(returning: [])
+    }
+
+    private func invalidateSymbols(for uri: String) {
+        cancelSymbolRequest(for: uri)
+        symbolResults.removeValue(forKey: uri)
+    }
+
+    private func cancelSymbolRequest(for uri: String) {
+        guard let request = symbolRequests.removeValue(forKey: uri) else { return }
+        request.task.cancel()
+        for continuation in request.waiters.values {
+            continuation.resume(returning: [])
+        }
     }
 
     public func workspaceSymbols(query: String, in workspaceURL: URL?) async -> [LSPWorkspaceSymbol] {
@@ -287,6 +407,13 @@ public actor LSPWorkspaceManager {
         lifecycleGeneration &+= 1
         defer { isShuttingDown = false }
 
+        for uri in Array(symbolRequests.keys) { cancelSymbolRequest(for: uri) }
+        symbolResults.removeAll()
+        for sync in documentSync.values { sync.task.cancel() }
+        documentSync.removeAll()
+        for restart in restartingClients.values { restart.cancel() }
+        restartingClients.removeAll()
+
         let activeClients = Array(clients.values)
         clients.removeAll()
 
@@ -418,24 +545,35 @@ public actor LSPWorkspaceManager {
             return
         }
         clients.removeValue(forKey: language)
+        let clientID = ObjectIdentifier(terminatedClient)
+        let pendingURIs = symbolRequests.compactMap { uri, request in request.key.client == clientID ? uri : nil }
+        for uri in pendingURIs { cancelSymbolRequest(for: uri) }
+        symbolResults = symbolResults.filter { $0.value.key.client != clientID }
 
-        let hasOpenDocuments = openDocuments.values.contains { $0.language == language }
-        guard hasOpenDocuments else { return }
+        let documentsToReplay = openDocuments.filter { $0.value.language == language }
+        guard !documentsToReplay.isEmpty else { return }
 
         let attempts = restartCounts[language, default: 0]
         guard attempts < Self.maxRestartAttempts else { return }
         restartCounts[language] = attempts + 1
 
-        guard let restartedClient = await ensureClient(for: language) else { return }
-
-        let docsToReplay = openDocuments.filter { $0.value.language == language }
-        for (uri, doc) in docsToReplay {
-            try? await restartedClient.didOpen(
-                uri: uri,
-                languageID: Self.lspLanguageID(for: language),
-                version: doc.version,
-                text: doc.text
-            )
+        let restart = Task {
+            guard let client = await self.ensureClient(for: language), !Task.isCancelled else { return }
+            for (uri, doc) in documentsToReplay {
+                guard !Task.isCancelled, self.clients[language] === client else { return }
+                guard self.openDocuments[uri]?.openingVersion == doc.openingVersion else { continue }
+                try? await client.didOpen(
+                    uri: uri,
+                    languageID: Self.lspLanguageID(for: language),
+                    version: doc.version,
+                    text: doc.text
+                )
+            }
+        }
+        restartingClients[language] = restart
+        await restart.value
+        if generation == lifecycleGeneration, restartCounts[language] == attempts + 1 {
+            restartingClients.removeValue(forKey: language)
         }
     }
 
