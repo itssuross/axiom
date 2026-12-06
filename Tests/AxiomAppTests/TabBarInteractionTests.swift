@@ -13,6 +13,7 @@ final class TabBarInteractionTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 300),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentViewController = pane
         defer { window.close() }
 
