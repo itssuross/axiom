@@ -233,7 +233,7 @@ public final class TabBarView: NSView {
             rightDivider.layer?.backgroundColor = NSColor(themeColor: theme.gutterSeparator)
                 .withAlphaComponent(0.6).cgColor
             let textColor = NSColor(themeColor: isActive ? theme.foreground : theme.activeLineNumber)
-            dirtyIndicator.layer?.backgroundColor = TabBarView.nsColor(theme.foreground).cgColor
+            dirtyIndicator.layer?.backgroundColor = NSColor(themeColor: theme.foreground).cgColor
             titleLabel.textColor = textColor
             closeButton.contentTintColor = textColor
         }
