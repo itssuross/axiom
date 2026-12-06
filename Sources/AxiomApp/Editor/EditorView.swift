@@ -218,6 +218,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private var needsRender: Bool = false
     private var preferImmediatePresentation: Bool = false
     private var pendingCursorBlinkOnly: Bool = false
+    private var windowLifecycleObservers: [NSObjectProtocol] = []
+    private var appLifecycleObservers: [NSObjectProtocol] = []
+    private var isWindowMiniaturizedState: Bool = false
+    private var isApplicationHiddenState: Bool = false
 
     internal var isCursorVisible: Bool { cursorVisible }
     internal var isCursorBlinkActive: Bool { blinkTimer?.isValid == true }
@@ -233,8 +237,21 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
     internal var nextDrawableProvider: ((CAMetalDrawable) -> CAMetalDrawable?)?
     private var isFocusedInWindow: Bool { window?.firstResponder === self }
-    private var canRender: Bool {
-        window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
+    private var isWindowOrAppSuspended: Bool {
+        window?.isMiniaturized == true
+            || NSApp?.isHidden == true
+            || isWindowMiniaturizedState
+            || isApplicationHiddenState
+    }
+    private var canBlinkCursor: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && !isWindowOrAppSuspended
+    }
+    internal var canRender: Bool {
+        window != nil
+            && !isHiddenOrHasHiddenAncestor
+            && !isWindowOrAppSuspended
+            && bounds.width > 0
+            && bounds.height > 0
     }
 
     private var dragAnchorOffset: Int?
@@ -282,6 +299,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     isolated deinit {
+        removeLifecycleObservers()
         intelligenceTask?.cancel()
         stopBlinkTimer()
         displayLinkPacer?.invalidate()
@@ -309,11 +327,15 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public override func viewDidHide() {
         super.viewDidHide()
+        stopBlinkTimer()
         displayLinkPacer?.pause()
     }
 
     public override func viewDidUnhide() {
         super.viewDidUnhide()
+        if isFocusedInWindow && canBlinkCursor {
+            resetCursorBlink()
+        }
         guard canRender else { return }
         if needsRender {
             ensureDisplayLink()?.requestFrame()
@@ -323,7 +345,9 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        removeLifecycleObservers()
         if newWindow == nil {
+            isWindowMiniaturizedState = false
             stopBlinkTimer()
             displayLinkPacer?.pause()
             cursorVisible = false
@@ -333,17 +357,102 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else {
+        guard let window else {
+            isWindowMiniaturizedState = false
             stopBlinkTimer()
             displayLinkPacer?.pause()
             cursorVisible = false
             return
         }
+        isWindowMiniaturizedState = window.isMiniaturized
+        isApplicationHiddenState = NSApp?.isHidden == true
+        installLifecycleObservers(for: window)
         syncBackingScaleAndMetrics()
         updateDrawableSize()
         _ = ensureDisplayLink()
         resetCursorBlink()
         requestRender()
+    }
+
+    internal func suspendForWindowState() {
+        stopBlinkTimer()
+        displayLinkPacer?.pause()
+    }
+
+    internal func resumeFromWindowState() {
+        guard !isWindowOrAppSuspended, !isHiddenOrHasHiddenAncestor, window != nil else { return }
+        if isFocusedInWindow {
+            resetCursorBlink()
+        }
+        guard canRender else { return }
+        if needsRender {
+            ensureDisplayLink()?.requestFrame()
+        } else {
+            requestRender()
+        }
+    }
+
+    private func installLifecycleObservers(for window: NSWindow) {
+        removeLifecycleObservers()
+        let center = NotificationCenter.default
+        windowLifecycleObservers = [
+            center.addObserver(forName: NSWindow.willMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowMiniaturizedState = false
+                    self.resumeFromWindowState()
+                }
+            },
+        ]
+        appLifecycleObservers = [
+            center.addObserver(forName: NSApplication.willHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = true
+                    self.suspendForWindowState()
+                }
+            },
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isApplicationHiddenState = false
+                    self.resumeFromWindowState()
+                }
+            },
+        ]
+    }
+
+    private func removeLifecycleObservers() {
+        let center = NotificationCenter.default
+        for observer in windowLifecycleObservers {
+            center.removeObserver(observer)
+        }
+        windowLifecycleObservers.removeAll(keepingCapacity: true)
+        for observer in appLifecycleObservers {
+            center.removeObserver(observer)
+        }
+        appLifecycleObservers.removeAll(keepingCapacity: true)
     }
 
     public override func viewDidChangeBackingProperties() {
@@ -792,6 +901,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func startBlinkTimer() {
         stopBlinkTimer()
+        guard canBlinkCursor else { return }
         let timer = Timer(timeInterval: Self.cursorBlinkInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -799,6 +909,11 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                     self.stopBlinkTimer()
                     self.cursorVisible = false
                     self.requestRender()
+                    return
+                }
+                guard self.canBlinkCursor else {
+                    self.stopBlinkTimer()
+                    self.displayLinkPacer?.pause()
                     return
                 }
                 self.cursorVisible.toggle()
@@ -821,8 +936,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             return
         }
         cursorVisible = true
-        if window != nil {
+        if canBlinkCursor {
             startBlinkTimer()
+        } else {
+            stopBlinkTimer()
         }
     }
 
