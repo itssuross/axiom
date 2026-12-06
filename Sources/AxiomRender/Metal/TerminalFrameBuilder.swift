@@ -44,7 +44,9 @@ public struct TerminalFrameBuilder: Sendable {
         viewportSize: CGSize,
         padding: CGFloat = 8.0,
         showCursor: Bool = true,
-        selection: TerminalSelectionRange? = nil
+        selection: TerminalSelectionRange? = nil,
+        searchMatches: [TerminalSearchMatch] = [],
+        activeSearchMatch: TerminalSearchMatch? = nil
     ) -> FrameInstanceData {
         glyphAtlas.beginFrame()
         let cellWidth = metrics.cellWidthPoints
@@ -85,6 +87,8 @@ public struct TerminalFrameBuilder: Sendable {
             let selectedColumns = selection?.columns(in: row, columnCount: visibleCols)
             let selectionStart = selectedColumns?.lowerBound ?? 0
             let selectionEnd = selectedColumns?.upperBound ?? 0
+            let historyRow = snapshot.liveRow + row - scrollbackOffset
+            let rowMatches = searchMatches.filter { $0.historyRow == historyRow }
             var runStartCol: Int?
             var runColor: RGBAColor?
 
@@ -124,6 +128,15 @@ public struct TerminalFrameBuilder: Sendable {
                     && selectionEnd > selectionStart
                 if selected || selectedWideContinuation {
                     bg = theme.selection
+                } else if !rowMatches.isEmpty {
+                    if let activeSearchMatch,
+                       activeSearchMatch.historyRow == historyRow,
+                       col >= activeSearchMatch.startColumn && col < activeSearchMatch.endColumn
+                    {
+                        bg = theme.activeSearchMatchHighlight
+                    } else if rowMatches.contains(where: { col >= $0.startColumn && col < $0.endColumn }) {
+                        bg = theme.searchMatchHighlight
+                    }
                 }
 
                 if bg != defaultBackground {
@@ -255,9 +268,16 @@ public final class TerminalFrameCache {
         let atlasGeneration: UInt64
     }
 
+    private struct RowMatchHighlight: Equatable {
+        let startColumn: Int
+        let endColumn: Int
+        let isActive: Bool
+    }
+
     private struct CachedRow {
         let cells: [TerminalCell]
         let selectionRange: Range<Int>
+        let matchHighlights: [RowMatchHighlight]
         let backgroundRects: [RectInstance]
         let overlayRects: [RectInstance]
         var glyphs: [GlyphInstance]
@@ -293,7 +313,9 @@ public final class TerminalFrameCache {
         viewportSize: CGSize,
         padding: CGFloat = 8.0,
         showCursor: Bool = true,
-        selection: TerminalSelectionRange? = nil
+        selection: TerminalSelectionRange? = nil,
+        searchMatches: [TerminalSearchMatch] = [],
+        activeSearchMatch: TerminalSearchMatch? = nil
     ) -> FrameInstanceData {
         glyphAtlas.beginFrame()
         let cellWidth = metrics.cellWidthPoints
@@ -342,13 +364,34 @@ public final class TerminalFrameCache {
         var syncedAtlasHeight = glyphAtlas.texture.height
         var syncedEvictionCount = glyphAtlas.evictionCount
 
+        var matchesByHistoryRow: [Int: [RowMatchHighlight]] = [:]
+        if !searchMatches.isEmpty {
+            let minVisibleHistoryRow = snapshot.liveRow - scrollbackOffset
+            let maxVisibleHistoryRow = minVisibleHistoryRow + visibleRows - 1
+            for match in searchMatches where match.historyRow >= minVisibleHistoryRow && match.historyRow <= maxVisibleHistoryRow {
+                let isActive = activeSearchMatch == match
+                matchesByHistoryRow[match.historyRow, default: []].append(
+                    RowMatchHighlight(
+                        startColumn: match.startColumn,
+                        endColumn: match.endColumn,
+                        isActive: isActive
+                    )
+                )
+            }
+        }
+
         for row in 0..<visibleRows {
             let rowCells = snapshot.cells[row]
             let visibleCols = min(snapshot.columns, rowCells.count, maxVisibleCols)
             guard visibleCols > 0 else { continue }
             let selectedColumns = selection?.columns(in: row, columnCount: visibleCols) ?? 0..<0
             let slicedCells = visibleCols == rowCells.count ? rowCells : Array(rowCells.prefix(visibleCols))
-            if let cached = rows[row], cached.selectionRange == selectedColumns, cached.cells == slicedCells {
+            let rowHighlights = matchesByHistoryRow[snapshot.liveRow + row - scrollbackOffset] ?? []
+            if let cached = rows[row],
+               cached.selectionRange == selectedColumns,
+               cached.matchHighlights == rowHighlights,
+               cached.cells == slicedCells
+            {
                 for glyph in cached.glyphs {
                     glyphAtlas.markSliceUsed(Int(glyph.atlasPage))
                 }
@@ -412,8 +455,13 @@ public final class TerminalFrameCache {
 
             let selectedColumns = selection?.columns(in: row, columnCount: visibleCols) ?? 0..<0
             let slicedCells = visibleCols == rowCells.count ? rowCells : Array(rowCells.prefix(visibleCols))
+            let rowHighlights = matchesByHistoryRow[snapshot.liveRow + row - scrollbackOffset] ?? []
 
-            if let cached = rows[row], cached.selectionRange == selectedColumns, cached.cells == slicedCells {
+            if let cached = rows[row],
+               cached.selectionRange == selectedColumns,
+               cached.matchHighlights == rowHighlights,
+               cached.cells == slicedCells
+            {
                 backgroundRectsScratch.append(contentsOf: cached.backgroundRects)
                 overlayRectsScratch.append(contentsOf: cached.overlayRects)
                 glyphsScratch.append(contentsOf: cached.glyphs)
@@ -471,6 +519,12 @@ public final class TerminalFrameCache {
                     && selectionEnd > selectionStart
                 if selected || selectedWideContinuation {
                     bg = theme.selection
+                } else if !rowHighlights.isEmpty {
+                    if rowHighlights.contains(where: { $0.isActive && col >= $0.startColumn && col < $0.endColumn }) {
+                        bg = theme.activeSearchMatchHighlight
+                    } else if rowHighlights.contains(where: { col >= $0.startColumn && col < $0.endColumn }) {
+                        bg = theme.searchMatchHighlight
+                    }
                 }
 
                 if bg != defaultBackground {
@@ -547,6 +601,7 @@ public final class TerminalFrameCache {
                 rows[row] = CachedRow(
                     cells: slicedCells,
                     selectionRange: selectedColumns,
+                    matchHighlights: rowHighlights,
                     backgroundRects: rowBgRects,
                     overlayRects: rowOverlayRects,
                     glyphs: rowGlyphs
