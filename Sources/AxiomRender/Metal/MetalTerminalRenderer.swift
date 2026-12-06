@@ -309,58 +309,15 @@ public final class MetalTerminalRenderer {
                 scrollOffset: .zero
             )
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-
-            let textures = frames.atlasTextures
-            let fallbackTexture = textures.first ?? glyphAtlas.texture
-            if textures.count <= 1 {
-                encoder.setFragmentTexture(fallbackTexture, index: 0)
-                encoder.drawPrimitives(
-                    type: .triangleStrip,
-                    vertexStart: 0,
-                    vertexCount: 4,
-                    instanceCount: quadsScratch.count,
-                    baseInstance: 0
-                )
-                drawCalls = 1
-            } else {
-                var batchStart = 0
-                var activePage: Int? = nil
-                var boundTexture: MTLTexture?
-                for index in quadsScratch.indices {
-                    let quad = quadsScratch[index]
-                    guard quad.kind >= QuadInstance.kindMonochromeGlyph else { continue }
-                    let page = Int(quad.atlasPage)
-                    if let current = activePage, current != page {
-                        let tex = textures.indices.contains(current) ? textures[current] : fallbackTexture
-                        if boundTexture !== tex {
-                            encoder.setFragmentTexture(tex, index: 0)
-                            boundTexture = tex
-                        }
-                        encoder.drawPrimitives(
-                            type: .triangleStrip,
-                            vertexStart: 0,
-                            vertexCount: 4,
-                            instanceCount: index - batchStart,
-                            baseInstance: batchStart
-                        )
-                        drawCalls += 1
-                        batchStart = index
-                    }
-                    activePage = page
-                }
-                let finalTex = activePage.flatMap { textures.indices.contains($0) ? textures[$0] : nil } ?? fallbackTexture
-                if boundTexture !== finalTex {
-                    encoder.setFragmentTexture(finalTex, index: 0)
-                }
-                encoder.drawPrimitives(
-                    type: .triangleStrip,
-                    vertexStart: 0,
-                    vertexCount: 4,
-                    instanceCount: quadsScratch.count - batchStart,
-                    baseInstance: batchStart
-                )
-                drawCalls += 1
-            }
+            encoder.setFragmentTexture(frames.atlasTexture ?? glyphAtlas.texture, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: quadsScratch.count,
+                baseInstance: 0
+            )
+            drawCalls = 1
         }
 
         encoder.endEncoding()
