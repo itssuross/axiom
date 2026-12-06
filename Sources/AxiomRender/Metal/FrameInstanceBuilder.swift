@@ -442,6 +442,7 @@ public struct FrameInstanceBuilder {
         cursorVisible: Bool = true,
         syntaxTokens: [Int: [SyntaxToken]] = [:],
         diagnostics: [LSPDiagnostic] = [],
+        diagnosticIndex: LSPDiagnosticIndex? = nil,
         gitLineStatuses: [Int: GitLineStatus] = [:],
         searchMatchRanges: [AxiomCore.TextRange] = [],
         activeSearchMatchRange: AxiomCore.TextRange? = nil,
@@ -706,59 +707,49 @@ public struct FrameInstanceBuilder {
             }
         }
 
-        if !diagnostics.isEmpty && !visibleRange.isEmpty {
-            let underlineHeight = Self.diagnosticUnderlineHeightPoints
-            for diagnostic in diagnostics {
-                let startLine = max(0, diagnostic.range.start.line)
-                let endLine = max(startLine, diagnostic.range.end.line)
-                let firstLine = max(visibleRange.lowerBound, startLine)
-                let lastLine = min(visibleRange.upperBound - 1, endLine)
-                guard firstLine <= lastLine else { continue }
+        let index = diagnosticIndex ?? (diagnostics.isEmpty ? .empty : LSPDiagnosticIndex(diagnostics))
+        let underlineHeight = Self.diagnosticUnderlineHeightPoints
+        for diagnostic in index.intersecting(visibleRange) {
+            let startLine = max(0, diagnostic.range.start.line)
+            let endLine = max(startLine, diagnostic.range.end.line)
+            let firstLine = max(visibleRange.lowerBound, startLine)
+            let lastLine = min(visibleRange.upperBound - 1, endLine)
+            let color = diagnostic.severity == .error
+                ? theme.diagnosticError.simd
+                : theme.diagnosticWarning.simd
 
-                let color = diagnostic.severity == .error
-                    ? theme.diagnosticError.simd
-                    : theme.diagnosticWarning.simd
+            for line in firstLine...lastLine {
+                guard let layout = lineLayouts[line] else { continue }
+                let startCol = line == startLine
+                    ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
+                    : 0
+                let rawEndCol = line == endLine
+                    ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character), roundUp: true)
+                    : layout.totalColumns
+                let endCol = max(startCol + 1, rawEndCol)
 
-                for line in firstLine...lastLine {
-                    guard let layout = lineLayouts[line] else { continue }
-                    let startCol = line == startLine
-                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.start.character))
-                        : 0
-                    let rawEndCol = line == endLine
-                        ? layout.visualColumn(forUTF16Offset: max(0, diagnostic.range.end.character), roundUp: true)
-                        : layout.totalColumns
-                    let endCol = max(startCol + 1, rawEndCol)
-
-                    let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-                    let width = CGFloat(endCol - startCol) * cellWidth
-                    let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y + max(0, lineHeight - underlineHeight)
-                        backgroundRects.append(
-                            RectInstance(
-                                origin: SIMD2<Float>(Float(x), Float(y)),
-                                size: SIMD2<Float>(Float(width), Float(underlineHeight)),
-                                color: color,
-                                flags: SIMD4<UInt32>(1, 0, 0, 0)
-                            )
-                        )
-                    }
-                }
+                let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                let width = CGFloat(endCol - startCol) * cellWidth
+                let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                    + max(0, lineHeight - underlineHeight)
+                backgroundRects.append(
+                    RectInstance(
+                        origin: SIMD2<Float>(Float(x), Float(y)),
+                        size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                        color: color,
+                        flags: SIMD4<UInt32>(1, 0, 0, 0)
+                    )
+                )
             }
+        }
 
         var overlayBadgeRects: [RectInstance] = []
         var overlayBadgeGlyphs: [GlyphInstance] = []
 
-        if showInlineDiagnostics && !diagnostics.isEmpty && !visibleRange.isEmpty {
-            var diagnosticsByLine: [Int: [LSPDiagnostic]] = [:]
-            for diagnostic in diagnostics {
-                let line = diagnostic.range.start.line
-                if visibleRange.contains(line) {
-                    diagnosticsByLine[line, default: []].append(diagnostic)
-                }
-            }
-
-            for line in diagnosticsByLine.keys.sorted() {
+        if showInlineDiagnostics && !index.diagnostics.isEmpty {
+            for line in visibleRange {
+                let lineDiagnostics = index.starting(on: line)
                 guard let layout = lineLayouts[line],
-                      let lineDiagnostics = diagnosticsByLine[line],
                       let inlineLayout = Self.inlineDiagnosticLayout(
                           for: lineDiagnostics,
                           line: line,
