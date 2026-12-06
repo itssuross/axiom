@@ -1,3 +1,4 @@
+import Darwin
 import Dispatch
 import Foundation
 import Synchronization
@@ -9,11 +10,14 @@ public enum ProjectSearchError: Error, Sendable, Equatable {
 
 public enum ProjectReplaceError: Error, Sendable, Equatable, LocalizedError {
     case staleResult(String)
+    case replacementConflict(path: String, recoveryPath: String)
 
     public var errorDescription: String? {
         switch self {
         case .staleResult(let path):
             return "Search results for \(path) are stale. Run the search again before replacing."
+        case .replacementConflict(let path, let recoveryPath):
+            return "Concurrent saves changed \(path). A copy of the displaced file is at \(recoveryPath)."
         }
     }
 }
@@ -153,6 +157,14 @@ public struct ProjectSearcher: Sendable {
         in report: ProjectSearchReport,
         replacement: String
     ) throws -> ProjectReplaceReport {
+        try replaceAll(in: report, replacement: replacement, beforePublish: { _ in })
+    }
+
+    static func replaceAll(
+        in report: ProjectSearchReport,
+        replacement: String,
+        beforePublish: (URL) throws -> Void
+    ) throws -> ProjectReplaceReport {
         for result in report.fileResults {
             _ = try verifiedSnapshot(for: result)
         }
@@ -180,7 +192,7 @@ public struct ProjectSearcher: Sendable {
                 lastLowerBound = range.lowerBound
             }
 
-            try updated.write(to: result.fileURL, options: .atomic)
+            try publishReplacement(updated, for: result, beforePublish: beforePublish)
             modifiedFileCount += 1
             replacementCount += result.matches.count
         }
@@ -188,11 +200,86 @@ public struct ProjectSearcher: Sendable {
         return ProjectReplaceReport(modifiedFileCount: modifiedFileCount, replacementCount: replacementCount)
     }
 
+    private static func publishReplacement(
+        _ updated: Data,
+        for result: FileSearchResult,
+        beforePublish: (URL) throws -> Void
+    ) throws {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var outcome: Result<Void, Error>?
+        coordinator.coordinate(writingItemAt: result.fileURL, options: .forReplacing, error: &coordinationError) { url in
+            outcome = Result {
+                try exchangeReplacement(updated, at: url, for: result, beforePublish: beforePublish)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        try outcome?.get()
+    }
+
+    private static func exchangeReplacement(
+        _ updated: Data,
+        at url: URL,
+        for result: FileSearchResult,
+        beforePublish: (URL) throws -> Void
+    ) throws {
+        let staged = url.deletingLastPathComponent().appending(path: ".axiom-replace-\(UUID().uuidString)")
+        let stale = ProjectReplaceError.staleResult(result.relativePath)
+        let conflict = ProjectReplaceError.replacementConflict(path: result.relativePath, recoveryPath: staged.path)
+        try updated.write(to: staged, options: .withoutOverwriting)
+        var keepStaged = false
+        defer {
+            if !keepStaged { try? FileManager.default.removeItem(at: staged) }
+        }
+
+        var originalInfo = stat()
+        var replacementInfo = stat()
+        guard lstat(url.path, &originalInfo) == 0,
+              lstat(staged.path, &replacementInfo) == 0
+        else { throw stale }
+
+        if (originalInfo.st_mode & S_IFMT) == S_IFREG {
+            guard copyfile(url.path, staged.path, nil, COPYFILE_METADATA | COPYFILE_NOFOLLOW_SRC) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        }
+        guard matchesSnapshot(for: result, at: url) != nil else { throw stale }
+        try beforePublish(url)
+        guard renamex_np(staged.path, url.path, UInt32(RENAME_SWAP)) == 0 else {
+            let code = errno
+            if code == ENOENT { throw stale }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+
+        if isSameFile(at: staged, as: originalInfo), matchesSnapshot(for: result, at: staged) != nil { return }
+
+        keepStaged = true
+        guard isSameFile(at: url, as: replacementInfo),
+              renamex_np(staged.path, url.path, UInt32(RENAME_SWAP)) == 0,
+              isSameFile(at: staged, as: replacementInfo),
+              MappedFileScanner.readSnapshot(at: staged, maxFileBytes: updated.count) == updated
+        else { throw conflict }
+        keepStaged = false
+        throw stale
+    }
+
+    private static func isSameFile(at url: URL, as expected: stat) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_dev == expected.st_dev && info.st_ino == expected.st_ino
+    }
+
     private static func verifiedSnapshot(for result: FileSearchResult) throws -> Data {
+        guard let data = matchesSnapshot(for: result, at: result.fileURL) else {
+            throw ProjectReplaceError.staleResult(result.relativePath)
+        }
+        return data
+    }
+
+    private static func matchesSnapshot(for result: FileSearchResult, at url: URL) -> Data? {
         guard let snapshot = result.snapshot,
-              let data = MappedFileScanner.readSnapshot(at: result.fileURL, maxFileBytes: snapshot.byteCount),
+              let data = MappedFileScanner.readSnapshot(at: url, maxFileBytes: snapshot.byteCount),
               SearchSnapshot(data) == snapshot
-        else { throw ProjectReplaceError.staleResult(result.relativePath) }
+        else { return nil }
         return data
     }
 
