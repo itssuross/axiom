@@ -306,10 +306,12 @@ public final class EditorFrameCache {
 
             var hints = viewport.inlayHints[line, default: []][...]
             var virtualColumns = 0
+            var hintColumns: [Range<Int>] = []
             func appendHints() {
                 while let hint = hints.first, hint.position.character <= utf16Offset {
                     hints.removeFirst()
                     flushRun()
+                    let start = column
                     for character in EditorViewport.inlayText(hint) {
                         let text = String(character)
                         let growthBefore = atlas.growthGeneration
@@ -320,6 +322,7 @@ public final class EditorFrameCache {
                         virtualColumns += advance
                         column += advance
                     }
+                    if column > start { hintColumns.append(start..<column) }
                 }
             }
 
@@ -372,7 +375,7 @@ public final class EditorFrameCache {
             columnOffsets.append(
                 FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
             )
-            let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column)
+            let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column, hintColumns: hintColumns)
             lineCache[line] = CachedLine(
                 text: lineText,
                 hints: viewport.inlayHints[line, default: []],
@@ -397,6 +400,15 @@ public final class EditorFrameCache {
 
         let scrollFlag = SIMD4<UInt32>(0, 1, 0, 0)
         let wavyScrollFlag = SIMD4<UInt32>(1, 1, 0, 0)
+
+        for line in visibleRange {
+            guard let layout = visibleLayouts[line], !layout.hintColumns.isEmpty else { continue }
+            let y = viewport.topPadding + CGFloat(line) * lineHeight
+            backgroundRectsScratch.append(contentsOf: FrameInstanceBuilder.inlayBackgrounds(
+                layout.hintColumns, viewport: viewport, lineCount: lineCount, y: y,
+                color: theme.lineNumber.simd, flags: scrollFlag
+            ))
+        }
 
         let sortedActiveLines = viewport.highlightCurrentLine
             ? activeLines.filter { visibleRange.contains($0) }.sorted()
