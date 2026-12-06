@@ -34,6 +34,25 @@ final class AxiomSyntaxTests: XCTestCase {
         XCTAssertLessThan(highlighter.lastLexedLineCount, 300)
     }
 
+    func testShallowViewportEditsRetainWarmDeepSuffix() {
+        var rope = Rope((0..<100_000).map { "let item = \($0)\n" }.joined())
+        let viewport = 99_960..<100_000
+        var highlighter = SyntaxHighlighter()
+        let original = highlighter.tokens(forVisibleLines: viewport, in: rope, language: .swift)
+
+        rope.insert("/* added\n*/\n", atByteOffset: 0)
+        _ = highlighter.tokens(forVisibleLines: 0..<2, in: rope, language: .swift)
+        XCTAssertEqual(highlighter.lastReadLineCount, 2)
+        rope.insert("// edited again\n", atByteOffset: 0)
+        _ = highlighter.tokens(forVisibleLines: 0..<2, in: rope, language: .swift)
+
+        let shifted = (viewport.lowerBound + 3)..<(viewport.upperBound + 3)
+        let actual = highlighter.tokens(forVisibleLines: shifted, in: rope, language: .swift)
+        XCTAssertEqual(actual, Dictionary(uniqueKeysWithValues: original.map { ($0.key + 3, $0.value) }))
+        XCTAssertLessThan(highlighter.lastReadLineCount, 300)
+        XCTAssertLessThan(highlighter.lastLexedLineCount, 300)
+    }
+
     func testDeepViewportSkipsCachedLineReadsAndRevalidatesAfterEdit() {
         var rope = Rope(String(repeating: "let value = 1\n", count: 100_000))
         let viewport = 99_960..<100_000
