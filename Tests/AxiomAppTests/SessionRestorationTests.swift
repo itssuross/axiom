@@ -30,8 +30,8 @@ final class SessionRestorationTests: XCTestCase {
         original.splitDown()
         let originalView = try XCTUnwrap(originalWindow.contentView)
         originalView.layoutSubtreeIfNeeded()
-        let originalVertical = try paneSplit(in: originalView, vertical: true)
-        let originalHorizontal = try paneSplit(in: originalView, vertical: false)
+        let originalVertical = try paneSplit(in: originalWindow, vertical: true)
+        let originalHorizontal = try paneSplit(in: originalWindow, vertical: false)
         originalVertical.setPosition((originalVertical.bounds.width - originalVertical.dividerThickness) * 0.32, ofDividerAt: 0)
         originalView.layoutSubtreeIfNeeded()
         originalHorizontal.setPosition((originalHorizontal.bounds.height - originalHorizontal.dividerThickness) * 0.64, ofDividerAt: 0)
@@ -48,23 +48,21 @@ final class SessionRestorationTests: XCTestCase {
         restored.applyRestoredSession(snapshot)
         let restoredView = try XCTUnwrap(restoredWindow.contentView)
         restoredView.layoutSubtreeIfNeeded()
-        let restoredVertical = try paneSplit(in: restoredView, vertical: true)
-        let restoredHorizontal = try paneSplit(in: restoredView, vertical: false)
+        let restoredVertical = try paneSplit(in: restoredWindow, vertical: true)
+        let restoredHorizontal = try paneSplit(in: restoredWindow, vertical: false)
         XCTAssertEqual(try XCTUnwrap(restoredVertical.arrangedSubviews.first).frame.width, savedWidth, accuracy: 1)
         XCTAssertEqual(try XCTUnwrap(restoredHorizontal.arrangedSubviews.first).frame.height, savedHeight, accuracy: 1)
     }
 
-    private func paneSplit(in root: NSView, vertical: Bool) throws -> NSSplitView {
-        func find(in view: NSView) -> NSSplitView? {
-            if let split = view as? NSSplitView,
-               split.isVertical == vertical, split.dividerStyle == .thin,
-               split.arrangedSubviews.allSatisfy({ $0.subviews.contains { $0 is TabBarView || $0 is NSSplitView } })
-            {
-                return split
+    private func paneSplit(in window: NSWindow, vertical: Bool) throws -> NSSplitView {
+        func find(in controller: NSViewController, inEditor: Bool = false) -> NSSplitView? {
+            let inEditor = inEditor || controller is SplitContainerViewController
+            if inEditor, let split = controller as? NSSplitViewController, split.splitView.isVertical == vertical {
+                return split.splitView
             }
-            return view.subviews.lazy.compactMap { find(in: $0) }.first
+            return controller.children.lazy.compactMap { find(in: $0, inEditor: inEditor) }.first
         }
-        return try XCTUnwrap(find(in: root))
+        return try XCTUnwrap(find(in: XCTUnwrap(window.contentViewController)))
     }
 
     func testWorkspaceSnapshotAndRestoreNestedSplitsTabsCursorAndScroll() throws {
