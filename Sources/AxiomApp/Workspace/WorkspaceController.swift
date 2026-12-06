@@ -73,6 +73,7 @@ public final class WorkspaceController {
     private var externalDirectoryWatchers: [URL: FileSystemWatcher] = [:]
     private var knownDiskContent: [URL: DiskContent] = [:]
     private var documentVersionsByURL: [URL: Int] = [:]
+    private var closedDocumentVersionsByURL: [URL: Int] = [:]
     private var themesDirectory: URL
     private var appearanceObservation: NSKeyValueObservation?
     private var watchGeneration: UInt64 = 0
@@ -859,6 +860,9 @@ public final class WorkspaceController {
             }
             notifyDocumentOpened(url: url, language: editor.language, text: text)
         } else if editor.document.rope != beforeCleanup.rope {
+            if let current = documentVersionsByURL[url] {
+                documentVersionsByURL[url] = current + 1
+            }
             let manager = lspManager
             Task {
                 await manager.documentChanged(url: url, text: text)
@@ -1108,7 +1112,8 @@ public final class WorkspaceController {
     public func notifyDocumentOpened(url: URL, language: SyntaxLanguage, text: String) {
         let manager = lspManager
         let standardized = url.standardizedFileURL
-        documentVersionsByURL[standardized] = 1
+        let previous = documentVersionsByURL[standardized] ?? closedDocumentVersionsByURL.removeValue(forKey: standardized)
+        documentVersionsByURL[standardized] = (previous ?? 0) + 1
         Task {
             await manager.documentOpened(url: standardized, language: language, text: text)
         }
@@ -1136,7 +1141,9 @@ public final class WorkspaceController {
 
     public func notifyDocumentClosed(url: URL) {
         let standardized = url.standardizedFileURL
-        documentVersionsByURL.removeValue(forKey: standardized)
+        if let version = documentVersionsByURL.removeValue(forKey: standardized) {
+            closedDocumentVersionsByURL[standardized] = version
+        }
         diagnosticsByURL.removeValue(forKey: standardized)
         let manager = lspManager
         Task {
@@ -1146,6 +1153,7 @@ public final class WorkspaceController {
 
     public func shutdownLSP() {
         documentVersionsByURL.removeAll()
+        closedDocumentVersionsByURL.removeAll()
         let manager = lspManager
         Task {
             await manager.shutdownAll()
@@ -1223,6 +1231,7 @@ public final class WorkspaceController {
         let generation = lspGeneration
         diagnosticsByURL.removeAll()
         documentVersionsByURL.removeAll()
+        closedDocumentVersionsByURL.removeAll()
 
         let nextManager = LSPWorkspaceManager(rootURL: rootURL, config: config)
         lspManager = nextManager
