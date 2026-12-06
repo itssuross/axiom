@@ -40,6 +40,7 @@ struct GlyphVertexOut {
     float2 uv;
     float4 color;
     uint32_t isColorGlyph [[flat]];
+    uint32_t atlasPage [[flat]];
 };
 
 constant float2 kQuadCorners[4] = {
@@ -112,6 +113,7 @@ vertex GlyphVertexOut glyph_vertex(
     out.uv = mix(instance.uvMin, instance.uvMax, corner);
     out.color = instance.color;
     out.isColorGlyph = instance.isColorGlyph;
+    out.atlasPage = instance.atlasPage;
     return out;
 }
 
@@ -165,7 +167,7 @@ vertex QuadVertexOut quad_vertex(
 
 fragment float4 quad_fragment(
     QuadVertexOut in [[stage_in]],
-    texture2d<float> atlasTexture [[texture(0)]]
+    texture2d_array<float> atlasTexture [[texture(0)]]
 ) {
     if (in.kind == 0u) {
         return in.color;
@@ -186,7 +188,7 @@ fragment float4 quad_fragment(
         address::clamp_to_edge,
         filter::linear
     );
-    float4 texel = atlasTexture.sample(atlasSampler, in.uv);
+    float4 texel = atlasTexture.sample(atlasSampler, in.uv, in.atlasPage);
 
     // GlyphAtlas rasterizes premultiplied BGRA8; pipeline uses sourceAlpha / oneMinusSourceAlpha.
     if (in.kind == 3u) {
@@ -202,14 +204,14 @@ fragment float4 quad_fragment(
 
 fragment float4 glyph_fragment(
     GlyphVertexOut in [[stage_in]],
-    texture2d<float> atlasTexture [[texture(0)]]
+    texture2d_array<float> atlasTexture [[texture(0)]]
 ) {
     constexpr sampler atlasSampler(
         coord::normalized,
         address::clamp_to_edge,
         filter::linear
     );
-    float4 texel = atlasTexture.sample(atlasSampler, in.uv);
+    float4 texel = atlasTexture.sample(atlasSampler, in.uv, in.atlasPage);
 
     // GlyphAtlas rasterizes premultiplied BGRA8; pipeline uses sourceAlpha / oneMinusSourceAlpha.
     if (in.isColorGlyph != 0) {
