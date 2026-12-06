@@ -411,6 +411,31 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(MappedFileScanner.scan(file: other, query: query).matches.map(\.matchByteRange), [0..<3])
     }
 
+    func testReplacementPreviewBoundsLongLineContextAtUTF8Boundaries() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let padding = String(repeating: "界", count: 175_000)
+        let text = padding + "é🙂needle🙂é" + padding
+        try writeFile(text + "\r\n", at: root, relativePath: "long.txt")
+        let index = try DirectoryScanner.scan(rootURL: root)
+        let query = ProjectSearchQuery(pattern: "needle", isCaseSensitive: true)
+        let report = try ProjectSearcher.search(query: query, in: index)
+        let preview = ProjectSearcher.previewReplacements(in: report, replacement: "marker")
+        let row = try XCTUnwrap(preview.files.first?.matches.first)
+
+        XCTAssertTrue(row.beforeLine.contains("é🙂needle🙂é"))
+        XCTAssertEqual(row.afterLine, row.beforeLine.replacingOccurrences(of: "needle", with: "marker"))
+        XCTAssertLessThan(row.beforeLine.utf8.count, 260)
+        XCTAssertLessThan(row.afterLine.utf8.count, 260)
+        XCTAssertFalse(row.beforeLine.contains("\u{FFFD}"))
+
+        let applied = try ProjectSearcher.applyReplacementPreview(preview, includedMatchIDs: [row.id])
+        XCTAssertEqual(applied.replacementCount, 1)
+        let written = try String(contentsOf: root.appending(path: "long.txt"), encoding: .utf8)
+        XCTAssertEqual(written, padding + "é🙂marker🙂é" + padding + "\r\n")
+    }
+
     func testReplacementPreviewExpandsRegexCapturesAppliesSelectedMatchesAndDetectsStaleAndTruncated() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
