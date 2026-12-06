@@ -160,6 +160,149 @@ public struct ProjectSearcher: Sendable {
         try replaceAll(in: report, replacement: replacement, beforePublish: { _ in })
     }
 
+    public static func previewReplacements(
+        in report: ProjectSearchReport,
+        replacement: String
+    ) -> ProjectReplacePreview {
+        var filePreviews: [FileReplacementPreview] = []
+        filePreviews.reserveCapacity(report.fileResults.count)
+
+        for result in report.fileResults where !result.matches.isEmpty {
+            if let original = matchesSnapshot(for: result, at: result.fileURL) {
+                var matchPreviews: [SearchMatchReplacementPreview] = []
+                matchPreviews.reserveCapacity(result.matches.count)
+
+                for match in result.matches {
+                    let expanded = report.query.isRegex
+                        ? expandRegexReplacement(replacement, captures: match.captures, in: original)
+                        : replacement
+                    let (beforeLine, afterLine) = buildPreviewLines(
+                        for: match,
+                        replacementText: expanded,
+                        in: original
+                    )
+                    matchPreviews.append(
+                        SearchMatchReplacementPreview(
+                            match: match,
+                            beforeLine: beforeLine,
+                            afterLine: afterLine,
+                            replacementText: expanded
+                        )
+                    )
+                }
+
+                filePreviews.append(
+                    FileReplacementPreview(
+                        result: result,
+                        matches: matchPreviews,
+                        isStale: false
+                    )
+                )
+            } else {
+                let staleMatches = result.matches.map { match in
+                    SearchMatchReplacementPreview(
+                        match: match,
+                        beforeLine: match.linePreview,
+                        afterLine: match.linePreview,
+                        replacementText: replacement
+                    )
+                }
+                filePreviews.append(
+                    FileReplacementPreview(
+                        result: result,
+                        matches: staleMatches,
+                        isStale: true
+                    )
+                )
+            }
+        }
+
+        return ProjectReplacePreview(
+            report: report,
+            replacement: replacement,
+            files: filePreviews
+        )
+    }
+
+    public static func applyReplacementPreview(
+        _ preview: ProjectReplacePreview,
+        includedMatchIDs: Set<String>
+    ) throws -> ProjectReplaceReport {
+        try applyReplacementPreview(preview, includedMatchIDs: includedMatchIDs, beforePublish: { _ in })
+    }
+
+    static func applyReplacementPreview(
+        _ preview: ProjectReplacePreview,
+        includedMatchIDs: Set<String>,
+        beforePublish: (URL) throws -> Void
+    ) throws -> ProjectReplaceReport {
+        var filteredResults: [FileSearchResult] = []
+        var totalMatches = 0
+
+        for filePreview in preview.files {
+            let selectedMatches = filePreview.result.matches.filter { includedMatchIDs.contains($0.id) }
+            guard !selectedMatches.isEmpty else { continue }
+            var filtered = FileSearchResult(
+                fileURL: filePreview.result.fileURL,
+                relativePath: filePreview.result.relativePath,
+                matches: selectedMatches
+            )
+            filtered.snapshot = filePreview.result.snapshot
+            filteredResults.append(filtered)
+            totalMatches += selectedMatches.count
+        }
+
+        guard !filteredResults.isEmpty else {
+            return ProjectReplaceReport(modifiedFileCount: 0, replacementCount: 0)
+        }
+
+        let filteredReport = ProjectSearchReport(
+            query: preview.report.query,
+            fileResults: filteredResults,
+            totalMatchCount: totalMatches,
+            searchedFileCount: preview.report.searchedFileCount,
+            isTruncated: preview.report.isTruncated
+        )
+        return try replaceAll(
+            in: filteredReport,
+            replacement: preview.replacement,
+            beforePublish: beforePublish
+        )
+    }
+
+    private static func buildPreviewLines(
+        for match: SearchMatch,
+        replacementText: String,
+        in data: Data
+    ) -> (before: String, after: String) {
+        let count = data.count
+        let lineStart = min(max(0, match.lineByteRange.lowerBound), count)
+        let lineEnd = min(max(lineStart, match.lineByteRange.upperBound), count)
+        let matchStart = min(max(lineStart, match.matchByteRange.lowerBound), count)
+        let matchEnd = min(max(matchStart, match.matchByteRange.upperBound), count)
+
+        var spanEnd = max(lineEnd, matchEnd)
+        while spanEnd < count && data[spanEnd] != 0x0A {
+            spanEnd += 1
+        }
+        if spanEnd > lineStart && spanEnd > matchEnd && data[spanEnd - 1] == 0x0D {
+            spanEnd -= 1
+        }
+
+        let beforeSlice = data[lineStart..<spanEnd]
+        let beforeLine = String(decoding: beforeSlice, as: UTF8.self)
+
+        var afterData = Data()
+        afterData.reserveCapacity(beforeSlice.count + replacementText.utf8.count)
+        afterData.append(data[lineStart..<matchStart])
+        afterData.append(contentsOf: replacementText.utf8)
+        if matchEnd < spanEnd {
+            afterData.append(data[matchEnd..<spanEnd])
+        }
+        let afterLine = String(decoding: afterData, as: UTF8.self)
+        return (beforeLine, afterLine)
+    }
+
     static func replaceAll(
         in report: ProjectSearchReport,
         replacement: String,
