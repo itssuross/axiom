@@ -1009,8 +1009,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private func removePane(id paneID: UUID) {
         recordVisibleScrollPositions()
         dismissIntelligencePopups()
-        _ = splitContainerViewController.removeLeaf(paneID: paneID)
         workspace.closePane(id: paneID)
+        splitContainerViewController.setTree(workspace.splitTree)
         activePaneViewController?.focusEditor()
         syncWindowMetadata()
     }
@@ -1482,6 +1482,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             : TerminalPanelViewController.defaultHeight
         let terminalHeight = Double(terminalFrameHeight > 0 ? terminalFrameHeight : TerminalPanelViewController.defaultHeight)
 
+        splitContainerViewController.recordDividerRatios()
         let snapshot = workspace.makeSessionSnapshot(
             sessionID: workspaceSessionID,
             sidebarVisible: isSidebarVisible,
@@ -1501,7 +1502,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspaceSessionID = snapshot.sessionID
 
         workspace.restore(from: snapshot)
-        rebuildSplitContainer(matching: workspace.splitTree)
+        splitContainerViewController.setTree(workspace.splitTree, restoring: true)
 
         sidebarSplitItem.isCollapsed = !snapshot.sidebarVisible
         if snapshot.sidebarVisible {
@@ -1569,13 +1570,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
     private func splitActivePane(orientation: NSUserInterfaceLayoutOrientation) {
         dismissIntelligencePopups()
-        let sourcePaneID = workspace.activePaneID
-        let newPaneID = workspace.splitActivePane(orientation: orientation)
-        splitContainerViewController.splitLeaf(
-            paneID: sourcePaneID,
-            newPaneID: newPaneID,
-            orientation: orientation
-        )
+        _ = workspace.splitActivePane(orientation: orientation)
+        splitContainerViewController.setTree(workspace.splitTree)
         activePaneViewController?.focusEditor()
         syncWindowMetadata()
         scheduleDebouncedSessionSave()
@@ -1935,54 +1931,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         }
         pendingSessionSaveWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
-    }
-
-    private func rebuildSplitContainer(matching targetTree: EditorSplitNode) {
-        let existingIDs = splitContainerViewController.orderedPaneIDs()
-        guard let anchorID = existingIDs.first else { return }
-        for paneID in existingIDs.dropFirst() {
-            _ = splitContainerViewController.removeLeaf(paneID: paneID)
-        }
-
-        guard let firstTargetLeaf = leftmostLeafID(in: targetTree) else { return }
-        if firstTargetLeaf != anchorID {
-            splitContainerViewController.splitLeaf(
-                paneID: anchorID,
-                newPaneID: firstTargetLeaf,
-                orientation: .vertical
-            )
-            _ = splitContainerViewController.removeLeaf(paneID: anchorID)
-        }
-
-        replaySplits(of: targetTree)
-    }
-
-    private func leftmostLeafID(in node: EditorSplitNode) -> UUID? {
-        switch node {
-        case .leaf(let paneID):
-            return paneID
-        case .split(_, _, let first, _):
-            return leftmostLeafID(in: first)
-        }
-    }
-
-    private func replaySplits(of node: EditorSplitNode) {
-        switch node {
-        case .leaf:
-            return
-        case .split(_, let orientation, let first, let second):
-            if let leftLeaf = leftmostLeafID(in: first),
-               let rightLeaf = leftmostLeafID(in: second)
-            {
-                splitContainerViewController.splitLeaf(
-                    paneID: leftLeaf,
-                    newPaneID: rightLeaf,
-                    orientation: orientation
-                )
-                replaySplits(of: first)
-                replaySplits(of: second)
-            }
-        }
     }
 
     private func updateWelcomeVisibility() {
