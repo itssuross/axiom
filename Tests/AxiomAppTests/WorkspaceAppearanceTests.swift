@@ -12,7 +12,8 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let controller = EditorWindowController(workspace: workspace)
         controller.suppressWelcomeView = true
         let window = try XCTUnwrap(controller.window)
-        let container = try XCTUnwrap(window.contentViewController?.view as? NSGlassEffectContainerView)
+        let root = try XCTUnwrap(window.contentView)
+        let container = try XCTUnwrap(root.subviews.compactMap { $0 as? NSGlassEffectContainerView }.first)
         let content = try XCTUnwrap(container.contentView)
         let pane = try XCTUnwrap(controller.activePaneViewController)
         pane.showFindBar()
