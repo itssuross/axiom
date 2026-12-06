@@ -127,7 +127,7 @@ public final class FileTreeSidebarViewController: NSViewController, NSOutlineVie
         scrollView.autohidesScrollers = true
         scrollView.documentView = outlineView
         container.addSubview(scrollView)
-        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .vertical))
 
         NSLayoutConstraint.activate([
             headerView.topAnchor.constraint(equalTo: container.topAnchor),
