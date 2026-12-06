@@ -85,6 +85,8 @@ public struct EditorTheme: Sendable, Equatable {
     public let currentLineHighlight: RGBAColor
     public let selection: RGBAColor
     public let cursor: RGBAColor
+    public let uiAccent: RGBAColor
+    public let chromeTint: RGBAColor?
     public let searchMatchHighlight: RGBAColor
     public let activeSearchMatchHighlight: RGBAColor
     public let bracketMatchHighlight: RGBAColor
@@ -138,11 +140,13 @@ public struct EditorTheme: Sendable, Equatable {
         terminalBackground: RGBAColor? = nil,
         terminalForeground: RGBAColor? = nil,
         terminalPalette: [RGBAColor]? = nil,
-        syntaxFontStyles: [SyntaxTokenKind: SyntaxFontStyle] = [:]
+        syntaxFontStyles: [SyntaxTokenKind: SyntaxFontStyle] = [:],
+        uiAccent: RGBAColor? = nil,
+        chromeTint: RGBAColor? = nil
     ) {
         self.name = name
         self.isDark = isDark
-        self.background = background
+        self.background = RGBAColor(r: background.r, g: background.g, b: background.b)
         self.foreground = foreground
         self.gutterBackground = gutterBackground
         self.gutterSeparator = gutterSeparator
@@ -151,6 +155,8 @@ public struct EditorTheme: Sendable, Equatable {
         self.currentLineHighlight = currentLineHighlight
         self.selection = selection
         self.cursor = cursor
+        self.uiAccent = uiAccent ?? cursor
+        self.chromeTint = chromeTint
         self.searchMatchHighlight = searchMatchHighlight
             ?? (isDark ? RGBAColor(hex: "#E3B34147")! : RGBAColor(hex: "#E3B34159")!)
         self.activeSearchMatchHighlight = activeSearchMatchHighlight
@@ -175,7 +181,8 @@ public struct EditorTheme: Sendable, Equatable {
             self.syntaxColors = defaults
         }
         self.syntaxFontStyles = syntaxFontStyles
-        self.terminalBackground = terminalBackground ?? background
+        let terminalBase = terminalBackground ?? background
+        self.terminalBackground = RGBAColor(r: terminalBase.r, g: terminalBase.g, b: terminalBase.b)
         self.terminalForeground = terminalForeground ?? foreground
         let defaultPalette = isDark ? Self.defaultDarkTerminalPalette : Self.defaultLightTerminalPalette
         if let terminalPalette {
@@ -284,7 +291,7 @@ public struct EditorTheme: Sendable, Equatable {
         }
     }
 
-    public static func load(fromTOML source: String) throws -> EditorTheme {
+    public static func load(fromTOML source: String, defaultName: String? = nil) throws -> EditorTheme {
         let root = try TOMLParser.parse(source)
         let themeTable = root["theme"]?.tableValue
         let colorsTable = root["colors"]?.tableValue
@@ -293,7 +300,7 @@ public struct EditorTheme: Sendable, Equatable {
 
         let isDark = themeTable?["is_dark"]?.boolValue ?? true
         let base = isDark ? EditorTheme.axiomDark : EditorTheme.axiomLight
-        let name = themeTable?["name"]?.stringValue ?? base.name
+        let name = themeTable?["name"]?.stringValue ?? defaultName ?? base.name
 
         let background = parseColor(colorsTable?["background"]) ?? base.background
         let foreground = parseColor(colorsTable?["foreground"]) ?? base.foreground
@@ -381,13 +388,16 @@ public struct EditorTheme: Sendable, Equatable {
             terminalBackground: terminalBackground,
             terminalForeground: terminalForeground,
             terminalPalette: terminalPalette,
-            syntaxFontStyles: syntaxFontStyles
+            syntaxFontStyles: syntaxFontStyles,
+            uiAccent: parseColor(colorsTable?["ui_accent"]),
+            chromeTint: parseColor(colorsTable?["chrome_tint"])
         )
     }
 
     public static func resolve(
         named name: String,
-        themesDirectory: URL = defaultThemesDirectory
+        themesDirectory: URL = defaultThemesDirectory,
+        fallback: EditorTheme = .axiomDark
     ) -> EditorTheme {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
@@ -399,19 +409,35 @@ public struct EditorTheme: Sendable, Equatable {
             break
         }
 
-        guard !trimmed.isEmpty else {
-            return .axiomDark
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/") else {
+            return fallback
         }
 
         let fileName = trimmed.hasSuffix(".toml") ? trimmed : "\(trimmed).toml"
         let themeURL = themesDirectory.appending(path: fileName)
         guard FileManager.default.fileExists(atPath: themeURL.path),
             let source = try? String(contentsOf: themeURL, encoding: .utf8),
-            let loaded = try? load(fromTOML: source)
+            let loaded = try? load(fromTOML: source, defaultName: themeURL.deletingPathExtension().lastPathComponent)
         else {
-            return .axiomDark
+            return fallback
         }
         return loaded
+    }
+
+    public static func resolve(
+        config: AxiomConfig,
+        systemIsDark: Bool,
+        themesDirectory: URL = defaultThemesDirectory
+    ) -> EditorTheme {
+        let explicitName = config.theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicitName.isEmpty && explicitName.lowercased() != "auto" {
+            return resolve(named: explicitName, themesDirectory: themesDirectory)
+        }
+        return resolve(
+            named: systemIsDark ? config.darkTheme : config.lightTheme,
+            themesDirectory: themesDirectory,
+            fallback: systemIsDark ? .axiomDark : .axiomLight
+        )
     }
 
     public static func named(_ name: String) -> EditorTheme {
