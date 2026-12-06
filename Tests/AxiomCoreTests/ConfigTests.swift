@@ -482,4 +482,35 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(boolWrap.wordWrapColumn, 500)
     }
 
+    func testVisualGuidesConfigDefaultsClampingAndRoundTrip() throws {
+        XCTAssertTrue(AxiomConfig.default.showIndentGuides)
+        XCTAssertEqual(AxiomConfig.default.renderWhitespace, .selection)
+        XCTAssertNil(AxiomConfig.default.rulerColumn)
+
+        let configured = try AxiomConfig.load(fromTOML: """
+        [editor]
+        show_indent_guides = false
+        render_whitespace = "trailing"
+        ruler_column = 100
+        """)
+        XCTAssertFalse(configured.showIndentGuides)
+        XCTAssertEqual(configured.renderWhitespace, .trailing)
+        XCTAssertEqual(configured.rulerColumn, 100)
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: configured.serializedTOML()), configured)
+
+        let clamped = try AxiomConfig.load(fromTOML: """
+        [editor]
+        render_whitespace = "all"
+        ruler_column = 900
+        """)
+        XCTAssertEqual(clamped.renderWhitespace, .all)
+        XCTAssertEqual(clamped.rulerColumn, 500)
+
+        let disabledRuler = try AxiomConfig.load(fromTOML: """
+        [editor]
+        ruler_column = 0
+        """)
+        XCTAssertNil(disabledRuler.rulerColumn)
+    }
+
 }
