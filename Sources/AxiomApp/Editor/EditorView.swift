@@ -144,6 +144,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
     internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
     internal var displayLinkFrameLatency: Float? { displayLinkPacer?.preferredFrameLatency }
+    internal var metalRenderContext: MetalRenderContext? { renderer?.context }
+    internal var glyphAtlas: GlyphAtlas? { renderer?.atlas }
     internal private(set) var renderedFrameCount: Int = 0
     internal private(set) var lastTargetPresentationTimestamp: CFTimeInterval = 0
     internal var nextDrawableProvider: ((CAMetalDrawable) -> CAMetalDrawable?)?
@@ -171,8 +173,8 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             bottomPadding: bottomContentInset
         )
 
-        if let device = MTLCreateSystemDefaultDevice() {
-            self.renderer = try? MetalEditorRenderer(device: device, metrics: initialMetrics)
+        if let context = try? MetalRenderContext.shared() {
+            self.renderer = MetalEditorRenderer(context: context, metrics: initialMetrics)
         }
 
         super.init(frame: frameRect)
@@ -573,7 +575,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func rebuildMetrics(scale: CGFloat) {
         let newMetrics = FontMetrics(config: controller.config, backingScaleFactor: scale)
-        renderer?.atlas.reset(metrics: newMetrics)
+        renderer?.updateMetrics(newMetrics)
         let lineCount = controller.document.rope.lineCount
         let updated = EditorViewport(
             viewportSize: bounds.size,
