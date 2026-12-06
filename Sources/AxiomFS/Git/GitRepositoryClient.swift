@@ -129,6 +129,43 @@ public struct GitRepositoryClient: Sendable {
         return try await runGitOrThrow(arguments)
     }
 
+    public func hunks(relativePath: String) async throws -> [GitDiffHunk] {
+        let output = try await runGitOrThrow(GitService.hunkArguments(relativePath: relativePath))
+        if !output.isEmpty { return GitDiffParser.parseHunks(output) }
+        let untracked = try await runGitOrThrow([
+            "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", relativePath,
+        ])
+        guard untracked.utf8.elementsEqual((relativePath + "\0").utf8) else { return [] }
+        let result = try await executeGit(GitService.untrackedHunkArguments(relativePath: relativePath))
+        guard result.exitCode == 1 else { return [] }
+        return GitDiffParser.parseHunks(String(decoding: result.stdout, as: UTF8.self))
+    }
+
+    public func stageHunk(_ hunk: GitDiffHunk, relativePath: String) async throws {
+        try await applyHunk(hunk, relativePath: relativePath, reverse: false)
+    }
+
+    public func revertHunk(_ hunk: GitDiffHunk, relativePath: String) async throws {
+        try await applyHunk(hunk, relativePath: relativePath, reverse: true)
+    }
+
+    private func applyHunk(_ hunk: GitDiffHunk, relativePath: String, reverse: Bool) async throws {
+        guard try await hunks(relativePath: relativePath).contains(hunk) else {
+            throw GitRepositoryError.commandFailed("The hunk changed. Refresh its diff and try again.")
+        }
+        let directory = FileManager.default.temporaryDirectory.appending(path: "axiom-hunk-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let patchURL = directory.appending(path: "patch")
+        try Data(hunk.patch(reverse: reverse).utf8).write(to: patchURL)
+        let patch = try FileHandle(forReadingFrom: patchURL)
+        defer { try? patch.close() }
+        _ = try await runGitOrThrow(
+            ["apply", reverse ? "--reverse" : "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"],
+            input: patch
+        )
+    }
+
     public func commit(message: String) async throws -> String {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -157,8 +194,8 @@ public struct GitRepositoryClient: Sendable {
         return false
     }
 
-    private func runGitOrThrow(_ arguments: [String]) async throws -> String {
-        let result = try await executeGit(arguments)
+    private func runGitOrThrow(_ arguments: [String], input: FileHandle? = nil) async throws -> String {
+        let result = try await executeGit(arguments, input: input)
         let stdoutText = String(decoding: result.stdout, as: UTF8.self)
         let stderrText = String(decoding: result.stderr, as: UTF8.self)
 
@@ -173,13 +210,14 @@ public struct GitRepositoryClient: Sendable {
         return stdoutText
     }
 
-    private func executeGit(_ arguments: [String]) async throws -> CommandResult {
+    private func executeGit(_ arguments: [String], input: FileHandle? = nil) async throws -> CommandResult {
         let repoPath = repositoryRoot.path
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = Self.gitExecutableURL
                 process.arguments = ["-C", repoPath] + arguments
+                process.standardInput = input
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
