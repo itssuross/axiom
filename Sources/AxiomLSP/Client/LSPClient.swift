@@ -13,6 +13,12 @@ public actor LSPClient {
         case exit(Int32)
     }
 
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<JSONValue, Error>
+        let wireSend: Task<Bool, Never>
+        let sendsCancellation: Bool
+    }
+
     private struct LocationLink: Decodable {
         let targetUri: String
         let targetSelectionRange: LSPRange
@@ -80,7 +86,7 @@ public actor LSPClient {
     private var eventTask: Task<Void, Never>?
     private var eventContinuation: AsyncStream<IncomingEvent>.Continuation?
     private var nextRequestID = 1
-    private var pendingRequests: [JSONRPCID: CheckedContinuation<JSONValue, Error>] = [:]
+    private var pendingRequests: [JSONRPCID: PendingRequest] = [:]
     private var openDocumentTexts: [String: String] = [:]
     private var isInitialized = false
     private var isStopping = false
@@ -420,7 +426,8 @@ public actor LSPClient {
             params: .object([
                 "textDocument": .object(["uri": .string(uri)]),
             ]),
-            requireInitialized: true
+            requireInitialized: true,
+            sendsCancellation: true
         )
         if result.isNull {
             return []
@@ -656,7 +663,8 @@ public actor LSPClient {
     private func sendRequest(
         method: String,
         params: JSONValue?,
-        requireInitialized: Bool
+        requireInitialized: Bool,
+        sendsCancellation: Bool = false
     ) async throws -> JSONValue {
         try Task.checkCancellation()
         guard let activeTransport = transport else {
@@ -676,14 +684,21 @@ public actor LSPClient {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                pendingRequests[requestID] = continuation
-                Task {
+                let wireSend = Task {
+                    guard self.pendingRequests[requestID] != nil else { return false }
                     do {
                         try await activeTransport.send(message)
+                        return true
                     } catch {
                         self.failPendingRequest(id: requestID, error: error)
+                        return false
                     }
                 }
+                pendingRequests[requestID] = PendingRequest(
+                    continuation: continuation,
+                    wireSend: wireSend,
+                    sendsCancellation: sendsCancellation
+                )
             }
         } onCancel: {
             Task {
@@ -720,13 +735,13 @@ public actor LSPClient {
 
     private func handleIncomingMessage(_ message: JSONRPCMessage) async {
         if message.isResponse, let id = message.id {
-            guard let continuation = pendingRequests.removeValue(forKey: id) else {
+            guard let request = pendingRequests.removeValue(forKey: id) else {
                 return
             }
             if let error = message.error {
-                continuation.resume(throwing: LSPClientError.serverError(error))
+                request.continuation.resume(throwing: LSPClientError.serverError(error))
             } else {
-                continuation.resume(returning: message.result ?? .null)
+                request.continuation.resume(returning: message.result ?? .null)
             }
             return
         }
@@ -795,24 +810,33 @@ public actor LSPClient {
     }
 
     private func cancelPendingRequest(id: JSONRPCID) {
-        guard let continuation = pendingRequests.removeValue(forKey: id) else {
+        guard let request = pendingRequests.removeValue(forKey: id) else {
             return
         }
-        continuation.resume(throwing: CancellationError())
+        request.continuation.resume(throwing: CancellationError())
+        guard request.sendsCancellation, case .int(let number) = id, let transport else { return }
+        Task {
+            guard await request.wireSend.value else { return }
+            let message = JSONRPCMessage.notification(
+                method: "$/cancelRequest",
+                params: .object(["id": .int(Int64(number))])
+            )
+            try? await transport.send(message)
+        }
     }
 
     private func failPendingRequest(id: JSONRPCID, error: Error) {
-        guard let continuation = pendingRequests.removeValue(forKey: id) else {
+        guard let request = pendingRequests.removeValue(forKey: id) else {
             return
         }
-        continuation.resume(throwing: error)
+        request.continuation.resume(throwing: error)
     }
 
     private func failAllPendingRequests(with error: Error) {
         let pending = pendingRequests
         pendingRequests.removeAll()
-        for (_, continuation) in pending {
-            continuation.resume(throwing: error)
+        for request in pending.values {
+            request.continuation.resume(throwing: error)
         }
     }
 
