@@ -8,6 +8,8 @@ Axiom reads user settings from `~/.config/axiom/config.toml` at startup and relo
 [appearance]
 font_family = "SF Mono"
 font_size = 13.0
+font_ligatures = false
+syntax_font_styles = true
 line_height_multiplier = 1.35
 theme = "axiom-dark"
 
@@ -51,6 +53,8 @@ test_command = "swift test"
 | :--- | :--- | :--- | :--- | :--- |
 | `font_family` | String | `"SF Mono"` | Any installed monospaced font name | Editor font family and fallback for the terminal. |
 | `font_size` | Number | `13.0` | `8.0` to `72.0` | Editor font size in points. |
+| `font_ligatures` | Boolean | `false` | `true` or `false` | Use ligatures from the selected editor font when shaping text. |
+| `syntax_font_styles` | Boolean | `true` | `true` or `false` | Apply the bold and italic syntax styles defined by the current theme. |
 | `line_height_multiplier` | Number | `1.35` | `1.0` to `3.0` | Line height multiplier applied to font metrics. |
 | `theme` | String | `"axiom-dark"` | `"axiom-dark"`, `"axiom-light"`, or custom theme name | Active color theme. See [Themes](themes.md). |
 
