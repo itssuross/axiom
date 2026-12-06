@@ -70,6 +70,8 @@ public struct TerminalFrameBuilder: Sendable {
         var backgroundRects: [RectInstance] = []
         var overlayRects: [RectInstance] = []
         var glyphs: [GlyphInstance] = []
+        var syncedAtlasWidth = glyphAtlas.texture.width
+        var syncedAtlasHeight = glyphAtlas.texture.height
 
         for row in 0..<visibleRows {
             let rowCells = snapshot.cells[row]
@@ -163,7 +165,10 @@ public struct TerminalFrameBuilder: Sendable {
                 let growthBefore = glyphAtlas.growthGeneration
                 let (entry, page) = glyphAtlas.rasterizedGlyph(for: key)
                 if glyphAtlas.growthGeneration != growthBefore {
-                    glyphs.rescaleAllUVs(by: glyphAtlas.lastGrowthUVScale)
+                    let uvScale = glyphAtlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+                    syncedAtlasWidth = glyphAtlas.texture.width
+                    syncedAtlasHeight = glyphAtlas.texture.height
+                    glyphs.rescaleAllUVs(by: uvScale)
                 }
                 guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else {
                     continue
@@ -324,10 +329,14 @@ public final class TerminalFrameCache {
 
         var reusedCount = 0
         var rebuiltCount = 0
+        var syncedAtlasWidth = glyphAtlas.texture.width
+        var syncedAtlasHeight = glyphAtlas.texture.height
 
         func syncAtlasGrowth(from previousGeneration: UInt64, rowGlyphs: inout [GlyphInstance]) {
             guard glyphAtlas.growthGeneration != previousGeneration else { return }
-            let uvScale = glyphAtlas.lastGrowthUVScale
+            let uvScale = glyphAtlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+            syncedAtlasWidth = glyphAtlas.texture.width
+            syncedAtlasHeight = glyphAtlas.texture.height
             rowGlyphs.rescaleAllUVs(by: uvScale)
             glyphsScratch.rescaleAllUVs(by: uvScale)
             for key in rows.keys {
