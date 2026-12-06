@@ -14,7 +14,7 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
     public private(set) var isReplaceExpanded: Bool = false {
         didSet {
             replaceRow.isHidden = !isReplaceExpanded
-            replaceToggleButton.title = isReplaceExpanded ? "▾" : "▸"
+            updateReplaceToggleIcon()
         }
     }
 
@@ -186,15 +186,17 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
 
         configureIconButton(
             replaceToggleButton,
-            title: "▸",
+            symbolName: "chevron.right",
+            accessibilityLabel: "Toggle Replace",
             toolTip: "Toggle Replace",
             action: #selector(handleToggleReplace(_:)),
-            width: 20
+            width: 22
         )
 
         searchField.placeholderString = "Find"
         searchField.font = NSFont.systemFont(ofSize: 12)
         searchField.controlSize = .small
+        searchField.focusRingType = .none
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.delegate = self
@@ -209,21 +211,24 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
 
         configureToggleButton(
             caseSensitiveButton,
-            title: "Aa",
+            symbolName: "textformat",
+            accessibilityLabel: "Match Case",
             toolTip: "Match Case",
             action: #selector(handleOptionToggled(_:)),
             width: 26
         )
         configureToggleButton(
             wholeWordButton,
-            title: "W",
+            symbolName: "textformat.abc",
+            accessibilityLabel: "Match Whole Word",
             toolTip: "Match Whole Word",
             action: #selector(handleOptionToggled(_:)),
-            width: 24
+            width: 26
         )
         configureToggleButton(
             regexButton,
-            title: ".*",
+            symbolName: "asterisk",
+            accessibilityLabel: "Use Regular Expression",
             toolTip: "Use Regular Expression",
             action: #selector(handleOptionToggled(_:)),
             width: 26
@@ -231,21 +236,24 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
 
         configureIconButton(
             previousButton,
-            title: "<",
+            symbolName: "chevron.up",
+            accessibilityLabel: "Previous Match",
             toolTip: "Previous Match (Shift+Return)",
             action: #selector(handlePreviousMatch(_:)),
             width: 24
         )
         configureIconButton(
             nextButton,
-            title: ">",
+            symbolName: "chevron.down",
+            accessibilityLabel: "Next Match",
             toolTip: "Next Match (Return)",
             action: #selector(handleNextMatch(_:)),
             width: 24
         )
         configureIconButton(
             closeButton,
-            title: "×",
+            symbolName: "xmark",
+            accessibilityLabel: "Close Find Bar",
             toolTip: "Close (Escape)",
             action: #selector(handleDismiss(_:)),
             width: 22
@@ -262,7 +270,7 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
         findRow.addArrangedSubview(closeButton)
 
         replaceLeadingSpacer.translatesAutoresizingMaskIntoConstraints = false
-        replaceLeadingSpacer.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        replaceLeadingSpacer.widthAnchor.constraint(equalToConstant: 22).isActive = true
         replaceLeadingSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
         replaceField.placeholderString = "Replace"
@@ -296,20 +304,22 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
 
     private func configureToggleButton(
         _ button: NSButton,
-        title: String,
+        symbolName: String,
+        accessibilityLabel: String,
         toolTip: String,
         action: Selector,
         width: CGFloat
     ) {
-        button.title = title
+        button.title = ""
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(accessibilityLabel)
         button.toolTip = toolTip
         button.setButtonType(.pushOnPushOff)
-        button.bezelStyle = .accessoryBarAction
+        button.bezelStyle = .recessed
         button.isBordered = true
         button.controlSize = .small
-        button.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 8
         button.target = self
         button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -318,21 +328,32 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
 
     private func configureIconButton(
         _ button: NSButton,
-        title: String,
+        symbolName: String,
+        accessibilityLabel: String,
         toolTip: String,
         action: Selector,
         width: CGFloat
     ) {
-        button.title = title
+        button.title = ""
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(accessibilityLabel)
         button.toolTip = toolTip
-        button.bezelStyle = .accessoryBarAction
+        button.bezelStyle = .recessed
+        button.showsBorderOnlyWhileMouseInside = true
         button.isBordered = true
         button.controlSize = .small
-        button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         button.target = self
         button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
+    }
+
+    private func updateReplaceToggleIcon() {
+        let symbolName = isReplaceExpanded ? "chevron.down" : "chevron.right"
+        replaceToggleButton.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Toggle Replace")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
     }
 
     private func configureActionButton(
@@ -351,12 +372,12 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
     }
 
     private func applyTheme(_ theme: EditorTheme) {
+        appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         glassView.applyChromeTheme(theme)
         let activeTint = NSColor(themeColor: theme.uiAccent)
         for button in [caseSensitiveButton, wholeWordButton, regexButton] {
             let isActive = button.state == .on
             button.contentTintColor = isActive ? activeTint : NSColor(themeColor: theme.foreground)
-            button.layer?.backgroundColor = isActive ? activeTint.withAlphaComponent(0.16).cgColor : nil
         }
         for button in [replaceToggleButton, previousButton, nextButton, closeButton] {
             button.contentTintColor = nsColor(theme.foreground)
