@@ -497,4 +497,123 @@ final class MetalRendererTests: XCTestCase {
         }
         XCTAssertGreaterThan(uniqueColors.count, 5)
     }
+
+    @MainActor
+    func testIndentGuidesWhitespaceIndicatorsAndColumnRulerPreserveSingleDrawBatch() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let theme = EditorTheme.axiomDark
+        let cache = EditorFrameCache()
+
+        let source = """
+        func outer() {
+            if check {
+                run()  
+            }
+        }
+        """
+        var document = TextDocument(text: source, tabWidth: 4)
+        let line2Start = document.rope.lineByteRange(at: 2).lowerBound
+        document.selections = .caret(at: line2Start + 8)
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 640, height: 240),
+            metrics: metrics,
+            showLineNumbers: true
+        )
+
+        let withGuides = cache.build(
+            document: document,
+            viewport: viewport,
+            theme: theme,
+            atlas: atlas,
+            showIndentGuides: true,
+            renderWhitespace: .trailing,
+            rulerColumn: 20
+        )
+
+        let activeGuides = withGuides.rects.filter { $0.color == theme.activeIndentGuide.simd }
+        let inactiveGuides = withGuides.rects.filter { $0.color == theme.indentGuide.simd }
+        let rulerRects = withGuides.rects.filter { $0.color == theme.ruler.simd }
+        let trailingWhitespaceRects = withGuides.rects.filter { $0.color == theme.whitespaceIndicator.simd }
+
+        XCTAssertGreaterThanOrEqual(activeGuides.count, 1)
+        XCTAssertGreaterThanOrEqual(inactiveGuides.count, 2)
+        XCTAssertEqual(rulerRects.count, 1)
+        XCTAssertEqual(rulerRects[0].size.x, Float(1.0 / metrics.backingScaleFactor), accuracy: 0.001)
+        XCTAssertEqual(trailingWhitespaceRects.count, 2)
+
+        // Selection whitespace mode renders only whitespace inside active non-caret selections.
+        let line1Range = document.rope.lineByteRange(at: 1)
+        document.selections = SelectionSet(
+            [Selection(anchor: line1Range.lowerBound, head: line1Range.lowerBound + 4)],
+            primaryIndex: 0
+        )
+        let selectionWhitespace = cache.build(
+            document: document,
+            viewport: viewport,
+            theme: theme,
+            atlas: atlas,
+            showIndentGuides: false,
+            renderWhitespace: .selection,
+            rulerColumn: nil
+        )
+        // Changing guide settings must invalidate cached lines cleanly.
+        XCTAssertEqual(cache.lastRebuiltLineCount, 5)
+        XCTAssertTrue(selectionWhitespace.rects.filter { $0.color == theme.indentGuide.simd }.isEmpty)
+        XCTAssertTrue(selectionWhitespace.rects.filter { $0.color == theme.ruler.simd }.isEmpty)
+        XCTAssertEqual(
+            selectionWhitespace.rects.filter { $0.color == theme.whitespaceIndicator.simd }.count,
+            4
+        )
+
+        // All whitespace mode includes leading, interior, and trailing spaces.
+        let allWhitespace = FrameInstanceBuilder.build(
+            document: document,
+            viewport: viewport,
+            theme: theme,
+            atlas: atlas,
+            showIndentGuides: true,
+            renderWhitespace: .all,
+            rulerColumn: 20
+        )
+        let expectedSpaceCount = source.filter { $0 == " " }.count
+        XCTAssertEqual(
+            allWhitespace.rects.filter { $0.color == theme.whitespaceIndicator.simd }.count,
+            expectedSpaceCount
+        )
+
+        // Offscreen Metal render must preserve unified single/dual draw batching with zero pipeline switches.
+        let renderer = try MetalEditorRenderer(device: device, atlas: atlas)
+        XCTAssertNotNil(
+            renderer.renderOffscreen(
+                document: document,
+                viewport: viewport,
+                theme: theme,
+                cursorVisible: false,
+                showIndentGuides: true,
+                renderWhitespace: .all,
+                rulerColumn: 20
+            )
+        )
+        XCTAssertEqual(renderer.lastDrawCallCount, 1)
+        XCTAssertEqual(renderer.lastPipelineSwitchCount, 0)
+
+        XCTAssertNotNil(
+            renderer.renderOffscreen(
+                document: document,
+                viewport: viewport,
+                theme: theme,
+                cursorVisible: true,
+                showIndentGuides: true,
+                renderWhitespace: .all,
+                rulerColumn: 20
+            )
+        )
+        XCTAssertEqual(renderer.lastDrawCallCount, 2)
+        XCTAssertEqual(renderer.lastPipelineSwitchCount, 0)
+    }
 }
