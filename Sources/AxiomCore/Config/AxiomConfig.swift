@@ -12,6 +12,13 @@ public enum WordWrapMode: String, Sendable, Equatable, Codable, CaseIterable {
     case column
 }
 
+public enum RenderWhitespaceMode: String, Sendable, Equatable, Codable, CaseIterable {
+    case none
+    case selection
+    case trailing
+    case all
+}
+
 public struct AxiomConfig: Sendable, Equatable {
     public var fontFamily: String
     public var fontSize: Double
@@ -29,6 +36,9 @@ public struct AxiomConfig: Sendable, Equatable {
     public var highlightCurrentLine: Bool
     public var wordWrap: WordWrapMode
     public var wordWrapColumn: Int
+    public var showIndentGuides: Bool
+    public var renderWhitespace: RenderWhitespaceMode
+    public var rulerColumn: Int?
     public var formatOnSave: Bool
     public var trimTrailingWhitespace: Bool
     public var insertFinalNewline: Bool
@@ -83,7 +93,10 @@ public struct AxiomConfig: Sendable, Equatable {
         semanticHighlighting: Bool = true,
         showInlineDiagnostics: Bool = true,
         wordWrap: WordWrapMode = .off,
-        wordWrapColumn: Int = 80
+        wordWrapColumn: Int = 80,
+        showIndentGuides: Bool = true,
+        renderWhitespace: RenderWhitespaceMode = .selection,
+        rulerColumn: Int? = nil
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
@@ -101,6 +114,9 @@ public struct AxiomConfig: Sendable, Equatable {
         self.highlightCurrentLine = highlightCurrentLine
         self.wordWrap = wordWrap
         self.wordWrapColumn = Self.clamp(wordWrapColumn, to: 1...500)
+        self.showIndentGuides = showIndentGuides
+        self.renderWhitespace = renderWhitespace
+        self.rulerColumn = rulerColumn.map { Self.clamp($0, to: 1...500) }
         self.formatOnSave = formatOnSave
         self.trimTrailingWhitespace = trimTrailingWhitespace
         self.insertFinalNewline = insertFinalNewline
@@ -191,6 +207,21 @@ public struct AxiomConfig: Sendable, Equatable {
             if let value = editor["word_wrap_column"]?.intValue {
                 config.wordWrapColumn = clamp(Int(value), to: 1...500)
             }
+            if let value = editor["show_indent_guides"]?.boolValue {
+                config.showIndentGuides = value
+            }
+            if let rawWhitespace = editor["render_whitespace"]?.stringValue,
+               let mode = RenderWhitespaceMode(rawValue: rawWhitespace.lowercased())
+            {
+                config.renderWhitespace = mode
+            }
+            if let rawRuler = editor["ruler_column"] {
+                if let intValue = rawRuler.intValue {
+                    config.rulerColumn = intValue > 0 ? clamp(Int(intValue), to: 1...500) : nil
+                } else if rawRuler.boolValue == false {
+                    config.rulerColumn = nil
+                }
+            }
             if let value = editor["format_on_save"]?.boolValue {
                 config.formatOnSave = value
             }
@@ -279,7 +310,7 @@ public struct AxiomConfig: Sendable, Equatable {
         ]
         sections.append(appearanceLines.joined(separator: "\n"))
 
-        let editorLines = [
+        var editorLines = [
             "[editor]",
             "tab_width = \(tabWidth)",
             "insert_spaces = \(insertSpaces ? "true" : "false")",
@@ -292,10 +323,15 @@ public struct AxiomConfig: Sendable, Equatable {
             "highlight_current_line = \(highlightCurrentLine ? "true" : "false")",
             "word_wrap = \(Self.escapeTOMLString(wordWrap.rawValue))",
             "word_wrap_column = \(wordWrapColumn)",
+            "show_indent_guides = \(showIndentGuides ? "true" : "false")",
+            "render_whitespace = \(Self.escapeTOMLString(renderWhitespace.rawValue))",
             "format_on_save = \(formatOnSave ? "true" : "false")",
             "trim_trailing_whitespace = \(trimTrailingWhitespace)",
             "insert_final_newline = \(insertFinalNewline)",
         ]
+        if let rulerColumn {
+            editorLines.append("ruler_column = \(rulerColumn)")
+        }
         sections.append(editorLines.joined(separator: "\n"))
 
         var terminalLines: [String] = []
