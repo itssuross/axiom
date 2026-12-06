@@ -1,3 +1,5 @@
+import Foundation
+
 public enum TerminalColor: Sendable, Equatable, Hashable {
     case defaultForeground
     case defaultBackground
@@ -26,6 +28,7 @@ public struct TerminalCell: Sendable, Equatable {
     public var background: TerminalColor
     public var attributes: TerminalCellAttributes
     public var width: UInt8
+    public var hyperlinkID: UInt32
 
     public static let blank = TerminalCell()
 
@@ -34,13 +37,34 @@ public struct TerminalCell: Sendable, Equatable {
         foreground: TerminalColor = .defaultForeground,
         background: TerminalColor = .defaultBackground,
         attributes: TerminalCellAttributes = [],
-        width: UInt8 = 1
+        width: UInt8 = 1,
+        hyperlinkID: UInt32 = 0
     ) {
         self.scalar = scalar
         self.foreground = foreground
         self.background = background
         self.attributes = attributes
         self.width = width
+        self.hyperlinkID = hyperlinkID
+    }
+}
+
+public enum TerminalPromptMarkKind: UInt8, Sendable, Equatable, Hashable {
+    case promptStart
+    case commandStart
+    case commandExecuted
+    case commandFinished
+}
+
+public struct TerminalSearchMatch: Sendable, Equatable, Hashable {
+    public let historyRow: Int
+    public let startColumn: Int
+    public let endColumn: Int
+
+    public init(historyRow: Int, startColumn: Int, endColumn: Int) {
+        self.historyRow = historyRow
+        self.startColumn = startColumn
+        self.endColumn = endColumn
     }
 }
 
@@ -83,6 +107,7 @@ public struct TerminalGrid: Sendable, Equatable {
     public var currentForeground: TerminalColor
     public var currentBackground: TerminalColor
     public var currentAttributes: TerminalCellAttributes
+    public var currentHyperlinkID: UInt32
 
     public private(set) var isAlternateScreen: Bool
     public private(set) var scrollTop: Int
@@ -94,8 +119,20 @@ public struct TerminalGrid: Sendable, Equatable {
     private var historyCount = 0
     private var primaryViewportOffset = 0
     private var primaryLiveRow = 0
+    private var hyperlinksByID: [UInt32: String] = [:]
+    private var hyperlinkIDsByURL: [String: UInt32] = [:]
+    private var nextHyperlinkID: UInt32 = 1
+    private var promptStartRows: Set<Int> = []
+    private var promptMarksByHistoryRow: [Int: TerminalPromptMarkKind] = [:]
 
     public var liveRow: Int { isAlternateScreen ? 0 : primaryLiveRow }
+    public var allHyperlinks: [UInt32: String] { hyperlinksByID }
+    public var promptRows: [Int] {
+        guard !isAlternateScreen else { return [] }
+        let minRow = primaryLiveRow - historyCount
+        let maxRow = primaryLiveRow + rows - 1
+        return promptStartRows.filter { $0 >= minRow && $0 <= maxRow }.sorted()
+    }
     private var pendingWrap: Bool
     private var savedCursor: SavedCursorState?
     private var primaryBackup: ScreenBackup?
@@ -123,7 +160,243 @@ public struct TerminalGrid: Sendable, Equatable {
         scrollback.removeAll()
         scrollbackStart = 0
         historyCount = 0
+        prunePromptMarks()
         scrollToBottom()
+    }
+
+    public mutating func setActiveHyperlink(_ url: String?) {
+        guard let url, !url.isEmpty else {
+            currentHyperlinkID = 0
+            return
+        }
+        if let existing = hyperlinkIDsByURL[url] {
+            currentHyperlinkID = existing
+            return
+        }
+        if hyperlinksByID.count >= 4_096 {
+            hyperlinksByID.removeAll(keepingCapacity: true)
+            hyperlinkIDsByURL.removeAll(keepingCapacity: true)
+        }
+        let id = nextHyperlinkID
+        nextHyperlinkID = nextHyperlinkID == UInt32.max ? 1 : nextHyperlinkID + 1
+        hyperlinksByID[id] = url
+        hyperlinkIDsByURL[url] = id
+        currentHyperlinkID = id
+    }
+
+    public func hyperlinkURL(for id: UInt32) -> String? {
+        guard id != 0 else { return nil }
+        return hyperlinksByID[id]
+    }
+
+    public mutating func recordPromptMark(_ kind: TerminalPromptMarkKind) {
+        guard !isAlternateScreen else { return }
+        let historyRow = primaryLiveRow + cursor.row
+        promptMarksByHistoryRow[historyRow] = kind
+        if kind == .promptStart {
+            promptStartRows.insert(historyRow)
+        }
+        prunePromptMarks()
+    }
+
+    public func promptMark(atHistoryRow historyRow: Int) -> TerminalPromptMarkKind? {
+        promptMarksByHistoryRow[historyRow]
+    }
+
+    public mutating func scrollToHistoryRow(_ historyRow: Int) {
+        guard !isAlternateScreen else { return }
+        let desiredOffset = primaryLiveRow - historyRow
+        primaryViewportOffset = max(0, min(historyCount, desiredOffset))
+    }
+
+    public func previousPromptRow(before currentTopHistoryRow: Int) -> Int? {
+        promptRows.last(where: { $0 < currentTopHistoryRow })
+    }
+
+    public func nextPromptRow(after currentTopHistoryRow: Int) -> Int? {
+        promptRows.first(where: { $0 > currentTopHistoryRow })
+    }
+
+    public mutating func jumpToPreviousPrompt() -> Bool {
+        guard !isAlternateScreen else { return false }
+        let currentTop = primaryLiveRow - primaryViewportOffset
+        let anchor = primaryViewportOffset == 0 ? (primaryLiveRow + cursor.row) : currentTop
+        guard let target = previousPromptRow(before: anchor) else { return false }
+        scrollToHistoryRow(target)
+        return true
+    }
+
+    public mutating func jumpToNextPrompt() -> Bool {
+        guard !isAlternateScreen else { return false }
+        let currentTop = primaryLiveRow - primaryViewportOffset
+        guard let target = nextPromptRow(after: currentTop) else {
+            if primaryViewportOffset > 0 {
+                scrollToBottom()
+                return true
+            }
+            return false
+        }
+        if target >= primaryLiveRow {
+            scrollToBottom()
+        } else {
+            scrollToHistoryRow(target)
+        }
+        return true
+    }
+
+    public func search(_ query: String, caseSensitive: Bool = false) -> [TerminalSearchMatch] {
+        guard !query.isEmpty else { return [] }
+        let needle = caseSensitive ? query : query.lowercased()
+        guard !needle.isEmpty else { return [] }
+
+        var matches: [TerminalSearchMatch] = []
+        let totalScrollback = scrollbackCount
+        let minHistoryRow = liveRow - totalScrollback
+        let totalRows = totalScrollback + rows
+
+        for index in 0..<totalRows {
+            let historyRow = minHistoryRow + index
+            let rowCells: [TerminalCell]
+            if index < totalScrollback {
+                let ringIndex = historyIndex(at: index)
+                rowCells = scrollback[ringIndex]
+            } else {
+                rowCells = grid[index - totalScrollback]
+            }
+
+            var text = ""
+            var colStarts: [Int] = []
+            var colEnds: [Int] = []
+            text.reserveCapacity(rowCells.count)
+            colStarts.reserveCapacity(rowCells.count)
+            colEnds.reserveCapacity(rowCells.count)
+
+            for (col, cell) in rowCells.enumerated() where cell.width > 0 {
+                text.unicodeScalars.append(cell.scalar)
+                colStarts.append(col)
+                colEnds.append(col + Int(cell.width))
+            }
+            guard !text.isEmpty else { continue }
+
+            let haystack = caseSensitive ? text : text.lowercased()
+            var searchStart = haystack.startIndex
+            while searchStart < haystack.endIndex,
+                  let found = haystack.range(of: needle, range: searchStart..<haystack.endIndex)
+            {
+                let startScalarIndex = haystack.unicodeScalars.distance(from: haystack.startIndex, to: found.lowerBound)
+                let endScalarIndex = haystack.unicodeScalars.distance(from: haystack.startIndex, to: found.upperBound)
+                if startScalarIndex < colStarts.count, endScalarIndex > startScalarIndex, endScalarIndex <= colEnds.count {
+                    matches.append(
+                        TerminalSearchMatch(
+                            historyRow: historyRow,
+                            startColumn: colStarts[startScalarIndex],
+                            endColumn: colEnds[endScalarIndex - 1]
+                        )
+                    )
+                }
+                searchStart = found.upperBound
+            }
+        }
+        return matches
+    }
+
+    public static func detectURL(
+        in rowCells: [TerminalCell],
+        at column: Int,
+        hyperlinks: [UInt32: String] = [:]
+    ) -> URL? {
+        guard !rowCells.isEmpty else { return nil }
+        var resolvedCol = max(0, min(rowCells.count - 1, column))
+        if resolvedCol > 0 && rowCells[resolvedCol].width == 0 {
+            resolvedCol -= 1
+        }
+        let cell = rowCells[resolvedCol]
+        if cell.hyperlinkID != 0,
+           let raw = hyperlinks[cell.hyperlinkID],
+           let url = validatedExternalURL(from: raw)
+        {
+            return url
+        }
+
+        var rowText = ""
+        var scalarToCol: [Int] = []
+        var scalarColWidths: [Int] = []
+        rowText.reserveCapacity(rowCells.count)
+        for (idx, c) in rowCells.enumerated() where c.width > 0 {
+            rowText.unicodeScalars.append(c.scalar)
+            scalarToCol.append(idx)
+            scalarColWidths.append(Int(c.width))
+        }
+
+        let prefixes = ["https://", "http://"]
+        var searchStart = rowText.startIndex
+        while searchStart < rowText.endIndex {
+            var nextRange: Range<String.Index>?
+            for prefix in prefixes {
+                if let r = rowText.range(of: prefix, range: searchStart..<rowText.endIndex) {
+                    if nextRange == nil || r.lowerBound < nextRange!.lowerBound {
+                        nextRange = r
+                    }
+                }
+            }
+            guard let startRange = nextRange else { break }
+
+            var endIndex = startRange.upperBound
+            while endIndex < rowText.endIndex {
+                let ch = rowText[endIndex]
+                if ch.isWhitespace || ch == "\"" || ch == "'" || ch == "<" || ch == ">" {
+                    break
+                }
+                endIndex = rowText.index(after: endIndex)
+            }
+
+            var candidate = String(rowText[startRange.lowerBound..<endIndex])
+            while let last = candidate.last {
+                if [".", ",", ";", ":", "!", "?"].contains(last) {
+                    candidate.removeLast()
+                } else if last == ")", candidate.filter({ $0 == ")" }).count > candidate.filter({ $0 == "(" }).count {
+                    candidate.removeLast()
+                } else if last == "]", candidate.filter({ $0 == "]" }).count > candidate.filter({ $0 == "[" }).count {
+                    candidate.removeLast()
+                } else {
+                    break
+                }
+            }
+
+            let trimmedEnd = rowText.index(startRange.lowerBound, offsetBy: candidate.count)
+            let startScalarIdx = rowText.unicodeScalars.distance(from: rowText.startIndex, to: startRange.lowerBound)
+            let endScalarIdx = rowText.unicodeScalars.distance(from: rowText.startIndex, to: trimmedEnd)
+            if startScalarIdx < scalarToCol.count, endScalarIdx > startScalarIdx, endScalarIdx <= scalarToCol.count {
+                let startCol = scalarToCol[startScalarIdx]
+                let endCol = scalarToCol[endScalarIdx - 1] + scalarColWidths[endScalarIdx - 1]
+                if resolvedCol >= startCol && resolvedCol < endCol,
+                   let url = validatedExternalURL(from: candidate)
+                {
+                    return url
+                }
+            }
+            searchStart = endIndex
+        }
+        return nil
+    }
+
+    private static func validatedExternalURL(from raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "mailto", "file"].contains(scheme)
+        else {
+            return nil
+        }
+        if (scheme == "http" || scheme == "https"), (url.host ?? "").isEmpty {
+            return nil
+        }
+        return url
+    }
+
+    private mutating func prunePromptMarks() {
+        let minRow = primaryLiveRow - historyCount
+        promptStartRows = promptStartRows.filter { $0 >= minRow }
+        promptMarksByHistoryRow = promptMarksByHistoryRow.filter { $0.key >= minRow }
     }
 
     public func visibleRow(at viewportRow: Int) -> [TerminalCell] {
@@ -140,6 +413,7 @@ public struct TerminalGrid: Sendable, Equatable {
         self.currentForeground = .defaultForeground
         self.currentBackground = .defaultBackground
         self.currentAttributes = []
+        self.currentHyperlinkID = 0
         self.isAlternateScreen = false
         self.scrollTop = 0
         self.scrollBottom = clampedRows
@@ -163,6 +437,11 @@ public struct TerminalGrid: Sendable, Equatable {
         grid = Self.makeBlankGrid(columns: columns, rows: rows)
         cursor = TerminalCursorState()
         resetStyle()
+        currentHyperlinkID = 0
+        hyperlinksByID.removeAll(keepingCapacity: true)
+        hyperlinkIDsByURL.removeAll(keepingCapacity: true)
+        promptStartRows.removeAll(keepingCapacity: true)
+        promptMarksByHistoryRow.removeAll(keepingCapacity: true)
         scrollTop = 0
         scrollBottom = rows
         pendingWrap = false
@@ -280,7 +559,8 @@ public struct TerminalGrid: Sendable, Equatable {
             foreground: currentForeground,
             background: currentBackground,
             attributes: currentAttributes,
-            width: cellWidth
+            width: cellWidth,
+            hyperlinkID: currentHyperlinkID
         )
 
         if cellWidth == 2, col + 1 < columns {
@@ -289,7 +569,8 @@ public struct TerminalGrid: Sendable, Equatable {
                 foreground: currentForeground,
                 background: currentBackground,
                 attributes: currentAttributes,
-                width: 0
+                width: 0,
+                hyperlinkID: currentHyperlinkID
             )
             if col + 2 >= columns {
                 cursor.column = columns - 1
@@ -587,6 +868,7 @@ public struct TerminalGrid: Sendable, Equatable {
         if primaryViewportOffset > 0 {
             primaryViewportOffset = min(historyCount, primaryViewportOffset + lines.count)
         }
+        prunePromptMarks()
     }
 
     private func historyIndex(at offset: Int) -> Int {
