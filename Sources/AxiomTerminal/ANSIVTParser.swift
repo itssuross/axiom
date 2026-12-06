@@ -83,10 +83,13 @@ public struct ANSIVTParser: Sendable {
             }
         case .csi:
             processCSIByte(byte, into: &grid)
-        case .osc:
-            processOSCByte(byte, into: &grid)
-        case .oscEscape:
-            if byte == 0x5C {
+        case .osc, .oscEscape:
+            if byte == 0x18 || byte == 0x1A {
+                oscPayload.removeAll(keepingCapacity: true)
+                state = .ground
+            } else if state == .osc {
+                processOSCByte(byte)
+            } else if byte == 0x5C {
                 dispatchOSC()
                 state = .ground
             } else {
@@ -284,7 +287,7 @@ public struct ANSIVTParser: Sendable {
         state = .ground
     }
 
-    private mutating func processOSCByte(_ byte: UInt8, into grid: inout TerminalGrid) {
+    private mutating func processOSCByte(_ byte: UInt8) {
         if byte == 0x07 {
             dispatchOSC()
             state = .ground
@@ -317,6 +320,11 @@ public struct ANSIVTParser: Sendable {
         let paramString = String(decoding: csiParams, as: UTF8.self)
 
         guard csiIntermediates.isEmpty else { return }
+        if finalByte == 0x6E, paramString == "6", csiPrivateMarker == nil || csiPrivateMarker == 0x3F {
+            let marker = csiPrivateMarker == nil ? "" : "?"
+            replies.append(contentsOf: "\u{1B}[\(marker)\(grid.cursor.row + 1);\(grid.cursor.column + 1)R".utf8)
+            return
+        }
         if let marker = csiPrivateMarker {
             if marker == 0x3E, finalByte == 0x63, paramString.isEmpty || paramString == "0" {
                 replies.append(contentsOf: "\u{1B}[>0;0;0c".utf8)
@@ -352,8 +360,6 @@ public struct ANSIVTParser: Sendable {
             replies.append(contentsOf: "\u{1B}[?1;2c".utf8)
         case 0x6E where paramString == "5":
             replies.append(contentsOf: "\u{1B}[0n".utf8)
-        case 0x6E where paramString == "6":
-            replies.append(contentsOf: "\u{1B}[\(grid.cursor.row + 1);\(grid.cursor.column + 1)R".utf8)
         case 0x41: // 'A' CUU
             grid.moveCursorRelative(dRow: -positiveParam(paramString, index: 0, defaultValue: 1), dColumn: 0)
         case 0x42: // 'B' CUD
