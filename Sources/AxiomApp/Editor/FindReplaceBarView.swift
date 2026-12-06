@@ -150,7 +150,7 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
         glassView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassView)
         let content = NSView()
-        content.autoresizingMask = [.width, .height]
+        content.translatesAutoresizingMaskIntoConstraints = false
         glassView.contentView = content
 
         rootStack.orientation = .vertical
@@ -165,6 +165,10 @@ public final class FindReplaceBarView: NSView, NSSearchFieldDelegate, NSTextFiel
             glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            content.topAnchor.constraint(equalTo: glassView.topAnchor),
+            content.leadingAnchor.constraint(equalTo: glassView.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: glassView.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: glassView.bottomAnchor),
             rootStack.topAnchor.constraint(equalTo: content.topAnchor),
             rootStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
