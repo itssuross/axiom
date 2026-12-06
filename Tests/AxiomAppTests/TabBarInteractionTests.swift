@@ -18,7 +18,9 @@ final class TabBarInteractionTests: XCTestCase {
         defer { window.close() }
 
         let bar = pane.tabBarView
-        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let glass = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        let content = try XCTUnwrap(glass.contentView)
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
         let document = try XCTUnwrap(scroll.documentView)
         let stack = try XCTUnwrap(document.subviews.compactMap { $0 as? NSStackView }.first)
         pane.view.layoutSubtreeIfNeeded()
