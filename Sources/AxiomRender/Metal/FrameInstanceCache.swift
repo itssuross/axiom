@@ -146,10 +146,15 @@ public final class EditorFrameCache {
         var rebuiltLines = 0
         var visibleLayouts: [Int: FrameInstanceBuilder.LineLayout] = [:]
         visibleLayouts.reserveCapacity(visibleRange.count)
+        var syncedAtlasWidth = atlas.texture.width
+        var syncedAtlasHeight = atlas.texture.height
 
-        func syncAtlasGrowth(from previousGeneration: UInt64) {
-            guard atlas.growthGeneration != previousGeneration else { return }
-            let uvScale = atlas.lastGrowthUVScale
+        @discardableResult
+        func syncAtlasGrowth(from previousGeneration: UInt64) -> SIMD2<Float>? {
+            guard atlas.growthGeneration != previousGeneration else { return nil }
+            let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+            syncedAtlasWidth = atlas.texture.width
+            syncedAtlasHeight = atlas.texture.height
             textGlyphsScratch.rescaleAllUVs(by: uvScale)
             overlayBadgeGlyphsScratch.rescaleAllUVs(by: uvScale)
             gutterGlyphsScratch.rescaleAllUVs(by: uvScale)
@@ -170,6 +175,7 @@ public final class EditorFrameCache {
                     atlasGeneration: atlas.atlasGeneration
                 )
             }
+            return uvScale
         }
 
         var missingLines: [(line: Int, text: String, tokens: [SyntaxToken])] = []
@@ -233,10 +239,9 @@ public final class EditorFrameCache {
             }
 
             func syncLocalAtlasGrowth(from previousGeneration: UInt64) {
-                guard atlas.growthGeneration != previousGeneration else { return }
-                let uvScale = atlas.lastGrowthUVScale
-                lineGlyphs.rescaleAllUVs(by: uvScale)
-                syncAtlasGrowth(from: previousGeneration)
+                if let uvScale = syncAtlasGrowth(from: previousGeneration) {
+                    lineGlyphs.rescaleAllUVs(by: uvScale)
+                }
             }
 
             var run = ""
