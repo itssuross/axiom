@@ -105,14 +105,38 @@ public struct FontMetrics: Sendable, Equatable {
         isItalic: Bool = false
     ) -> CTFont {
         let baseFont: CTFont
-        if let matched = matchDescriptor(attribute: kCTFontFamilyNameAttribute, value: family)
-            ?? matchDescriptor(attribute: kCTFontNameAttribute, value: family)
+        let trimmed = family.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = matchDescriptor(attribute: kCTFontFamilyNameAttribute, value: trimmed)
+            ?? matchDescriptor(attribute: kCTFontNameAttribute, value: trimmed)
         {
             baseFont = CTFontCreateWithFontDescriptor(matched, pointSize, nil)
+        } else if isSystemMonospacedAlias(trimmed),
+            let systemMono = systemMonospacedFont(pointSize: pointSize)
+        {
+            baseFont = systemMono
         } else if let systemFixed = CTFontCreateUIFontForLanguage(.userFixedPitch, pointSize, nil) {
             baseFont = systemFixed
         } else {
             baseFont = CTFontCreateWithName("Menlo" as CFString, pointSize, nil)
+        }
+
+        if isBold && isItalic {
+            if let both = CTFontCreateCopyWithSymbolicTraits(
+                baseFont, pointSize, nil, [.boldTrait, .italicTrait], [.boldTrait, .italicTrait]
+            ) {
+                return both
+            }
+            if let bold = CTFontCreateCopyWithSymbolicTraits(
+                baseFont, pointSize, nil, .boldTrait, .boldTrait
+            ) {
+                return bold
+            }
+            if let italic = CTFontCreateCopyWithSymbolicTraits(
+                baseFont, pointSize, nil, .italicTrait, .italicTrait
+            ) {
+                return italic
+            }
+            return baseFont
         }
 
         var traits: CTFontSymbolicTraits = []
@@ -124,6 +148,28 @@ public struct FontMetrics: Sendable, Equatable {
             return baseFont
         }
         return styled
+    }
+
+    private static func isSystemMonospacedAlias(_ family: String) -> Bool {
+        switch family.lowercased() {
+        case "", "sf mono", "sfmono", "sf-mono", ".applesystemuifontmonospaced":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func systemMonospacedFont(pointSize: CGFloat) -> CTFont? {
+        guard let systemFont = CTFontCreateUIFontForLanguage(.system, pointSize, nil) else {
+            return nil
+        }
+        return CTFontCreateCopyWithSymbolicTraits(
+            systemFont,
+            pointSize,
+            nil,
+            .monoSpaceTrait,
+            .monoSpaceTrait
+        )
     }
 
     private static func matchDescriptor(attribute: CFString, value: String) -> CTFontDescriptor? {
