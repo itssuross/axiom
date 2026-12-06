@@ -827,22 +827,20 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         let lineText = rope.line(at: line)
         let lineColumns = viewport.visualColumn(in: lineText, tabWidth: controller.document.tabWidth)
-        let startCol = lineColumns + 2
-        let textOriginX = viewport.textAreaOriginX(lineCount: rope.lineCount)
-        let cellWidth = viewport.metrics.cellWidthPoints
-        let lineHeight = viewport.metrics.lineHeightPoints
-        let startX = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
-        let rightLimit = max(viewport.gutterWidth(lineCount: rope.lineCount), viewport.viewportSize.width - cellWidth)
-        let availableWidth = rightLimit - max(startX, viewport.gutterWidth(lineCount: rope.lineCount))
-        let maxColumns = Int(floor(availableWidth / max(1.0, cellWidth)))
-        guard let summary = FrameInstanceBuilder.inlineDiagnosticSummary(for: lineDiagnostics, maxColumns: maxColumns) else {
+        guard let layout = FrameInstanceBuilder.inlineDiagnosticLayout(
+            for: lineDiagnostics,
+            line: line,
+            lineColumns: lineColumns,
+            lineCount: rope.lineCount,
+            viewport: viewport
+        ) else {
             return nil
         }
 
+        let lineHeight = viewport.metrics.lineHeightPoints
         let topY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
-        let width = CGFloat(summary.text.count) * cellWidth + cellWidth * 0.8
         let viewY = bounds.height - topY - lineHeight
-        return NSRect(x: startX - cellWidth * 0.4, y: viewY, width: width, height: lineHeight)
+        return NSRect(x: layout.pillRect.x, y: viewY, width: layout.pillRect.width, height: lineHeight)
     }
 
     public override func mouseDragged(with event: NSEvent) {
