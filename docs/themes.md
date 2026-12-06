@@ -50,12 +50,12 @@ git_deleted = "#F85149"
 
 [syntax]
 plain = "#E6EAF2"
-keyword = "#FF7B72"
+keyword = { color = "#FF7B72", bold = true }
 type = "#79C0FF"
 function = "#D2A8FF"
 string = "#A5D6FF"
 number = "#FFA657"
-comment = "#7D8590"
+comment = { color = "#7D8590", italic = true }
 preprocessor = "#F778BA"
 operator = "#C9D1D9"
 attribute = "#E3B341"
@@ -83,6 +83,8 @@ ansi_13 = "#D2A8FF"
 ansi_14 = "#56D4DD"
 ansi_15 = "#F0F6FC"
 ```
+
+A syntax entry can use a color string or a table with optional `color`, `bold`, and `italic` keys. A table can set both font styles or inherit the token color from the base theme. Set `appearance.syntax_font_styles = false` in `config.toml` to display syntax tokens in the regular font.
 
 ### Table Reference
 
