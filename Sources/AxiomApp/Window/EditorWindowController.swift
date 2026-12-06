@@ -140,6 +140,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private var binaryFileNoticeTask: Task<Void, Never>?
     private var pendingExternalConflicts: [URL] = []
     private var isPresentingExternalConflict = false
+    private let gitHunkPopover = GitHunkPopoverController()
+    private var gitHunkActionInFlight = false
     private let signatureHelpPopover = SignatureHelpPopoverController()
     private var signatureTask: Task<Void, Never>?
     private var signatureVersion: Int?
@@ -890,6 +892,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             jumpToNextDiagnostic()
         case "navigation.previousDiagnostic":
             jumpToPreviousDiagnostic()
+        case "git.previewHunk":
+            handleGitHunkAtCaret(action: nil)
+        case "git.stageHunk":
+            handleGitHunkAtCaret(action: .stage)
+        case "git.revertHunk":
+            handleGitHunkAtCaret(action: .revert)
         case "navigation.nextGitHunk":
             jumpToNextGitHunk(nil)
         case "navigation.previousGitHunk":
@@ -1684,6 +1692,68 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         syncWindowMetadata()
     }
 
+    private func handleGitHunkAtCaret(action: GitHunkPopoverController.Action?) {
+        guard let editor = activePaneViewController?.editorView,
+              let url = editor.controller.fileURL else { return }
+        let document = editor.controller.document
+        let line = document.rope.point(forByteOffset: document.selections.primary.head).line
+        let hunks = workspace.gitHunks(for: url)
+        guard let hunk = hunks.first(where: { $0.markerLines.contains(line) }) else { return }
+        if let action {
+            performGitHunkAction(action, hunk: hunk, in: editor)
+        } else {
+            showGitHunk(hunk, in: editor, line: line)
+        }
+    }
+
+    private func showGitHunk(_ hunk: GitDiffHunk, in editor: EditorView, line: Int) {
+        gitHunkPopover.show(hunk, in: editor, at: line) { [weak self, weak editor] action in
+            guard let self, let editor else { return }
+            self.performGitHunkAction(action, hunk: hunk, in: editor)
+        }
+    }
+
+    private func performGitHunkAction(_ action: GitHunkPopoverController.Action, hunk: GitDiffHunk, in editor: EditorView) {
+        guard let url = editor.controller.fileURL?.standardizedFileURL else { return }
+        switch action {
+        case .previous, .next:
+            let hunks = workspace.gitHunks(for: url)
+            guard let index = hunks.firstIndex(of: hunk) else { gitHunkPopover.dismiss(); return }
+            let delta = action == .previous ? -1 : 1
+            let next = hunks[(index + delta + hunks.count) % hunks.count]
+            let rope = editor.controller.document.rope
+            let line = min(next.markerLines.lowerBound, rope.lineCount - 1)
+            editor.reveal(point: TextPoint(line: line, utf8Column: 0), in: rope)
+            showGitHunk(next, in: editor, line: line)
+        case .stage, .revert:
+            guard !gitHunkActionInFlight, let root = workspace.gitStatus?.repositoryRoot,
+                  let path = GitService.relativePath(of: url, inside: root) else { return }
+            gitHunkActionInFlight = true
+            gitHunkPopover.dismiss()
+            let client = GitRepositoryClient(repositoryRoot: root)
+            Task { [weak self, weak editor] in
+                guard let self else { return }
+                defer { self.gitHunkActionInFlight = false }
+                do {
+                    if action == .stage {
+                        try await client.stageHunk(hunk, relativePath: path)
+                    } else {
+                        guard try await client.hunks(relativePath: path).contains(hunk),
+                              let editor, editor.controller.fileURL?.standardizedFileURL == url else {
+                            throw GitRepositoryError.commandFailed("The hunk changed. Refresh its diff and try again.")
+                        }
+                        try self.workspace.revertGitHunk(hunk, in: editor.controller)
+                        editor.reloadFromController()
+                    }
+                    self.workspace.refreshGitState()
+                    self.sourceControlViewController.refreshStatus()
+                } catch {
+                    self.presentErrorAlert(title: "Unable to Apply Git Hunk Action", error: error)
+                }
+            }
+        }
+    }
+
     private func handleSourceControlMutated() {
         workspace.reloadOpenFilesFromDisk()
         workspace.refreshGitState()
@@ -1771,6 +1841,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
                 self.completionPopupController.updateFilter(prefix: prefix)
             }
+        }
+        paneVC.onGitHunkClick = { [weak self] pane, line in
+            guard let self, let url = pane.editorView.controller.fileURL,
+                  let hunk = self.workspace.gitHunks(for: url).first(where: { $0.markerLines.contains(line) })
+            else { return }
+            self.showGitHunk(hunk, in: pane.editorView, line: line)
         }
         paneVC.onSignatureInput = { [weak self] pane, input in
             guard let self, pane.paneID == self.workspace.activePaneID else { return }
@@ -2144,6 +2220,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func dismissIntelligencePopups() {
+        gitHunkPopover.dismiss()
         dismissSignatureHelp()
         completionGeneration &+= 1
         hoverGeneration &+= 1
