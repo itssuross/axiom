@@ -457,7 +457,7 @@ public final class TerminalPanelViewController: NSViewController {
 
     private func refreshActiveSessionTitle() {
         guard sessions.indices.contains(activeSessionIndex) else { return }
-        let rawTitle = sessions[activeSessionIndex].session.snapshot(scrollbackOffset: 0).title
+        let rawTitle = sessions[activeSessionIndex].session.title
         let resolvedTitle: String
         if let rawTitle {
             let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
