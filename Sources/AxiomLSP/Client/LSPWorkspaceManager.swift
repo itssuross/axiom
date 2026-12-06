@@ -338,9 +338,7 @@ public actor LSPWorkspaceManager {
             let client = LSPClient(spec: spec)
             await client.setDiagnosticsHandler { [weak self, weak client] params in
                 guard let self, let client else { return }
-                Task {
-                    await self.handleDiagnostics(params, from: client, language: language)
-                }
+                await self.handleDiagnostics(params, from: client, language: language)
             }
             await client.setTerminationHandler { [weak self, weak client] _ in
                 guard let self, let client else { return }
