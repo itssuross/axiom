@@ -356,4 +356,32 @@ final class ConfigTests: XCTestCase {
         let reparsed = try AxiomConfig.load(fromTOML: firstSerialized)
         XCTAssertEqual(reparsed, custom)
     }
+    func testTOMLNumericUnderscoresRequireDigitsOnBothSides() throws {
+        for invalid in ["_12", "12_", "1__2", "1_.5", "1._5", "1_e2", "1e_2", "+_1", "-_1", "1e+_2", "1e-_2", "0x_FF", "0b1_2"] {
+            XCTAssertThrowsError(try TOMLParser.parse("v=\(invalid)"), invalid)
+        }
+        XCTAssertEqual(try TOMLParser.parse("v=1_000.5")["v"], .float(1000.5))
+        XCTAssertEqual(try TOMLParser.parse("v=1e1_0")["v"], .float(1e10))
+        XCTAssertEqual(try TOMLParser.parse("v=0xF_F")["v"], .integer(255))
+    }
+
+    func testTOMLUnicodeEscapesRequireHexDigits() throws {
+        for invalid in [#"\u+041"#, #"\U+0000041"#, #"\u00G1"#, #"\U0000004g"#, #"\uD800"#] {
+            XCTAssertThrowsError(try TOMLParser.parse("v=\"\(invalid)\""), invalid)
+        }
+        XCTAssertEqual(try TOMLParser.parse(#"v="\u0041\U0001F680""#)["v"], .string("A🚀"))
+    }
+
+    func testTOMLInlineTablesCannotBeExtendedAfterClosing() throws {
+        XCTAssertThrowsError(try TOMLParser.parse("x={a=1}\nx.b=2")) { error in
+            XCTAssertEqual((error as? TOMLParseError)?.line, 2)
+        }
+        for invalid in ["x={a=1}\n[x]", "x={a=1}\n[x.b]", "x={a={b=1}, a.c=2}", "x.a={b=1}\nx.a.c=2"] {
+            XCTAssertThrowsError(try TOMLParser.parse(invalid), invalid)
+        }
+        let expected: TOMLValue = .table(["a": .integer(1), "b": .integer(2)])
+        XCTAssertEqual(try TOMLParser.parse("x.a=1\nx.b=2")["x"], expected)
+        XCTAssertEqual(try TOMLParser.parse("x={a=1,b=2}")["x"], expected)
+    }
+
 }
