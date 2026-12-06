@@ -140,6 +140,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             scroller.controlSize = .small
             scroller.target = self
             scroller.action = #selector(scrollbarDidMove(_:))
+            scroller.isEnabled = true
             scroller.isHidden = true
             addSubview(scroller)
         }
@@ -630,8 +631,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             (verticalScroller, viewport.scrollOffset.y, limits.y, bounds.height),
             (horizontalScroller, viewport.scrollOffset.x, limits.x, max(0, bounds.width - textOrigin)),
         ] {
-            scroller.isHidden = limit <= 0 || visibleExtent <= 0
-            guard !scroller.isHidden else { continue }
+            let hidden = limit <= 0 || visibleExtent <= 0
+            scroller.isHidden = hidden
+            scroller.isEnabled = !hidden
+            guard !hidden else { continue }
             scroller.knobStyle = controller.theme.isDark ? .light : .dark
             scroller.knobProportion = visibleExtent / (visibleExtent + limit)
             scroller.doubleValue = min(max(offset / limit, 0), 1)
