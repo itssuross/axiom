@@ -145,8 +145,77 @@ public struct FrameInstanceBuilder {
 
     private static let caretWidthPoints: CGFloat = 2.0
     private static let diagnosticUnderlineHeightPoints: CGFloat = 3.0
+    private static let inlineDiagnosticColumnGap: Int = 2
     private static let gitDiffBarWidthPoints: CGFloat = 3.0
     private static let gitDeletedMarkerHeightPoints: CGFloat = 4.0
+
+    public struct InlineDiagnosticSummary: Sendable, Equatable {
+        public let severity: LSPDiagnosticSeverity
+        public let text: String
+        public let additionalCount: Int
+
+        public init(severity: LSPDiagnosticSeverity, text: String, additionalCount: Int) {
+            self.severity = severity
+            self.text = text
+            self.additionalCount = additionalCount
+        }
+    }
+
+    public static func inlineDiagnosticSummary(
+        for diagnostics: [LSPDiagnostic],
+        maxColumns: Int
+    ) -> InlineDiagnosticSummary? {
+        guard !diagnostics.isEmpty, maxColumns >= 4 else { return nil }
+        let ordered = diagnostics.enumerated().sorted { lhs, rhs in
+            let lhsRank = (lhs.element.severity ?? .warning).rawValue
+            let rhsRank = (rhs.element.severity ?? .warning).rawValue
+            if lhsRank != rhsRank {
+                return lhsRank < rhsRank
+            }
+            if lhs.element.range.start.character != rhs.element.range.start.character {
+                return lhs.element.range.start.character < rhs.element.range.start.character
+            }
+            return lhs.offset < rhs.offset
+        }
+        guard let primary = ordered.first?.element else { return nil }
+        let additional = ordered.count - 1
+        let cleaned = normalizeInlineMessage(primary.message)
+        guard !cleaned.isEmpty else { return nil }
+
+        let suffix = additional > 0 ? " (+\(additional) more)" : ""
+        let full = cleaned + suffix
+        let truncated: String
+        if full.count <= maxColumns {
+            truncated = full
+        } else if !suffix.isEmpty, suffix.count + 4 <= maxColumns {
+            let prefixBudget = maxColumns - suffix.count - 1
+            truncated = String(cleaned.prefix(prefixBudget)) + "…" + suffix
+        } else {
+            truncated = String(full.prefix(maxColumns - 1)) + "…"
+        }
+
+        return InlineDiagnosticSummary(
+            severity: primary.severity ?? .warning,
+            text: truncated,
+            additionalCount: additional
+        )
+    }
+
+    public static func inlineDiagnosticColor(
+        for severity: LSPDiagnosticSeverity,
+        theme: EditorTheme
+    ) -> RGBAColor {
+        switch severity {
+        case .error:
+            return theme.diagnosticError
+        case .warning:
+            return theme.diagnosticWarning
+        case .information:
+            return theme.cursor
+        case .hint:
+            return theme.lineNumber
+        }
+    }
 
     public static func build(
         document: TextDocument,
@@ -161,7 +230,8 @@ public struct FrameInstanceBuilder {
         activeSearchMatchRange: AxiomCore.TextRange? = nil,
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
-        syntaxFontStyles: Bool = true
+        syntaxFontStyles: Bool = true,
+        showInlineDiagnostics: Bool = true
     ) -> FrameInstances {
         atlas.beginFrame()
         let rope = document.rope
@@ -446,14 +516,87 @@ public struct FrameInstanceBuilder {
                     let x = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
                     let width = CGFloat(endCol - startCol) * cellWidth
                     let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y + max(0, lineHeight - underlineHeight)
+                        backgroundRects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(x), Float(y)),
+                                size: SIMD2<Float>(Float(width), Float(underlineHeight)),
+                                color: color,
+                                flags: SIMD4<UInt32>(1, 0, 0, 0)
+                            )
+                        )
+                    }
+                }
+            }
+
+        if showInlineDiagnostics && !diagnostics.isEmpty && !visibleRange.isEmpty {
+            var diagnosticsByLine: [Int: [LSPDiagnostic]] = [:]
+            for diagnostic in diagnostics {
+                let line = diagnostic.range.start.line
+                if visibleRange.contains(line) {
+                    diagnosticsByLine[line, default: []].append(diagnostic)
+                }
+            }
+
+            let rightLimit = max(gutterWidth, viewport.viewportSize.width - cellWidth)
+            for line in diagnosticsByLine.keys.sorted() {
+                guard let layout = lineLayouts[line],
+                      let lineDiagnostics = diagnosticsByLine[line]
+                else {
+                    continue
+                }
+                let startCol = layout.totalColumns + Self.inlineDiagnosticColumnGap
+                let startX = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+                let availableWidth = rightLimit - max(startX, gutterWidth)
+                let maxColumns = Int(floor(availableWidth / max(1.0, cellWidth)))
+                guard let summary = Self.inlineDiagnosticSummary(for: lineDiagnostics, maxColumns: maxColumns) else {
+                    continue
+                }
+
+                let severityColor = Self.inlineDiagnosticColor(for: summary.severity, theme: theme)
+                let lineTopY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+                let baselineY = lineTopY + verticalPadding + metrics.ascentPoints
+
+                let pillPaddingX = cellWidth * 0.4
+                let pillX = startX - pillPaddingX
+                let pillWidth = CGFloat(summary.text.count) * cellWidth + pillPaddingX * 2
+                if pillX + pillWidth >= gutterWidth && pillX <= viewport.viewportSize.width {
+                    let pillColor = SIMD4<Float>(severityColor.r, severityColor.g, severityColor.b, 0.11)
                     backgroundRects.append(
                         RectInstance(
-                            origin: SIMD2<Float>(Float(x), Float(y)),
-                            size: SIMD2<Float>(Float(width), Float(underlineHeight)),
-                            color: color,
-                            flags: SIMD4<UInt32>(1, 0, 0, 0)
+                            origin: SIMD2<Float>(Float(pillX), Float(lineTopY + 1)),
+                            size: SIMD2<Float>(Float(pillWidth), Float(max(1, lineHeight - 2))),
+                            color: pillColor
                         )
                     )
+                }
+
+                var col = startCol
+                for character in summary.text {
+                    let text = String(character)
+                    let key = GlyphKey(text: text, isBold: false, isItalic: syntaxFontStyles)
+                    let (entry, page) = atlas.rasterizedGlyph(for: key)
+                    if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
+                        let cellX = textOriginX + CGFloat(col) * cellWidth - viewport.scrollOffset.x
+                        let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
+                        let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                        let glyphW = CGFloat(entry.pixelWidth) / scale
+                        let glyphH = CGFloat(entry.pixelHeight) / scale
+                        if glyphX + glyphW >= gutterWidth && glyphX <= viewport.viewportSize.width {
+                            let dimension = Float(atlas.textures[page].width)
+                            textGlyphs.append(
+                                GlyphInstance(
+                                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                                    uvMin: entry.uvMin * dimension,
+                                    uvMax: entry.uvMax * dimension,
+                                    color: severityColor.simd,
+                                    isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                                    atlasPage: UInt32(page)
+                                )
+                            )
+                        }
+                    }
+                    col += max(1, entry.advanceCells)
                 }
             }
         }
@@ -593,6 +736,17 @@ public struct FrameInstanceBuilder {
             textGlyphCount: textGlyphs.count,
             atlasTextures: atlas.textures
         )
+    }
+
+    private static func normalizeInlineMessage(_ message: String) -> String {
+        let singleLine = message
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+        return singleLine
+            .split(whereSeparator: { $0 == " " })
+            .joined(separator: " ")
     }
 
     private static func snapToPixelGrid(_ value: CGFloat, scale: CGFloat) -> CGFloat {
