@@ -158,7 +158,7 @@ final class ThemeLoaderTests: XCTestCase {
         try "[colors".write(
             to: directory.appending(path: "broken.toml"), atomically: true, encoding: .utf8
         )
-        var config = AxiomConfig(lightTheme: "broken", darkTheme: "night")
+        var config = AxiomConfig(theme: "auto", lightTheme: "broken", darkTheme: "night")
         let night = EditorTheme.resolve(config: config, systemIsDark: true, themesDirectory: directory)
         XCTAssertEqual(night.name, "night")
         XCTAssertEqual(night.uiAccent, night.cursor)
