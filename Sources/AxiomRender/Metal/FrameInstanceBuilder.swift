@@ -134,6 +134,15 @@ extension GlyphInstance {
 
 @MainActor
 public struct FrameInstanceBuilder {
+    private struct TextStyle: Equatable {
+        let color: SIMD4<Float>
+        let font: EditorTheme.SyntaxFontStyle
+
+        func glyphKey(for text: String) -> GlyphKey {
+            GlyphKey(text: text, isBold: font.isBold, isItalic: font.isItalic)
+        }
+    }
+
     private static let caretWidthPoints: CGFloat = 2.0
     private static let diagnosticUnderlineHeightPoints: CGFloat = 3.0
     private static let gitDiffBarWidthPoints: CGFloat = 3.0
@@ -150,7 +159,9 @@ public struct FrameInstanceBuilder {
         gitLineStatuses: [Int: GitLineStatus] = [:],
         searchMatchRanges: [AxiomCore.TextRange] = [],
         activeSearchMatchRange: AxiomCore.TextRange? = nil,
-        bracketMatch: BracketPairMatch? = nil
+        bracketMatch: BracketPairMatch? = nil,
+        fontLigatures: Bool = false,
+        syntaxFontStyles: Bool = true
     ) -> FrameInstances {
         atlas.beginFrame()
         let rope = document.rope
@@ -195,52 +206,90 @@ public struct FrameInstanceBuilder {
             offsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
             utf16OffsetsToColumns.reserveCapacity(lineText.utf8.count + 1)
 
+            func appendGlyph(
+                _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xScale: CGFloat = 1
+            ) {
+                guard entry.pixelWidth > 0, entry.pixelHeight > 0 else { return }
+                let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
+                let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) * xScale / scale, scale: scale)
+                let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
+                let glyphW = CGFloat(entry.pixelWidth) * xScale / scale
+                let glyphH = CGFloat(entry.pixelHeight) / scale
+                guard glyphX + glyphW >= gutterWidth, glyphX <= viewport.viewportSize.width else { return }
+
+                let dimension = Float(atlas.textures[page].width)
+                textGlyphs.append(GlyphInstance(
+                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
+                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
+                    uvMin: entry.uvMin * dimension,
+                    uvMax: entry.uvMax * dimension,
+                    color: color,
+                    isColorGlyph: entry.isColorGlyph ? 1 : 0,
+                    atlasPage: UInt32(page)
+                ))
+            }
+
+            var run = ""
+            var runColumn = 0
+            var runStyle = TextStyle(color: theme.foreground.simd, font: .init())
+
+            func flushRun() {
+                guard !run.isEmpty else { return }
+                if run.utf8.count > 1, let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: run)) {
+                    appendGlyph(
+                        shaped.entry, page: shaped.page, at: runColumn, color: runStyle.color,
+                        xScale: CGFloat(run.utf8.count) * cellWidth / shaped.advance
+                    )
+                } else {
+                    for (offset, character) in run.enumerated() {
+                        let (entry, page) = atlas.rasterizedGlyph(for: runStyle.glyphKey(for: String(character)))
+                        appendGlyph(entry, page: page, at: runColumn + offset, color: runStyle.color)
+                    }
+                }
+                run.removeAll(keepingCapacity: true)
+            }
+
             for character in lineText {
                 let text = String(character)
                 offsetsToColumns.append((utf8Offset, column))
                 utf16OffsetsToColumns.append((utf16Offset, column))
+                while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
+                    tokenIndex += 1
+                }
+                let kind = tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.contains(utf8Offset)
+                    ? lineTokens[tokenIndex].kind : .plain
+                let style = TextStyle(
+                    color: theme.color(for: kind).simd,
+                    font: (syntaxFontStyles ? theme.syntaxFontStyles[kind] : nil) ?? .init()
+                )
+                let ascii = text.utf8.count == 1 && text.utf8.first.map { (0x20...0x7E).contains($0) } == true
                 if character == "\t" {
+                    flushRun()
                     column = ((column / tabWidth) + 1) * tabWidth
+                } else if fontLigatures && ascii && character != " " {
+                    if runStyle != style || run.utf8.count >= 64 { flushRun() }
+                    if run.isEmpty {
+                        runColumn = column
+                        runStyle = style
+                    }
+                    run.append(character)
+                    column += 1
                 } else {
-                    while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
-                        tokenIndex += 1
-                    }
-                    let glyphColor: SIMD4<Float>
-                    if tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.contains(utf8Offset) {
-                        glyphColor = theme.color(for: lineTokens[tokenIndex].kind).simd
+                    flushRun()
+                    let (entry, page) = atlas.rasterizedGlyph(for: style.glyphKey(for: text))
+                    appendGlyph(entry, page: page, at: column, color: style.color)
+                    if ascii {
+                        column += 1
+                    } else if style.font.isBold || style.font.isItalic {
+                        column += viewport.visualColumn(in: text)
                     } else {
-                        glyphColor = theme.foreground.simd
+                        column += entry.advanceCells
                     }
-
-                    let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: text))
-                    let dimension = Float(atlas.textures[page].width)
-                    if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
-                        let cellX = textOriginX + CGFloat(column) * cellWidth - viewport.scrollOffset.x
-                        let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
-                        let glyphY = snapToPixelGrid(baselineY - CGFloat(entry.bearingY) / scale, scale: scale)
-                        let glyphW = CGFloat(entry.pixelWidth) / scale
-                        let glyphH = CGFloat(entry.pixelHeight) / scale
-
-                        if glyphX + glyphW >= gutterWidth && glyphX <= viewport.viewportSize.width {
-                            let isColor: UInt32 = entry.isColorGlyph ? 1 : 0
-                            textGlyphs.append(
-                                GlyphInstance(
-                                    origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
-                                    size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                                    uvMin: entry.uvMin * dimension,
-                                    uvMax: entry.uvMax * dimension,
-                                    color: glyphColor,
-                                    isColorGlyph: isColor,
-                                    atlasPage: UInt32(page)
-                                )
-                            )
-                        }
-                    }
-                    column += entry.advanceCells
                 }
                 utf8Offset += text.utf8.count
                 utf16Offset += text.utf16.count
             }
+            flushRun()
             offsetsToColumns.append((utf8Offset, column))
             utf16OffsetsToColumns.append((utf16Offset, column))
             lineLayouts[line] = LineLayout(
