@@ -1,4 +1,5 @@
 import AxiomCore
+import Synchronization
 import XCTest
 
 private struct SeededGenerator {
@@ -234,6 +235,41 @@ final class RopeTests: XCTestCase {
                 XCTAssertEqual(rope.byteOffset(forUTF16Offset: u16), sampleOffset, "utf16 round-trip failed at step \(step)")
             }
         }
+    }
+
+    func testIncrementalLineWidthsReuseSharedNodesThroughEditsAndSnapshots() {
+        let calls = Atomic(0)
+        let measurer = RopeLineWidthMeasurer { line in
+            calls.wrappingAdd(1, ordering: .relaxed)
+            return line.count
+        }
+        let longest = String(repeating: "e\u{301}界", count: 1_200)
+        let last = String(repeating: "z", count: 1_100)
+        let ordinary = String(repeating: "short line\n", count: 5_000)
+        let original = Rope(ordinary + longest + "\n" + ordinary + last)
+        var rope = original
+
+        XCTAssertEqual(measurer.maximum(in: rope), longest.count)
+        XCTAssertEqual(calls.load(ordering: .relaxed), rope.lineCount)
+
+        let editedLine = rope.lineByteRange(at: 2_000)
+        calls.store(0, ordering: .relaxed)
+        rope.replace(byteRange: editedLine, with: "changed\ninserted\n")
+        XCTAssertEqual(measurer.maximum(in: rope), longest.count)
+        XCTAssertLessThan(calls.load(ordering: .relaxed), 350)
+
+        calls.store(0, ordering: .relaxed)
+        rope.replace(byteRange: rope.lineByteRange(at: 5_001), with: "shorter\n")
+        XCTAssertEqual(measurer.maximum(in: rope), last.count)
+        XCTAssertLessThan(calls.load(ordering: .relaxed), 350)
+
+        let penultimate = rope.lineByteRange(at: rope.lineCount - 2)
+        rope.delete(byteRange: (penultimate.upperBound - 1)..<penultimate.upperBound)
+        XCTAssertEqual(measurer.maximum(in: rope), last.count + "short line".count)
+
+        calls.store(0, ordering: .relaxed)
+        XCTAssertEqual(measurer.maximum(in: original), longest.count)
+        XCTAssertEqual(calls.load(ordering: .relaxed), 0)
     }
 
     func testLargeDocumentOperations() {
