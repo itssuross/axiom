@@ -1341,7 +1341,8 @@ extension FrameInstanceBuilder {
         lineCount: Int,
         theme: EditorTheme,
         flags: SIMD4<UInt32>,
-        applyVerticalScroll: Bool
+        applyVerticalScroll: Bool,
+        cachedIndents: [Int: (columns: Int, isBlank: Bool)] = [:]
     ) -> [RectInstance] {
         guard !visibleRange.isEmpty, tabWidth > 0 else { return [] }
         let scale = viewport.metrics.backingScaleFactor
@@ -1352,14 +1353,54 @@ extension FrameInstanceBuilder {
         let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
         let verticalOffset = applyVerticalScroll ? viewport.scrollOffset.y : 0
 
+        var visibleRaw: [(columns: Int, isBlank: Bool)] = []
+        visibleRaw.reserveCapacity(visibleRange.count)
+        var hasIndentedOrBlankVisible = false
+        if cachedIndents.isEmpty {
+            for lineText in rope.lines(in: visibleRange) {
+                let info = leadingIndentColumns(lineText, tabWidth: tabWidth)
+                if info.columns > 0 || info.isBlank {
+                    hasIndentedOrBlankVisible = true
+                }
+                visibleRaw.append(info)
+            }
+        } else {
+            for line in visibleRange {
+                let info = cachedIndents[line] ?? leadingIndentColumns(rope.line(at: line), tabWidth: tabWidth)
+                if info.columns > 0 || info.isBlank {
+                    hasIndentedOrBlankVisible = true
+                }
+                visibleRaw.append(info)
+            }
+        }
+        guard hasIndentedOrBlankVisible else { return [] }
+
         let scanMargin = 16
-        let scanStart = max(0, visibleRange.lowerBound - scanMargin)
-        let scanEnd = min(lineCount, visibleRange.upperBound + scanMargin)
+        let maxScanStart = max(0, visibleRange.lowerBound - scanMargin)
+        let maxScanEnd = min(lineCount, visibleRange.upperBound + scanMargin)
+        let caretNearViewport = (maxScanStart..<maxScanEnd).contains(primaryCaretLine)
+        let scanStart = (visibleRaw.first?.isBlank == true || caretNearViewport) ? maxScanStart : visibleRange.lowerBound
+        let scanEnd = (visibleRaw.last?.isBlank == true || caretNearViewport) ? maxScanEnd : visibleRange.upperBound
         let scannedCount = scanEnd - scanStart
-        var rawIndents: [(columns: Int, isBlank: Bool)] = []
-        rawIndents.reserveCapacity(scannedCount)
-        for lineText in rope.lines(in: scanStart..<scanEnd) {
-            rawIndents.append(leadingIndentColumns(lineText, tabWidth: tabWidth))
+
+        let rawIndents: [(columns: Int, isBlank: Bool)]
+        if scanStart == visibleRange.lowerBound && scanEnd == visibleRange.upperBound {
+            rawIndents = visibleRaw
+        } else {
+            var combined: [(columns: Int, isBlank: Bool)] = []
+            combined.reserveCapacity(scannedCount)
+            if scanStart < visibleRange.lowerBound {
+                for lineText in rope.lines(in: scanStart..<visibleRange.lowerBound) {
+                    combined.append(leadingIndentColumns(lineText, tabWidth: tabWidth))
+                }
+            }
+            combined.append(contentsOf: visibleRaw)
+            if visibleRange.upperBound < scanEnd {
+                for lineText in rope.lines(in: visibleRange.upperBound..<scanEnd) {
+                    combined.append(leadingIndentColumns(lineText, tabWidth: tabWidth))
+                }
+            }
+            rawIndents = combined
         }
 
         func effectiveIndent(for line: Int) -> Int {
@@ -1583,7 +1624,7 @@ extension FrameInstanceBuilder {
         return rects
     }
 
-    private static func leadingIndentColumns(_ line: String, tabWidth: Int) -> (columns: Int, isBlank: Bool) {
+    internal static func leadingIndentColumns(_ line: String, tabWidth: Int) -> (columns: Int, isBlank: Bool) {
         var columns = 0
         for byte in line.utf8 {
             if byte == 0x20 {
