@@ -454,7 +454,7 @@ public final class SymbolPalettePanelController: NSViewController,
             let fileLabel = Self.relativeDisplayPath(forURI: symbol.uri, relativeTo: workspaceRootURL)
             let detail: String
             if let container = symbol.containerName, !container.isEmpty, !fileLabel.isEmpty {
-                detail = "\(container) — \(fileLabel)"
+                detail = "\(container) - \(fileLabel)"
             } else if !fileLabel.isEmpty {
                 detail = fileLabel
             } else {
