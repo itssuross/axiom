@@ -38,17 +38,13 @@ public struct GitignoreMatcher: Sendable, Equatable {
     }
 
     fileprivate struct MatchRows: Sendable {
-        var current: [Bool] = []
-        var next: [Bool] = []
+        var storage: [UInt8] = []
 
-        mutating func prepare(count: Int) {
-            let additional = count - current.count
+        mutating func prepare(rowLength: Int) {
+            let additional = 2 * rowLength - storage.count
             if additional > 0 {
-                current.append(contentsOf: repeatElement(false, count: additional))
-                next.append(contentsOf: repeatElement(false, count: additional))
+                storage.append(contentsOf: repeatElement(0, count: additional))
             }
-            for i in 0..<count { current[i] = false }
-            current[0] = true
         }
     }
 
@@ -112,10 +108,13 @@ public struct GitignoreMatcher: Sendable, Equatable {
     private func evaluateSinglePath(_ path: Substring, isDirectory: Bool, scratch: inout ScanScratch) -> Bool {
         scratch.path.removeAll(keepingCapacity: true)
         scratch.path.append(contentsOf: path.unicodeScalars)
-        let nameStart = scratch.path.lastIndex(of: "/").map { $0 + 1 } ?? 0
+        let nameStart = path.lastIndex(of: "/").map {
+            scratch.path.count - path[path.index(after: $0)...].unicodeScalars.count
+        }
         for rule in rules.reversed() where !rule.directoryOnly || isDirectory {
             guard let scopedPath = Self.scopedPath(path, baseDirectory: rule.baseDirectory) else { continue }
-            let start = rule.isAnchored ? scratch.path.count - scopedPath.unicodeScalars.count : nameStart
+            let scopedStart = scratch.path.count - scopedPath.unicodeScalars.count
+            let start = rule.isAnchored ? scopedStart : max(scopedStart, nameStart ?? 0)
             if Self.matches(tokens: rule.tokens, scalars: scratch.path[start...], rows: &scratch.rows) {
                 return !rule.isNegated
             }
@@ -338,57 +337,67 @@ public struct GitignoreMatcher: Sendable, Equatable {
     }
 
     private static func matches(tokens: [GlobToken], scalars: ArraySlice<Unicode.Scalar>, rows: inout MatchRows) -> Bool {
+        if case .literal(let first) = tokens.first, scalars.first != first { return false }
+
         let n = scalars.count
         let start = scalars.startIndex
-        rows.prepare(count: n + 1)
+        let rowLength = n + 1
+        rows.prepare(rowLength: rowLength)
 
-        for token in tokens {
-            for i in 0...n { rows.next[i] = false }
-            switch token {
-            case .literal(let expected):
-                for i in 0..<n where rows.current[i] && scalars[start + i] == expected {
-                    rows.next[i + 1] = true
-                }
-            case .anyChar:
-                for i in 0..<n where rows.current[i] && scalars[start + i] != "/" {
-                    rows.next[i + 1] = true
-                }
-            case .star:
-                var active = false
-                for i in 0...n {
-                    if rows.current[i] { active = true }
-                    if active { rows.next[i] = true }
-                    if i < n && scalars[start + i] == "/" { active = false }
-                }
-            case .doubleStar:
-                var active = false
-                for i in 0...n {
-                    if rows.current[i] { active = true }
-                    if active { rows.next[i] = true }
-                }
-            case .doubleStarSlash:
-                var active = false
-                for i in 0...n {
-                    if rows.current[i] {
-                        active = true
-                        rows.next[i] = true
+        return rows.storage.withUnsafeMutableBufferPointer { storage in
+            var current = UnsafeMutableBufferPointer(rebasing: storage[..<rowLength])
+            var next = UnsafeMutableBufferPointer(rebasing: storage[rowLength..<(2 * rowLength)])
+            for i in 0...n { current[i] = 0 }
+            current[0] = 1
+
+            for token in tokens {
+                for i in 0...n { next[i] = 0 }
+                switch token {
+                case .literal(let expected):
+                    for i in 0..<n where current[i] != 0 && scalars[start + i] == expected {
+                        next[i + 1] = 1
                     }
-                    if active && i < n && scalars[start + i] == "/" {
-                        rows.next[i + 1] = true
+                case .anyChar:
+                    for i in 0..<n where current[i] != 0 && scalars[start + i] != "/" {
+                        next[i + 1] = 1
+                    }
+                case .star:
+                    var active = false
+                    for i in 0...n {
+                        if current[i] != 0 { active = true }
+                        if active { next[i] = 1 }
+                        if i < n && scalars[start + i] == "/" { active = false }
+                    }
+                case .doubleStar:
+                    var active = false
+                    for i in 0...n {
+                        if current[i] != 0 { active = true }
+                        if active { next[i] = 1 }
+                    }
+                case .doubleStarSlash:
+                    var active = false
+                    for i in 0...n {
+                        if current[i] != 0 {
+                            active = true
+                            next[i] = 1
+                        }
+                        if active && i < n && scalars[start + i] == "/" {
+                            next[i + 1] = 1
+                        }
+                    }
+                case .charClass(let negated, let ranges, let singles):
+                    for i in 0..<n where current[i] != 0 && scalars[start + i] != "/" {
+                        let s = scalars[start + i]
+                        let inClass = singles.contains(s) || ranges.contains { $0.contains(s) }
+                        if inClass != negated {
+                            next[i + 1] = 1
+                        }
                     }
                 }
-            case .charClass(let negated, let ranges, let singles):
-                for i in 0..<n where rows.current[i] && scalars[start + i] != "/" {
-                    let s = scalars[start + i]
-                    let inClass = singles.contains(s) || ranges.contains { $0.contains(s) }
-                    if inClass != negated {
-                        rows.next[i + 1] = true
-                    }
-                }
+                swap(&current, &next)
             }
-            swap(&rows.current, &rows.next)
-        }
 
-        return rows.current[n]
+            return current[n] != 0
+        }
     }
 }
