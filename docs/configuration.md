@@ -11,7 +11,9 @@ font_size = 13.0
 font_ligatures = false
 syntax_font_styles = true
 line_height_multiplier = 1.35
-theme = "axiom-dark"
+theme = "auto"
+light_theme = "axiom-light"
+dark_theme = "axiom-dark"
 
 [editor]
 tab_width = 4
@@ -56,7 +58,9 @@ test_command = "swift test"
 | `font_ligatures` | Boolean | `false` | `true` or `false` | Use ligatures from the selected editor font when shaping text. |
 | `syntax_font_styles` | Boolean | `true` | `true` or `false` | Apply the bold and italic syntax styles defined by the current theme. |
 | `line_height_multiplier` | Number | `1.35` | `1.0` to `3.0` | Line height multiplier applied to font metrics. |
-| `theme` | String | `"axiom-dark"` | `"axiom-dark"`, `"axiom-light"`, or custom theme name | Active color theme. See [Themes](themes.md). |
+| `theme` | String | `"axiom-dark"` | `"auto"`, built-in theme name, or custom theme name | Follow macOS or pin a theme. If omitted with either appearance-specific key set, defaults to `"auto"`. See [Themes](themes.md). |
+| `light_theme` | String | `"axiom-light"` | Built-in or custom theme name | Theme used by automatic mode in Light appearance. |
+| `dark_theme` | String | `"axiom-dark"` | Built-in or custom theme name | Theme used by automatic mode in Dark appearance. |
 
 ## `[editor]`
 
