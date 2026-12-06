@@ -220,6 +220,56 @@ final class LSPSymbolAndCodeActionTests: XCTestCase {
         await manager.shutdownAll()
     }
 
+    func testEnclosingChainAndChildSymbolsResolveNestedAndFlatHierarchies() {
+        let outer = LSPDocumentSymbol(
+            name: "Parser",
+            kind: .struct,
+            range: LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 20, character: 1)),
+            selectionRange: LSPRange(start: LSPPosition(line: 0, character: 7), end: LSPPosition(line: 0, character: 13)),
+            depth: 0
+        )
+        let inner = LSPDocumentSymbol(
+            name: "parse",
+            kind: .method,
+            range: LSPRange(start: LSPPosition(line: 2, character: 4), end: LSPPosition(line: 10, character: 5)),
+            selectionRange: LSPRange(start: LSPPosition(line: 2, character: 9), end: LSPPosition(line: 2, character: 14)),
+            containerName: "Parser",
+            depth: 1
+        )
+        let helper = LSPDocumentSymbol(
+            name: "nextToken",
+            kind: .function,
+            range: LSPRange(start: LSPPosition(line: 4, character: 8), end: LSPPosition(line: 6, character: 9)),
+            selectionRange: LSPRange(start: LSPPosition(line: 4, character: 13), end: LSPPosition(line: 4, character: 22)),
+            containerName: "parse",
+            depth: 2
+        )
+        let sibling = LSPDocumentSymbol(
+            name: "reset",
+            kind: .method,
+            range: LSPRange(start: LSPPosition(line: 12, character: 4), end: LSPPosition(line: 15, character: 5)),
+            selectionRange: LSPRange(start: LSPPosition(line: 12, character: 9), end: LSPPosition(line: 12, character: 14)),
+            containerName: "Parser",
+            depth: 1
+        )
+
+        let symbols = [outer, inner, helper, sibling]
+
+        let nestedChain = LSPDocumentSymbol.enclosingChain(for: LSPPosition(line: 5, character: 10), in: symbols)
+        XCTAssertEqual(nestedChain.map(\.name), ["Parser", "parse", "nextToken"])
+
+        let memberChain = LSPDocumentSymbol.enclosingChain(for: LSPPosition(line: 13, character: 6), in: symbols)
+        XCTAssertEqual(memberChain.map(\.name), ["Parser", "reset"])
+
+        let outsideChain = LSPDocumentSymbol.enclosingChain(for: LSPPosition(line: 25, character: 0), in: symbols)
+        XCTAssertTrue(outsideChain.isEmpty)
+
+        XCTAssertEqual(LSPDocumentSymbol.childSymbols(of: nil, in: symbols).map(\.name), ["Parser"])
+        XCTAssertEqual(LSPDocumentSymbol.childSymbols(of: outer, in: symbols).map(\.name), ["parse", "reset"])
+        XCTAssertEqual(LSPDocumentSymbol.childSymbols(of: inner, in: symbols).map(\.name), ["nextToken"])
+        XCTAssertTrue(LSPDocumentSymbol.childSymbols(of: sibling, in: symbols).isEmpty)
+    }
+
     private static func ensureCompiledMockServer() throws -> URL {
         if let existing = compiledBinaryLock.withLock({ $0 }),
            FileManager.default.isExecutableFile(atPath: existing.path)
