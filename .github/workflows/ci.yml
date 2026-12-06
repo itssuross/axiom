@@ -6,38 +6,88 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check for em dashes in tracked files
+      - name: Check tracked files for em dashes
+        run: |
+          if git grep -al -F "$(printf '\342\200\224')" --; then
+            echo "::error::Tracked files contain em dashes."
+            exit 1
+          else
+            status=$?
+            if [[ "$status" != 1 ]]; then
+              exit "$status"
+            fi
+          fi
+
+      - name: Check that each commit changes one file
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '3e8b64e' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 - <<'PY'
+          import os
           import subprocess
+
+          revision_range = f"{os.environ['BASE_SHA']}..{os.environ['HEAD_SHA']}"
+          commits = subprocess.check_output(["git", "log", "--format=%H", revision_range])
+          failures = []
+          for commit in commits.decode().splitlines():
+              paths = subprocess.check_output([
+                  "git", "diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
+                  "--root", "--diff-merges=first-parent", commit,
+              ])
+              count = paths.count(b"\0")
+              if count != 1:
+                  failures.append(f"{commit} changes {count} files")
+
+          if failures:
+              raise SystemExit("\n".join(failures))
+          PY
+
+      - name: Set up Swift 6.4
+        id: swift
+        uses: SwiftyLab/setup-swift@v1
+        with:
+          swift-version: "6.4"
+          check-latest: true
+
+      - name: Print toolchain versions
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Check for external Swift package dependencies
+        shell: bash
+        run: |
+          swift package dump-package | python3 -c '
+          import json
           import sys
 
-          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
-          offenders = []
-          for raw_path in files:
-              if not raw_path:
-                  continue
-              path = raw_path.decode("utf-8")
-              try:
-                  text = open(path, "rb").read().decode("utf-8")
-              except (OSError, UnicodeDecodeError):
-                  continue
-              if "\u2014" in text:
-                  offenders.append(path)
+          if json.load(sys.stdin)["dependencies"]:
+              raise SystemExit("Package.swift must declare zero external package dependencies.")
+          '
 
-          if offenders:
-              print("Em dash characters found in tracked files:", file=sys.stderr)
-              for path in offenders:
-                  print(f"  - {path}", file=sys.stderr)
-              sys.exit(1)
-          PY
+      - name: Cache SwiftPM build
+        uses: actions/cache@v5
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.swift-version }}-${{ hashFiles('Package.swift', '.github/workflows/ci.yml') }}
 
       - name: Build with SwiftPM
         run: swift build
@@ -45,5 +95,14 @@ jobs:
       - name: Run test suite
         run: swift test
 
-      - name: Build application bundle
-        run: ./scripts/bundle.sh
+      - name: Build and verify application bundle
+        run: |
+          ./scripts/bundle.sh
+          contents=build/Axiom.app/Contents
+          for resource in Assets.car AppIcon.icns AxiomShaders.metallib; do
+            if [[ ! -s "$contents/Resources/$resource" ]]; then
+              echo "::error::Missing or empty bundle resource $resource."
+              exit 1
+            fi
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$contents/Info.plist")" = AppIcon
