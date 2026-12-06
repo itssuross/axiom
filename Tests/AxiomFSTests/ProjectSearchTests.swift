@@ -326,13 +326,12 @@ final class ProjectSearchTests: XCTestCase {
         let b = try XCTUnwrap(index.allFiles.last)
         let query = ProjectSearchQuery(pattern: "hit", maxTotalMatches: 1)
 
-        func reportWithWinningFile(_ winner: FileNode) throws -> ProjectSearchReport {
-            let snapshotIndex = ProjectIndex(rootURL: root, rootNode: index.rootNode, allFiles: [winner])
-            return try ProjectSearcher.search(query: query, in: snapshotIndex)
+        let confirmed = try ProjectSearcher.search(query: query, in: index) { count, work in
+            for index in 0..<count { work(index) }
         }
-
-        let confirmed = try reportWithWinningFile(a)
-        let later = try reportWithWinningFile(b)
+        let later = try ProjectSearcher.search(query: query, in: index) { count, work in
+            for index in (0..<count).reversed() { work(index) }
+        }
         XCTAssertEqual(confirmed.fileResults.map(\.relativePath), ["a.txt"])
         XCTAssertEqual(later.fileResults.map(\.relativePath), ["b.txt"])
         XCTAssertEqual(try ProjectSearcher.replaceAll(in: confirmed, replacement: "changed").replacementCount, 1)
