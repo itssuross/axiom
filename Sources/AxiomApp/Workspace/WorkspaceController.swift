@@ -84,6 +84,7 @@ public final class WorkspaceController {
     private var directoryScanCancellation: ProjectScanCancellation?
     private var pendingDirectoryScan: (@Sendable (ProjectScanCancellation) throws -> ProjectIndex)?
     private var lspLifecycle: Task<Void, Never>?
+    private(set) var intelligenceGeneration: UInt64 = 0
     private var lspGeneration: UInt64 = 0
     private var diagnosticsTask: Task<Void, Never>?
     private var gitGeneration: UInt64 = 0
@@ -1288,6 +1289,13 @@ public final class WorkspaceController {
         diagnosticsTask?.cancel()
         let (updates, continuation) = AsyncStream<(String, LSPDiagnosticIndex)>.makeStream()
         diagnosticsTask = Task { [weak self] in
+            await manager.setClientInvalidationHandler { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.lspGeneration == generation else { return }
+                    self.intelligenceGeneration &+= 1
+                    self.onWorkspaceChanged?()
+                }
+            }
             defer { continuation.finish() }
             await manager.setDiagnosticIndexUpdateHandler { uri, index in
                 continuation.yield((uri, index))
