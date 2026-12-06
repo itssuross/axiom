@@ -213,9 +213,10 @@ public struct EditorViewport: Sendable, Equatable {
     }
 
     static func inlayText(_ hint: LSPInlayHint) -> String {
-        let label = hint.label.prefix(128).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !label.isEmpty else { return "" }
-        return (hint.paddingLeft ? " " : "") + label + (hint.paddingRight ? " " : "")
+        let label = hint.label.prefix(128)
+        guard label.contains(where: { !$0.isWhitespace }) else { return "" }
+        let singleLine = String(label.map { $0.isWhitespace ? " " : $0 })
+        return (hint.paddingLeft ? " " : "") + singleLine + (hint.paddingRight ? " " : "")
     }
 
     public func visualColumn(at point: TextPoint, in rope: Rope, tabWidth: Int = 4) -> Int {
