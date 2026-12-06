@@ -489,8 +489,12 @@ public final class EditorPaneViewController: NSViewController {
             let symbols: [LSPDocumentSymbol]
             if let provider {
                 symbols = await provider(url)
-            } else {
+            } else if let workspace = self?.workspace,
+                      let synchronized = await workspace.synchronizedLSP(for: url, version: expectedVersion),
+                      synchronized === manager {
                 symbols = await manager.documentSymbols(for: url, expectedVersion: expectedVersion)
+            } else {
+                symbols = []
             }
             guard let self, !Task.isCancelled, self.symbolFetchGeneration == generation else { return }
             self.pendingSymbolRefresh = nil
