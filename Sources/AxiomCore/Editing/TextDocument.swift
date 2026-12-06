@@ -143,7 +143,8 @@ public struct TextDocument: Sendable, Equatable {
         let activeSelections = normalizedSelections()
         let edits = activeSelections.selections.map { selection -> EditOperation in
             let indent = autoIndent ? leadingIndent(atByteOffset: selection.start) : ""
-            return EditOperation(range: selection.range, replacement: "\n" + indent)
+            let line = rope.point(forByteOffset: selection.start).line
+            return EditOperation(range: selection.range, replacement: lineEnding(forLine: line) + indent)
         }
         applyEdits(
             edits,
