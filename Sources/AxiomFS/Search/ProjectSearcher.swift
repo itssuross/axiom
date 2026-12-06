@@ -243,6 +243,13 @@ public struct ProjectSearcher: Sendable {
             guard copyfile(url.path, staged.path, nil, flags) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
+            let timestamps = [
+                timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)),
+                timespec(tv_sec: 0, tv_nsec: Int(UTIME_NOW)),
+            ]
+            guard utimensat(AT_FDCWD, staged.path, timestamps, 0) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
         }
         guard matchesSnapshot(for: result, at: url) != nil else { throw stale }
         try beforePublish(url)
