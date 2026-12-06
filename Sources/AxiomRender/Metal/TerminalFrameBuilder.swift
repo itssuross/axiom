@@ -163,7 +163,7 @@ public struct TerminalFrameBuilder: Sendable {
                 let growthBefore = glyphAtlas.growthGeneration
                 let (entry, page) = glyphAtlas.rasterizedGlyph(for: key)
                 if glyphAtlas.growthGeneration != growthBefore {
-                    glyphs.rescalePage(glyphAtlas.lastGrownPage, by: glyphAtlas.lastGrowthUVScale)
+                    glyphs.rescaleAllUVs(by: glyphAtlas.lastGrowthUVScale)
                 }
                 guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else {
                     continue
@@ -222,7 +222,7 @@ public struct TerminalFrameBuilder: Sendable {
             backgroundRectCount: backgroundRects.count,
             gutterRectCount: 0,
             textGlyphCount: glyphs.count,
-            atlasTextures: glyphAtlas.textures
+            atlasTexture: glyphAtlas.texture
         )
     }
 
@@ -327,12 +327,11 @@ public final class TerminalFrameCache {
 
         func syncAtlasGrowth(from previousGeneration: UInt64, rowGlyphs: inout [GlyphInstance]) {
             guard glyphAtlas.growthGeneration != previousGeneration else { return }
-            let page = glyphAtlas.lastGrownPage
             let uvScale = glyphAtlas.lastGrowthUVScale
-            rowGlyphs.rescalePage(page, by: uvScale)
-            glyphsScratch.rescalePage(page, by: uvScale)
+            rowGlyphs.rescaleAllUVs(by: uvScale)
+            glyphsScratch.rescaleAllUVs(by: uvScale)
             for key in rows.keys {
-                rows[key]?.glyphs.rescalePage(page, by: uvScale)
+                rows[key]?.glyphs.rescaleAllUVs(by: uvScale)
             }
             if let current = header {
                 header = CacheHeader(
@@ -530,7 +529,7 @@ public final class TerminalFrameCache {
             backgroundRectCount: backgroundRectsScratch.count,
             gutterRectCount: 0,
             textGlyphCount: glyphsScratch.count,
-            atlasTextures: glyphAtlas.textures
+            atlasTexture: glyphAtlas.texture
         )
     }
 
