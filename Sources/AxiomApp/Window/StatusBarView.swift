@@ -15,7 +15,7 @@ public final class StatusBarView: NSView {
     public let encodingLabel: NSTextField
     public let themeLabel: NSTextField
 
-    private let glassView = NSGlassEffectView(chromeCornerRadius: 12)
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 10)
 
     public override init(frame frameRect: NSRect = .zero) {
         self.gitBranchLabel = Self.makeLabel(alignment: .left)
@@ -27,8 +27,7 @@ public final class StatusBarView: NSView {
         self.themeLabel = Self.makeLabel(alignment: .right)
 
         super.init(frame: frameRect)
-        glassView.frame = bounds
-        glassView.autoresizingMask = [.width, .height]
+        glassView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassView)
         let content = NSView()
         content.autoresizingMask = [.width, .height]
@@ -78,6 +77,11 @@ public final class StatusBarView: NSView {
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
+
+            glassView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            glassView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            glassView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            glassView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             leftStack.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor, constant: 12),
             leftStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
