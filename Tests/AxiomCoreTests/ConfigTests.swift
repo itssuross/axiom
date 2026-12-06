@@ -460,4 +460,26 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(reparsed.showInlineDiagnostics, false)
     }
 
+    func testWordWrapConfigDefaultsAliasesClampingAndRoundTrip() throws {
+        XCTAssertEqual(AxiomConfig.default.wordWrap, .off)
+        XCTAssertEqual(AxiomConfig.default.wordWrapColumn, 80)
+
+        let columnWrap = try AxiomConfig.load(fromTOML: """
+        [editor]
+        word_wrap = "column"
+        word_wrap_column = 100
+        """)
+        XCTAssertEqual(columnWrap.wordWrap, .column)
+        XCTAssertEqual(columnWrap.wordWrapColumn, 100)
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: columnWrap.serializedTOML()), columnWrap)
+
+        let boolWrap = try AxiomConfig.load(fromTOML: """
+        [editor]
+        soft_wrap = true
+        word_wrap_column = 9999
+        """)
+        XCTAssertEqual(boolWrap.wordWrap, .viewport)
+        XCTAssertEqual(boolWrap.wordWrapColumn, 500)
+    }
+
 }
