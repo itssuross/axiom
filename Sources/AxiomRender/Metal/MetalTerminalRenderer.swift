@@ -126,6 +126,8 @@ public final class MetalTerminalRenderer {
         else {
             return false
         }
+        let drawableMatchesExpectedSize = drawable.texture.width == Int(drawableSize.width)
+            && drawable.texture.height == Int(drawableSize.height)
 
         glyphAtlas.beginDeferredUploads()
         let frames = frameCache.build(
@@ -166,7 +168,7 @@ public final class MetalTerminalRenderer {
         }
         commandBuffer.commit()
         glyphAtlas.recordRead(commandBuffer)
-        return true
+        return drawableMatchesExpectedSize
     }
 
     public func renderOffscreen(
