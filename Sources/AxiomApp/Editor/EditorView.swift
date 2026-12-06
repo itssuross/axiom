@@ -105,9 +105,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private var renderer: MetalEditorRenderer?
     private var highlighter = SyntaxHighlighter()
     private var defaultFontSize: Double
-    private var cursorVisible: Bool = true
+    private var cursorVisible: Bool = false
     private var blinkTimer: Timer?
     private var needsRender: Bool = false
+
+    internal var isCursorVisible: Bool { cursorVisible }
+    internal var isCursorBlinkActive: Bool { blinkTimer?.isValid == true }
+    private var isFocusedInWindow: Bool { window?.firstResponder === self }
 
     private var dragAnchorOffset: Int?
     private var isOptionDrag: Bool = false
@@ -151,6 +155,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         fatalError("init(coder:) is not supported")
     }
 
+    isolated deinit {
+        stopBlinkTimer()
+    }
+
     public override var acceptsFirstResponder: Bool {
         true
     }
@@ -173,16 +181,21 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             stopBlinkTimer()
+            cursorVisible = false
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
+        guard window != nil else {
+            stopBlinkTimer()
+            cursorVisible = false
+            return
+        }
         syncBackingScaleAndMetrics()
         updateDrawableSize()
-        startBlinkTimer()
+        resetCursorBlink()
         requestRender()
     }
 
@@ -203,7 +216,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let accepted = super.becomeFirstResponder()
         if accepted {
             onDidBecomeFirstResponder?()
-            resetCursorBlink()
+            resetCursorBlink(assumingFocused: true)
             requestRender()
         }
         return accepted
@@ -557,6 +570,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         let timer = Timer(timeInterval: Self.cursorBlinkInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard self.isFocusedInWindow else {
+                    self.stopBlinkTimer()
+                    self.cursorVisible = false
+                    self.requestRender()
+                    return
+                }
                 self.cursorVisible.toggle()
                 self.requestRender()
             }
@@ -570,7 +589,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         blinkTimer = nil
     }
 
-    private func resetCursorBlink() {
+    private func resetCursorBlink(assumingFocused: Bool = false) {
+        guard assumingFocused || isFocusedInWindow else {
+            stopBlinkTimer()
+            cursorVisible = false
+            return
+        }
         cursorVisible = true
         if window != nil {
             startBlinkTimer()
