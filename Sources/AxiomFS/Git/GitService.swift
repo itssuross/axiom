@@ -78,6 +78,25 @@ public struct GitService: Sendable {
         return allLinesAdded(for: fileURL)
     }
 
+    public static func hunks(for fileURL: URL, repositoryRoot: URL, untracked: Bool) -> [GitDiffHunk] {
+        guard let path = relativePath(of: fileURL, inside: repositoryRoot) else { return [] }
+        let arguments = untracked
+            ? untrackedHunkArguments(relativePath: path) : hunkArguments(relativePath: path)
+        let result = runGit(arguments: ["-C", repositoryRoot.path] + arguments)
+        guard result.exitCode == (untracked ? 1 : 0) else { return [] }
+        return GitDiffParser.parseHunks(String(decoding: result.stdout, as: UTF8.self))
+    }
+
+    static func hunkArguments(relativePath: String) -> [String] {
+        ["--literal-pathspecs", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+         "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--", relativePath]
+    }
+
+    static func untrackedHunkArguments(relativePath: String) -> [String] {
+        ["diff", "--no-index", "-U0", "--no-color", "--no-ext-diff",
+         "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null", relativePath]
+    }
+
     private struct CommandResult: Sendable {
         let exitCode: Int32
         let stdout: Data
@@ -163,7 +182,7 @@ public struct GitService: Sendable {
         return result
     }
 
-    private static func relativePath(of fileURL: URL, inside repositoryRoot: URL) -> String? {
+    public static func relativePath(of fileURL: URL, inside repositoryRoot: URL) -> String? {
         let filePath = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
         var repoPath = repositoryRoot.standardizedFileURL.resolvingSymlinksInPath().path
         if repoPath.count > 1 && repoPath.hasSuffix("/") {
