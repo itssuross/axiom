@@ -58,19 +58,20 @@ public struct TextDocument: Sendable, Equatable {
     public mutating func deleteBackward(timestampNanoseconds: UInt64 = 0) {
         let activeSelections = normalizedSelections()
         let edits = activeSelections.selections.map { selection -> EditOperation in
-            if !selection.isCaret {
-                return EditOperation(range: selection.range, replacement: "")
-            }
-            let prev = previousScalarBoundary(before: selection.start)
-            return EditOperation(range: prev..<selection.start, replacement: "")
+            let range = graphemeDeletionRange(for: selection, backward: true)
+            return EditOperation(range: range, replacement: "")
         }
         let coalescingKind: UndoHistory.CoalescingKind =
             activeSelections.selections.count == 1 && activeSelections.primary.isCaret
             ? .delete
             : .none
+        let merged = SelectionSet(
+            edits.map { Selection(anchor: $0.range.lowerBound, head: $0.range.upperBound) },
+            primaryIndex: activeSelections.primaryIndex
+        )
         applyEdits(
-            edits,
-            primaryIndex: activeSelections.primaryIndex,
+            merged.selections.map { EditOperation(range: $0.range, replacement: "") },
+            primaryIndex: merged.primaryIndex,
             coalescingKind: coalescingKind,
             timestampNanoseconds: timestampNanoseconds
         )
@@ -79,19 +80,20 @@ public struct TextDocument: Sendable, Equatable {
     public mutating func deleteForward(timestampNanoseconds: UInt64 = 0) {
         let activeSelections = normalizedSelections()
         let edits = activeSelections.selections.map { selection -> EditOperation in
-            if !selection.isCaret {
-                return EditOperation(range: selection.range, replacement: "")
-            }
-            let next = nextScalarBoundary(after: selection.end)
-            return EditOperation(range: selection.end..<next, replacement: "")
+            let range = graphemeDeletionRange(for: selection, backward: false)
+            return EditOperation(range: range, replacement: "")
         }
         let coalescingKind: UndoHistory.CoalescingKind =
             activeSelections.selections.count == 1 && activeSelections.primary.isCaret
             ? .delete
             : .none
+        let merged = SelectionSet(
+            edits.map { Selection(anchor: $0.range.lowerBound, head: $0.range.upperBound) },
+            primaryIndex: activeSelections.primaryIndex
+        )
         applyEdits(
-            edits,
-            primaryIndex: activeSelections.primaryIndex,
+            merged.selections.map { EditOperation(range: $0.range, replacement: "") },
+            primaryIndex: merged.primaryIndex,
             coalescingKind: coalescingKind,
             timestampNanoseconds: timestampNanoseconds
         )
@@ -179,12 +181,12 @@ public struct TextDocument: Sendable, Equatable {
         let active = normalizedSelections()
         let updated = active.selections.map { selection -> Selection in
             if extendingSelection {
-                return Selection(anchor: selection.anchor, head: previousScalarBoundary(before: selection.head))
+                return Selection(anchor: selection.anchor, head: previousGraphemeBoundary(before: selection.head))
             }
             if !selection.isCaret {
-                return .caret(at: selection.start)
+                return .caret(at: graphemeBounds(at: selection.start).lowerBound)
             }
-            return .caret(at: previousScalarBoundary(before: selection.head))
+            return .caret(at: previousGraphemeBoundary(before: selection.head))
         }
         selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
         undoHistory.breakCoalescing()
@@ -194,12 +196,12 @@ public struct TextDocument: Sendable, Equatable {
         let active = normalizedSelections()
         let updated = active.selections.map { selection -> Selection in
             if extendingSelection {
-                return Selection(anchor: selection.anchor, head: nextScalarBoundary(after: selection.head))
+                return Selection(anchor: selection.anchor, head: nextGraphemeBoundary(after: selection.head))
             }
             if !selection.isCaret {
-                return .caret(at: selection.end)
+                return .caret(at: graphemeBounds(at: selection.end).upperBound)
             }
-            return .caret(at: nextScalarBoundary(after: selection.head))
+            return .caret(at: nextGraphemeBoundary(after: selection.head))
         }
         selections = SelectionSet(updated, primaryIndex: active.primaryIndex)
         undoHistory.breakCoalescing()
@@ -830,6 +832,53 @@ public struct TextDocument: Sendable, Equatable {
             candidate -= 1
         }
         return candidate
+    }
+
+    private func graphemeBounds(at offset: Int) -> Range<Int> {
+        let line = rope.point(forByteOffset: offset).line
+        let range = rope.lineByteRange(at: line)
+        var start = range.lowerBound
+        for character in rope.slice(byteRange: range) {
+            if start == offset { break }
+            let end = start + character.utf8.count
+            if offset < end { return start..<end }
+            start = end
+        }
+        return offset..<offset
+    }
+
+    private func graphemeBoundary(around offset: Int, backward: Bool) -> Int {
+        let probe = backward ? max(0, offset - 1) : offset
+        let line = rope.point(forByteOffset: snapToScalarBoundary(probe)).line
+        let range = rope.lineByteRange(at: line)
+        var start = range.lowerBound
+        for character in rope.slice(byteRange: range) {
+            let end = start + character.utf8.count
+            if probe < end { return backward ? start : end }
+            start = end
+        }
+        return offset
+    }
+
+    private func previousGraphemeBoundary(before offset: Int) -> Int {
+        guard offset > 0 else { return 0 }
+        return graphemeBoundary(around: offset, backward: true)
+    }
+
+    private func nextGraphemeBoundary(after offset: Int) -> Int {
+        graphemeBoundary(around: offset, backward: false)
+    }
+
+    private func graphemeDeletionRange(for selection: Selection, backward: Bool) -> Range<Int> {
+        let start = graphemeBounds(at: selection.start)
+        let end = graphemeBounds(at: selection.end)
+        if !selection.isCaret || !start.isEmpty {
+            return start.lowerBound..<end.upperBound
+        }
+        if backward {
+            return previousGraphemeBoundary(before: selection.start)..<selection.start
+        }
+        return selection.end..<nextGraphemeBoundary(after: selection.end)
     }
 
     private func previousScalarBoundary(before offset: Int) -> Int {
