@@ -465,16 +465,17 @@ public actor LSPClient {
         isRetrigger: Bool = false
     ) async throws -> LSPSignatureHelp? {
         guard let provider = capabilities?.signatureHelpProvider else { return nil }
-        if let trigger, provider.triggerCharacters?.contains(trigger) != true,
-           !(isRetrigger && provider.retriggerCharacters?.contains(trigger) == true) {
-            return nil
+        let recognizedTrigger = trigger.flatMap {
+            provider.triggerCharacters?.contains($0) == true ||
+                (isRetrigger && provider.retriggerCharacters?.contains($0) == true) ? $0 : nil
         }
+        if trigger != nil, recognizedTrigger == nil, !isRetrigger { return nil }
         var params = textDocumentPositionParams(uri: uri, position: position).objectValue ?? [:]
         var context: [String: JSONValue] = [
-            "triggerKind": .int(trigger == nil ? (isRetrigger ? 3 : 1) : 2),
+            "triggerKind": .int(recognizedTrigger == nil ? (isRetrigger ? 3 : 1) : 2),
             "isRetrigger": .bool(isRetrigger),
         ]
-        if let trigger { context["triggerCharacter"] = .string(trigger) }
+        if let recognizedTrigger { context["triggerCharacter"] = .string(recognizedTrigger) }
         params["context"] = .object(context)
         let result = try await sendRequest(
             method: "textDocument/signatureHelp", params: .object(params), requireInitialized: true,
