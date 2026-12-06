@@ -44,7 +44,7 @@ public final class TerminalPanelViewController: NSViewController {
     private var currentConfig: AxiomConfig = .default
     private var sessions: [SessionEntry] = []
 
-    private let topBorder = NSView()
+    private let headerGlassView = NSGlassEffectView(chromeCornerRadius: 10)
     private let headerBar = NSView()
     private let headerBottomBorder = NSView()
     private let modeControl: NSSegmentedControl
@@ -60,9 +60,7 @@ public final class TerminalPanelViewController: NSViewController {
     private final class SessionTabButton: NSView {
         private let index: Int
         private let onSelect: (Int) -> Void
-        private let accentBar = NSView()
         private let titleLabel = NSTextField(labelWithString: "")
-        private let rightDivider = NSView()
 
         init(
             index: Int,
@@ -77,10 +75,7 @@ public final class TerminalPanelViewController: NSViewController {
 
             wantsLayer = true
             translatesAutoresizingMaskIntoConstraints = false
-
-            accentBar.translatesAutoresizingMaskIntoConstraints = false
-            accentBar.wantsLayer = true
-            addSubview(accentBar)
+            layer?.cornerRadius = 10
 
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             titleLabel.stringValue = title
@@ -89,39 +84,21 @@ public final class TerminalPanelViewController: NSViewController {
             titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             addSubview(titleLabel)
 
-            rightDivider.translatesAutoresizingMaskIntoConstraints = false
-            rightDivider.wantsLayer = true
-            addSubview(rightDivider)
-
             NSLayoutConstraint.activate([
-                heightAnchor.constraint(equalToConstant: TerminalPanelViewController.headerHeight - 1),
-                widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
+                heightAnchor.constraint(equalToConstant: TerminalPanelViewController.headerHeight - 6),
+                widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
                 widthAnchor.constraint(lessThanOrEqualToConstant: 180),
 
-                accentBar.topAnchor.constraint(equalTo: topAnchor),
-                accentBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-                accentBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-                accentBar.heightAnchor.constraint(equalToConstant: 2),
-
                 titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-                titleLabel.trailingAnchor.constraint(equalTo: rightDivider.leadingAnchor, constant: -10),
+                titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
                 titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-                rightDivider.topAnchor.constraint(equalTo: topAnchor),
-                rightDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
-                rightDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
-                rightDivider.widthAnchor.constraint(equalToConstant: 1),
             ])
 
-            let bg = isActive ? TerminalPanelViewController.nsColor(theme.terminalBackground) : TerminalPanelViewController.nsColor(theme.gutterBackground)
-            layer?.backgroundColor = bg.cgColor
-            accentBar.layer?.backgroundColor = isActive
-                ? TerminalPanelViewController.nsColor(theme.cursor).cgColor
-                : NSColor.clear.cgColor
-            rightDivider.layer?.backgroundColor = TerminalPanelViewController.nsColor(theme.gutterSeparator).cgColor
+            let accent = NSColor(themeColor: theme.uiAccent)
+            layer?.backgroundColor = isActive ? accent.withAlphaComponent(0.16).cgColor : nil
             titleLabel.textColor = isActive
                 ? TerminalPanelViewController.nsColor(theme.foreground)
-                : TerminalPanelViewController.nsColor(theme.lineNumber)
+                : TerminalPanelViewController.nsColor(theme.activeLineNumber)
         }
 
         @available(*, unavailable)
@@ -161,17 +138,15 @@ public final class TerminalPanelViewController: NSViewController {
         container.wantsLayer = true
         self.view = container
 
-        topBorder.translatesAutoresizingMaskIntoConstraints = false
-        topBorder.wantsLayer = true
-        container.addSubview(topBorder)
+        headerGlassView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(headerGlassView)
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.wantsLayer = true
-        container.addSubview(headerBar)
+        headerGlassView.contentView = headerBar
 
         headerBottomBorder.translatesAutoresizingMaskIntoConstraints = false
         headerBottomBorder.wantsLayer = true
-        headerBar.addSubview(headerBottomBorder)
+        container.addSubview(headerBottomBorder)
 
         modeControl.translatesAutoresizingMaskIntoConstraints = false
         modeControl.segmentStyle = .rounded
@@ -189,7 +164,7 @@ public final class TerminalPanelViewController: NSViewController {
 
         tabStackView.orientation = .horizontal
         tabStackView.alignment = .centerY
-        tabStackView.spacing = 0
+        tabStackView.spacing = 4
         tabStackView.translatesAutoresizingMaskIntoConstraints = false
 
         let clipContainer = NSView()
@@ -206,26 +181,29 @@ public final class TerminalPanelViewController: NSViewController {
 
         configureHeaderButton(
             newSessionButton,
-            title: "+",
+            symbolName: "plus",
+            accessibilityLabel: "New Terminal",
             toolTip: "New Terminal",
             action: #selector(handleNewSessionButton(_:))
         )
         configureHeaderButton(
             closeSessionButton,
-            title: "×",
+            symbolName: "xmark",
+            accessibilityLabel: "Close Terminal",
             toolTip: "Close Terminal",
             action: #selector(handleCloseSessionButton(_:))
         )
         configureHeaderButton(
             clearScrollbackButton,
-            title: "Clear",
+            symbolName: "trash",
+            accessibilityLabel: "Clear Terminal Scrollback",
             toolTip: "Clear Terminal Scrollback",
-            action: #selector(handleClearScrollbackButton(_:)),
-            width: 44
+            action: #selector(handleClearScrollbackButton(_:))
         )
         configureHeaderButton(
             hidePanelButton,
-            title: "⌄",
+            symbolName: "chevron.down",
+            accessibilityLabel: "Hide Terminal Panel",
             toolTip: "Hide Terminal Panel",
             action: #selector(handleHidePanelButton(_:))
         )
@@ -252,33 +230,33 @@ public final class TerminalPanelViewController: NSViewController {
         container.addSubview(problemsView)
 
         NSLayoutConstraint.activate([
-            topBorder.topAnchor.constraint(equalTo: container.topAnchor),
-            topBorder.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            topBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            topBorder.heightAnchor.constraint(equalToConstant: 1),
+            headerGlassView.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            headerGlassView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
+            headerGlassView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
+            headerGlassView.heightAnchor.constraint(equalToConstant: Self.headerHeight),
 
-            headerBar.topAnchor.constraint(equalTo: topBorder.bottomAnchor),
-            headerBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            headerBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            headerBar.topAnchor.constraint(equalTo: headerGlassView.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: headerGlassView.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: headerGlassView.trailingAnchor),
+            headerBar.bottomAnchor.constraint(equalTo: headerGlassView.bottomAnchor),
 
-            headerBottomBorder.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
-            headerBottomBorder.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
-            headerBottomBorder.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
-            headerBottomBorder.heightAnchor.constraint(equalToConstant: 1),
+            headerBottomBorder.topAnchor.constraint(equalTo: headerGlassView.bottomAnchor, constant: 1),
+            headerBottomBorder.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            headerBottomBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            headerBottomBorder.heightAnchor.constraint(equalToConstant: 0.5),
 
             modeControl.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 8),
             modeControl.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
 
             modeSeparator.leadingAnchor.constraint(equalTo: modeControl.trailingAnchor, constant: 8),
-            modeSeparator.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 4),
-            modeSeparator.bottomAnchor.constraint(equalTo: headerBottomBorder.topAnchor, constant: -4),
-            modeSeparator.widthAnchor.constraint(equalToConstant: 1),
+            modeSeparator.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 6),
+            modeSeparator.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -6),
+            modeSeparator.widthAnchor.constraint(equalToConstant: 0.5),
 
             tabScrollView.topAnchor.constraint(equalTo: headerBar.topAnchor),
-            tabScrollView.leadingAnchor.constraint(equalTo: modeSeparator.trailingAnchor),
+            tabScrollView.leadingAnchor.constraint(equalTo: modeSeparator.trailingAnchor, constant: 6),
             tabScrollView.trailingAnchor.constraint(equalTo: actionsStackView.leadingAnchor, constant: -8),
-            tabScrollView.bottomAnchor.constraint(equalTo: headerBottomBorder.topAnchor),
+            tabScrollView.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
 
             clipContainer.topAnchor.constraint(equalTo: tabScrollView.contentView.topAnchor),
             clipContainer.bottomAnchor.constraint(equalTo: tabScrollView.contentView.bottomAnchor),
@@ -293,12 +271,12 @@ public final class TerminalPanelViewController: NSViewController {
             actionsStackView.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             actionsStackView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
 
-            terminalView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            terminalView.topAnchor.constraint(equalTo: headerBottomBorder.bottomAnchor),
             terminalView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             terminalView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             terminalView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
 
-            problemsView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            problemsView.topAnchor.constraint(equalTo: headerBottomBorder.bottomAnchor),
             problemsView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             problemsView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             problemsView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -495,17 +473,21 @@ public final class TerminalPanelViewController: NSViewController {
 
     private func configureHeaderButton(
         _ button: NSButton,
-        title: String,
+        symbolName: String,
+        accessibilityLabel: String,
         toolTip: String,
         action: Selector,
-        width: CGFloat = 20
+        width: CGFloat = 22
     ) {
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.title = title
+        button.title = ""
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(accessibilityLabel)
         button.toolTip = toolTip
         button.isBordered = false
         button.bezelStyle = .inline
-        button.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         button.target = self
         button.action = action
         NSLayoutConstraint.activate([
@@ -516,10 +498,10 @@ public final class TerminalPanelViewController: NSViewController {
 
     private func applyThemeStyling() {
         view.layer?.backgroundColor = Self.nsColor(theme.terminalBackground).cgColor
-        topBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        headerBar.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        headerBottomBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        modeSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
+        headerGlassView.applyChromeTheme(theme)
+        let separator = Self.nsColor(theme.gutterSeparator).withAlphaComponent(0.5).cgColor
+        headerBottomBorder.layer?.backgroundColor = separator
+        modeSeparator.layer?.backgroundColor = separator
 
         let buttonTint = Self.nsColor(theme.foreground)
         newSessionButton.contentTintColor = buttonTint
