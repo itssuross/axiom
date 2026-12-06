@@ -75,9 +75,17 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             }
         }
     }
-    public var diagnostics: [LSPDiagnostic] = [] {
+    public var diagnostics: [LSPDiagnostic] {
+        get { diagnosticIndex.diagnostics }
+        set {
+            if diagnostics != newValue {
+                diagnosticIndex = newValue.isEmpty ? .empty : LSPDiagnosticIndex(newValue)
+            }
+        }
+    }
+    package var diagnosticIndex: LSPDiagnosticIndex = .empty {
         didSet {
-            if oldValue != diagnostics {
+            if oldValue !== diagnosticIndex {
                 requestRender()
             }
         }
@@ -594,7 +602,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             theme: controller.theme,
             cursorVisible: cursorVisible,
             syntaxTokens: syntaxTokens,
-            diagnostics: diagnostics,
+            diagnosticIndex: diagnosticIndex,
             gitLineStatuses: gitLineStatuses,
             searchMatchRanges: searchMatchRanges,
             activeSearchMatchRange: activeSearchMatchRange,
@@ -806,8 +814,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public func diagnostics(onLine line: Int) -> [LSPDiagnostic] {
-        diagnostics
-            .filter { $0.range.start.line == line }
+        diagnosticIndex.starting(on: line)
             .sorted { lhs, rhs in
                 let lhsRank = (lhs.severity ?? .warning).rawValue
                 let rhsRank = (rhs.severity ?? .warning).rawValue
@@ -822,7 +829,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         guard controller.config.showInlineDiagnostics else { return nil }
         let rope = controller.document.rope
         guard (0..<rope.lineCount).contains(line) else { return nil }
-        let lineDiagnostics = diagnostics(onLine: line)
+        let lineDiagnostics = diagnosticIndex.starting(on: line)
         guard !lineDiagnostics.isEmpty else { return nil }
 
         let lineText = rope.line(at: line)
