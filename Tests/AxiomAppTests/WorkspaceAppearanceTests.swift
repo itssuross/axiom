@@ -164,12 +164,11 @@ final class WorkspaceAppearanceTests: XCTestCase {
         defer { editorWindow.close() }
 
         var editorAttempts = 0
-        editor.nextDrawableProvider = { layer in
+        editor.nextDrawableProvider = { drawable in
             editorAttempts += 1
-            return editorAttempts <= 2 ? nil : layer.nextDrawable()
+            return editorAttempts <= 2 ? nil : drawable
         }
         editor.layout()
-        XCTAssertGreaterThanOrEqual(editorAttempts, 1)
         XCTAssertTrue(editor.hasPendingRender)
         try await waitUntil { editorAttempts >= 3 && !editor.hasPendingRender }
 
@@ -182,12 +181,11 @@ final class WorkspaceAppearanceTests: XCTestCase {
         defer { terminalWindow.close() }
 
         var terminalAttempts = 0
-        terminal.nextDrawableProvider = { layer in
+        terminal.nextDrawableProvider = { drawable in
             terminalAttempts += 1
-            return terminalAttempts <= 2 ? nil : layer.nextDrawable()
+            return terminalAttempts <= 2 ? nil : drawable
         }
         terminal.layout()
-        XCTAssertGreaterThanOrEqual(terminalAttempts, 1)
         XCTAssertTrue(terminal.hasPendingRender)
         try await waitUntil { terminalAttempts >= 3 && !terminal.hasPendingRender }
     }
