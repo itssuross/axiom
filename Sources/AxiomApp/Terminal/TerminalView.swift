@@ -71,6 +71,11 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     internal var hasPendingRender: Bool { needsRender || retryRenderTask != nil }
     internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
+    internal private(set) var renderedFrameCount: Int = 0
+
+    private var canRender: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
+    }
 
     public init(
         theme: EditorTheme = .axiomDark,
@@ -109,6 +114,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         metalLayer.framebufferOnly = true
         metalLayer.isOpaque = true
         metalLayer.displaySyncEnabled = true
+        metalLayer.allowsNextDrawableTimeout = false
         metalLayer.contentsScale = window?.backingScaleFactor ?? 2.0
         return metalLayer
     }
@@ -151,10 +157,9 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         else {
             return
         }
-        let snapshot = session.snapshot(scrollbackOffset: 0)
         let encoded = TerminalKeyEncoder.encodePaste(
             text,
-            bracketedPasteEnabled: snapshot.bracketedPasteEnabled
+            bracketedPasteEnabled: session.bracketedPasteEnabled
         )
         sendInput(encoded, to: session)
     }
@@ -222,10 +227,29 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     public func requestRender() {
-        guard !needsRender else { return }
+        let wasPending = needsRender
         needsRender = true
+        guard !wasPending, canRender else { return }
         Task { @MainActor [weak self] in
             self?.renderIfNeeded()
+        }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        cancelRenderRetry()
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        guard canRender else { return }
+        syncSessionSize()
+        if needsRender {
+            Task { @MainActor [weak self] in
+                self?.renderIfNeeded()
+            }
+        } else {
+            requestRender()
         }
     }
 
@@ -241,7 +265,13 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         guard window != nil else { return }
         syncBackingScale()
         syncSessionSize()
-        requestRender()
+        if needsRender && canRender {
+            Task { @MainActor [weak self] in
+                self?.renderIfNeeded()
+            }
+        } else {
+            requestRender()
+        }
     }
 
     public override func viewDidChangeBackingProperties() {
@@ -488,10 +518,9 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
 
     private func renderNow() {
         cancelRenderRetry()
-        guard let renderer,
-              let metalLayer,
-              bounds.width > 0,
-              bounds.height > 0
+        guard canRender,
+              let renderer,
+              let metalLayer
         else {
             return
         }
@@ -540,6 +569,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
             nextDrawable: nextDrawableProvider
         )
         if rendered {
+            renderedFrameCount += 1
             needsRender = false
         } else {
             needsRender = true
@@ -548,9 +578,11 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     private func scheduleRenderRetry() {
-        guard retryRenderTask == nil, window != nil else { return }
+        guard retryRenderTask == nil, canRender else { return }
+        let fps = max(60, window?.screen?.maximumFramesPerSecond ?? 60)
+        let retryIntervalMilliseconds = max(4, 1_000 / fps)
         retryRenderTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(16))
+            try? await Task.sleep(for: .milliseconds(retryIntervalMilliseconds))
             guard let self, !Task.isCancelled else { return }
             self.retryRenderTask = nil
             self.renderIfNeeded()
