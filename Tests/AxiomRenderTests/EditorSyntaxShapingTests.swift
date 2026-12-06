@@ -87,4 +87,43 @@ final class EditorSyntaxShapingTests: XCTestCase {
             cached.entry.uvMax * Float(grownTextureWidth)
         )
     }
+
+    func testLigatureWordsStayUnstretchedAlignedToCaretGridAndReuseClusterCache() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "Menlo", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 640, height: 120), metrics: metrics, showLineNumbers: false
+        )
+        let document = TextDocument(text: "file")
+        let regular = FrameInstanceBuilder.build(
+            document: document, viewport: viewport, theme: .axiomDark, atlas: atlas, fontLigatures: false
+        )
+        let shaped = FrameInstanceBuilder.build(
+            document: document, viewport: viewport, theme: .axiomDark, atlas: atlas, fontLigatures: true
+        )
+
+        XCTAssertEqual(regular.textGlyphCount, 4)
+        XCTAssertEqual(shaped.textGlyphCount, 3)
+
+        let fiLigature = try XCTUnwrap(atlas.shapedGlyph(for: GlyphKey(text: "fi")))
+        let expectedWidth = Float(CGFloat(fiLigature.entry.pixelWidth) / metrics.backingScaleFactor)
+        XCTAssertEqual(shaped.glyphs[0].size.x, expectedWidth, accuracy: 0.001)
+        XCTAssertEqual(shaped.glyphs[1].origin, regular.glyphs[2].origin)
+        XCTAssertEqual(shaped.glyphs[1].size, regular.glyphs[2].size)
+        XCTAssertEqual(shaped.glyphs[2].origin, regular.glyphs[3].origin)
+        XCTAssertEqual(shaped.glyphs[2].size, regular.glyphs[3].size)
+
+        let wordsDoc = TextDocument(text: "filter_flags definition")
+        let wordsRegular = FrameInstanceBuilder.build(
+            document: wordsDoc, viewport: viewport, theme: .axiomDark, atlas: atlas, fontLigatures: false
+        )
+        let countBeforeShaping = atlas.cachedGlyphCount
+        let wordsShaped = FrameInstanceBuilder.build(
+            document: wordsDoc, viewport: viewport, theme: .axiomDark, atlas: atlas, fontLigatures: true
+        )
+        XCTAssertEqual(atlas.cachedGlyphCount, countBeforeShaping + 1)
+        XCTAssertEqual(wordsShaped.textGlyphCount, wordsRegular.textGlyphCount - 3)
+        XCTAssertEqual(wordsShaped.glyphs.last?.origin, wordsRegular.glyphs.last?.origin)
+    }
 }
