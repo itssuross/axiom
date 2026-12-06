@@ -96,6 +96,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public var onRequestCompletion: (() -> Void)?
     public var onRequestHover: (() -> Void)?
     public var onRequestDefinition: (() -> Void)?
+    public var onInspectLineDiagnostics: ((Int) -> Void)?
     public var onKeyEventInterceptor: ((NSEvent) -> Bool)?
 
     private let verticalScroller = EditorScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
@@ -572,6 +573,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             bracketMatch: bracketMatch,
             fontLigatures: controller.config.fontLigatures,
             syntaxFontStyles: controller.config.syntaxFontStyles,
+            showInlineDiagnostics: controller.config.showInlineDiagnostics,
             to: drawable
         )
     }
@@ -747,7 +749,54 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
         if event.modifierFlags.contains(.command) && event.clickCount == 1 {
             onRequestDefinition?()
+        } else if event.clickCount == 1,
+                  !event.modifierFlags.contains(.option),
+                  !event.modifierFlags.contains(.shift),
+                  let rect = inlineDiagnosticRect(forLine: textPoint.line),
+                  rect.contains(convert(event.locationInWindow, from: nil))
+        {
+            onInspectLineDiagnostics?(textPoint.line)
         }
+    }
+
+    public func diagnostics(onLine line: Int) -> [LSPDiagnostic] {
+        diagnostics
+            .filter { $0.range.start.line == line }
+            .sorted { lhs, rhs in
+                let lhsRank = (lhs.severity ?? .warning).rawValue
+                let rhsRank = (rhs.severity ?? .warning).rawValue
+                if lhsRank != rhsRank {
+                    return lhsRank < rhsRank
+                }
+                return lhs.range.start.character < rhs.range.start.character
+            }
+    }
+
+    public func inlineDiagnosticRect(forLine line: Int) -> NSRect? {
+        guard controller.config.showInlineDiagnostics else { return nil }
+        let rope = controller.document.rope
+        guard (0..<rope.lineCount).contains(line) else { return nil }
+        let lineDiagnostics = diagnostics(onLine: line)
+        guard !lineDiagnostics.isEmpty else { return nil }
+
+        let lineText = rope.line(at: line)
+        let lineColumns = viewport.visualColumn(in: lineText, tabWidth: controller.document.tabWidth)
+        let startCol = lineColumns + 2
+        let textOriginX = viewport.textAreaOriginX(lineCount: rope.lineCount)
+        let cellWidth = viewport.metrics.cellWidthPoints
+        let lineHeight = viewport.metrics.lineHeightPoints
+        let startX = textOriginX + CGFloat(startCol) * cellWidth - viewport.scrollOffset.x
+        let rightLimit = max(viewport.gutterWidth(lineCount: rope.lineCount), viewport.viewportSize.width - cellWidth)
+        let availableWidth = rightLimit - max(startX, viewport.gutterWidth(lineCount: rope.lineCount))
+        let maxColumns = Int(floor(availableWidth / max(1.0, cellWidth)))
+        guard let summary = FrameInstanceBuilder.inlineDiagnosticSummary(for: lineDiagnostics, maxColumns: maxColumns) else {
+            return nil
+        }
+
+        let topY = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+        let width = CGFloat(summary.text.count) * cellWidth + cellWidth * 0.8
+        let viewY = bounds.height - topY - lineHeight
+        return NSRect(x: startX - cellWidth * 0.4, y: viewY, width: width, height: lineHeight)
     }
 
     public override func mouseDragged(with event: NSEvent) {
