@@ -41,6 +41,7 @@ public final class MetalEditorRenderer {
         let scrollOffsetY: Float
         let viewportSize: CGSize
         let atlasGeneration: UInt64
+        let theme: EditorTheme
         let caretQuads: [QuadInstance]
     }
 
@@ -49,6 +50,11 @@ public final class MetalEditorRenderer {
     public var canRenderCursorBlinkOnly: Bool {
         guard let cached = cachedStaticFrame else { return false }
         return cached.atlasGeneration == atlas.atlasGeneration
+    }
+
+    public func canRenderCursorBlinkOnly(for theme: EditorTheme) -> Bool {
+        guard let cached = cachedStaticFrame else { return false }
+        return cached.atlasGeneration == atlas.atlasGeneration && cached.theme == theme
     }
 
     public private(set) var lastUploadedByteCount: Int = 0
@@ -183,6 +189,7 @@ public final class MetalEditorRenderer {
         guard let cached = cachedStaticFrame,
               cached.atlasGeneration == atlas.atlasGeneration,
               cached.viewportSize == viewportSize,
+              cached.theme == theme,
               let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return false
@@ -327,7 +334,8 @@ public final class MetalEditorRenderer {
     ) -> MTLTexture? {
         guard let cached = cachedStaticFrame,
               cached.atlasGeneration == atlas.atlasGeneration,
-              cached.viewportSize == viewport.viewportSize
+              cached.viewportSize == viewport.viewportSize,
+              cached.theme == theme
         else {
             return nil
         }
@@ -442,6 +450,7 @@ public final class MetalEditorRenderer {
             scrollOffsetY: frames.scrollOffsetY,
             viewportSize: viewportSize,
             atlasGeneration: atlas.atlasGeneration,
+            theme: theme,
             caretQuads: caretQuadsScratch
         )
 
