@@ -35,6 +35,15 @@ public struct ProjectSearcher: Sendable {
         in index: ProjectIndex,
         maxFileBytes: Int = 16 * 1024 * 1024
     ) throws -> ProjectSearchReport {
+        try search(query: query, in: index, maxFileBytes: maxFileBytes, perform: DispatchQueue.concurrentPerform)
+    }
+
+    static func search(
+        query: ProjectSearchQuery,
+        in index: ProjectIndex,
+        maxFileBytes: Int = MappedFileScanner.defaultMaxFileBytes,
+        perform: (Int, @Sendable (Int) -> Void) -> Void
+    ) throws -> ProjectSearchReport {
         guard !query.pattern.isEmpty else {
             throw ProjectSearchError.emptyPattern
         }
@@ -63,7 +72,7 @@ public struct ProjectSearcher: Sendable {
 
         let state = Mutex(SearchAccumulator(fileCount: files.count))
 
-        DispatchQueue.concurrentPerform(iterations: files.count) { idx in
+        perform(files.count) { idx in
             let shouldSkip = state.withLock { acc -> Bool in
                 if acc.totalMatches >= query.maxTotalMatches {
                     acc.isTruncated = true
