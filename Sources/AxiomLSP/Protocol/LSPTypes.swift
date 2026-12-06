@@ -238,6 +238,23 @@ public struct LSPCompletionOptions: Sendable, Equatable, Codable {
 
 public struct LSPServerCapabilities: Sendable, Equatable, Codable {
     public let textDocumentSync: LSPTextDocumentSyncKind?
+    private let syncOptions: TextDocumentSyncOptions?
+
+    var synchronizesOpenClose: Bool {
+        syncOptions?.openClose ?? (syncOptions == nil && textDocumentSync != nil)
+    }
+
+    var synchronizesSave: Bool {
+        switch syncOptions?.save {
+        case .bool(true), .object: true
+        default: false
+        }
+    }
+
+    var includesTextOnSave: Bool {
+        syncOptions?.save?["includeText"] == .bool(true)
+    }
+
     public let completionProvider: LSPCompletionOptions?
     public let hoverProvider: Bool
     public let definitionProvider: Bool
@@ -249,6 +266,7 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         definitionProvider: Bool = false
     ) {
         self.textDocumentSync = textDocumentSync
+        self.syncOptions = nil
         self.completionProvider = completionProvider
         self.hoverProvider = hoverProvider
         self.definitionProvider = definitionProvider
@@ -261,20 +279,18 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
         case definitionProvider
     }
 
-    private struct TextDocumentSyncOptions: Decodable {
+    private struct TextDocumentSyncOptions: Sendable, Equatable, Codable {
+        let openClose: Bool?
         let change: LSPTextDocumentSyncKind?
+        let save: JSONValue?
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        if let syncKind = try? container.decode(LSPTextDocumentSyncKind.self, forKey: .textDocumentSync) {
-            self.textDocumentSync = syncKind
-        } else if let options = try? container.decode(TextDocumentSyncOptions.self, forKey: .textDocumentSync) {
-            self.textDocumentSync = options.change
-        } else {
-            self.textDocumentSync = nil
-        }
+        self.syncOptions = try? container.decode(TextDocumentSyncOptions.self, forKey: .textDocumentSync)
+        self.textDocumentSync = syncOptions?.change
+            ?? (try? container.decode(LSPTextDocumentSyncKind.self, forKey: .textDocumentSync))
 
         self.completionProvider = try container.decodeIfPresent(
             LSPCompletionOptions.self,
@@ -286,7 +302,11 @@ public struct LSPServerCapabilities: Sendable, Equatable, Codable {
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(textDocumentSync, forKey: .textDocumentSync)
+        if let syncOptions {
+            try container.encode(syncOptions, forKey: .textDocumentSync)
+        } else {
+            try container.encodeIfPresent(textDocumentSync, forKey: .textDocumentSync)
+        }
         try container.encodeIfPresent(completionProvider, forKey: .completionProvider)
         try container.encode(hoverProvider, forKey: .hoverProvider)
         try container.encode(definitionProvider, forKey: .definitionProvider)
