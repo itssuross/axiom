@@ -5,6 +5,7 @@ import Foundation
 public actor LSPWorkspaceManager {
     private struct OpenDocumentState: Sendable {
         let language: SyntaxLanguage
+        let openingVersion: Int
         var version: Int
         var text: String
     }
@@ -18,6 +19,7 @@ public actor LSPWorkspaceManager {
     private var startingClients: [SyntaxLanguage: Task<LSPClient?, Never>] = [:]
     private var restartCounts: [SyntaxLanguage: Int] = [:]
     private var openDocuments: [String: OpenDocumentState] = [:]
+    private var closedDocumentVersions: [String: Int] = [:]
     private var diagnosticsByURI: [String: [LSPDiagnostic]] = [:]
     private var diagnosticsUpdateHandler: (@Sendable (String, [LSPDiagnostic]) -> Void)?
     private var isShuttingDown = false
@@ -38,12 +40,14 @@ public actor LSPWorkspaceManager {
 
     public func documentOpened(url: URL, language: SyntaxLanguage, text: String) async {
         let uri = LSPURI.fromFileURL(url)
-        openDocuments[uri] = OpenDocumentState(language: language, version: 1, text: text)
+        let version = (openDocuments[uri]?.version ?? closedDocumentVersions.removeValue(forKey: uri) ?? 0) + 1
+        openDocuments[uri] = OpenDocumentState(language: language, openingVersion: version, version: version, text: text)
+        diagnosticsByURI.removeValue(forKey: uri)
 
         guard let client = await ensureClient(for: language) else {
             return
         }
-        guard let currentDoc = openDocuments[uri], currentDoc.language == language else {
+        guard let currentDoc = openDocuments[uri], currentDoc.openingVersion == version else {
             return
         }
         try? await client.didOpen(
@@ -75,6 +79,9 @@ public actor LSPWorkspaceManager {
     public func documentClosed(url: URL) async {
         let uri = LSPURI.fromFileURL(url)
         let removedDoc = openDocuments.removeValue(forKey: uri)
+        if let removedDoc {
+            closedDocumentVersions[uri] = removedDoc.version
+        }
         diagnosticsByURI.removeValue(forKey: uri)
         diagnosticsUpdateHandler?(uri, [])
 
@@ -291,6 +298,7 @@ public actor LSPWorkspaceManager {
         }
 
         openDocuments.removeAll()
+        closedDocumentVersions.removeAll()
         diagnosticsByURI.removeAll()
         restartCounts.removeAll()
 
@@ -329,10 +337,10 @@ public actor LSPWorkspaceManager {
         let startTask = Task<LSPClient?, Never> { [weak self] in
             guard let self else { return nil }
             let client = LSPClient(spec: spec)
-            await client.setDiagnosticsHandler { [weak self] params in
-                guard let self else { return }
+            await client.setDiagnosticsHandler { [weak self, weak client] params in
+                guard let self, let client else { return }
                 Task {
-                    await self.handleDiagnostics(params)
+                    await self.handleDiagnostics(params, from: client, language: language)
                 }
             }
             await client.setTerminationHandler { [weak self, weak client] _ in
@@ -393,14 +401,11 @@ public actor LSPWorkspaceManager {
         startingClients.removeValue(forKey: language)
     }
 
-    private func handleDiagnostics(_ params: PublishDiagnosticsParams) {
+    private func handleDiagnostics(_ params: PublishDiagnosticsParams, from client: LSPClient, language: SyntaxLanguage) {
         let uri = LSPURI.normalize(params.uri)
-        if let publishedVersion = params.version,
-           let openDoc = openDocuments[uri],
-           publishedVersion < openDoc.version
-        {
-            return
-        }
+        guard clients[language] === client, let openDoc = openDocuments[uri], openDoc.language == language,
+              params.version == nil || params.version == openDoc.version
+        else { return }
         diagnosticsByURI[uri] = params.diagnostics
         diagnosticsUpdateHandler?(uri, params.diagnostics)
     }
