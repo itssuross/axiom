@@ -66,6 +66,10 @@ public final class GlyphAtlas {
     private var deferredUploadDepth: Int = 0
     internal private(set) var gpuBlitCopyCount: Int = 0
     internal private(set) var gpuBlitUploadCount: Int = 0
+    internal private(set) var atlasGeneration: UInt64 = 0
+    internal private(set) var growthGeneration: UInt64 = 0
+    internal private(set) var lastGrownPage: Int = 0
+    internal private(set) var lastGrowthUVScale: SIMD2<Float> = SIMD2<Float>(1, 1)
     internal var pendingOperationCount: Int { pendingOperations.count }
 
     public private(set) var metrics: FontMetrics
@@ -247,6 +251,7 @@ public final class GlyphAtlas {
         cache.removeAll(keepingCapacity: true)
         shapedClusterCache.removeAll(keepingCapacity: true)
         unshapedKeys.removeAll(keepingCapacity: true)
+        atlasGeneration &+= 1
         resetShelf()
     }
 
@@ -657,6 +662,10 @@ public final class GlyphAtlas {
         }
 
         textures[textures.count - 1] = newTexture
+        lastGrownPage = textures.count - 1
+        lastGrowthUVScale = uvScale
+        growthGeneration &+= 1
+        atlasGeneration &+= 1
     }
 
     private static func makeTexture(device: MTLDevice, dimension: Int) -> MTLTexture {
