@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import AxiomFS
 import AxiomLSP
 import AxiomRender
 import XCTest
@@ -92,6 +93,78 @@ final class PatchReleaseOverlayTests: XCTestCase {
         XCTAssertTrue(allViews(in: hoverView).allSatisfy { !($0 is NSGlassEffectView) })
         hover.dismiss()
         XCTAssertFalse(hover.isShown)
+    }
+
+    func testRemainingGlassOverlaysAndSidebarsUseAdaptiveSecondaryLabelColor() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "axiom-contrast-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "src"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sampleFile = root.appending(path: "src/main.swift")
+        try "let value = 42\n".write(to: sampleFile, atomically: true, encoding: .utf8)
+        let projectIndex = try DirectoryScanner.scan(rootURL: root)
+
+        let quickOpen = QuickOpenPanelController()
+        let completion = CompletionPopupController()
+        let findBar = FindReplaceBarView(frame: NSRect(x: 0, y: 0, width: 480, height: 44))
+        let searchSidebar = ProjectSearchSidebarViewController()
+        _ = searchSidebar.view
+        let sourceControl = SourceControlViewController()
+        _ = sourceControl.view
+        let fileTree = FileTreeSidebarViewController()
+        _ = fileTree.view
+        fileTree.reload(projectIndex: projectIndex, gitStatus: nil, theme: .axiomDark)
+
+        for theme in [EditorTheme.axiomDark, .axiomLight] {
+            quickOpen.present(relativeTo: nil, projectIndex: projectIndex, theme: theme)
+            defer { quickOpen.close() }
+            let quickOpenContent = try XCTUnwrap(quickOpen.window?.contentView)
+            let quickOpenTable = try XCTUnwrap(allViews(in: quickOpenContent).compactMap { $0 as? NSTableView }.first)
+            let quickOpenRow = try XCTUnwrap(quickOpen.tableView(quickOpenTable, viewFor: nil, row: 0))
+            let pathLabel = try XCTUnwrap(quickOpenRow.viewWithTag(2) as? NSTextField)
+            XCTAssertEqual(pathLabel.textColor, .secondaryLabelColor)
+
+            completion.present(
+                items: [LSPCompletionItem(label: "value", detail: "Int")],
+                prefix: "",
+                caretScreenRect: NSRect(x: 100, y: 100, width: 2, height: 18),
+                parentWindow: nil,
+                theme: theme
+            )
+            defer { completion.dismiss() }
+            let completionContent = try XCTUnwrap(completion.window?.contentView)
+            let completionTable = try XCTUnwrap(allViews(in: completionContent).compactMap { $0 as? NSTableView }.first)
+            let completionRow = try XCTUnwrap(completion.tableView(completionTable, viewFor: nil, row: 0))
+            let detailLabel = try XCTUnwrap(completionRow.viewWithTag(2) as? NSTextField)
+            XCTAssertEqual(detailLabel.textColor, .secondaryLabelColor)
+
+            findBar.focusSearchField(prefill: "missing", expandReplace: false)
+            findBar.update(matchIndex: nil, totalMatches: 0, isInvalidRegex: false, theme: theme)
+            let statusLabel = try XCTUnwrap(labels(in: findBar).first { $0.stringValue == "No results" })
+            XCTAssertEqual(statusLabel.textColor, .secondaryLabelColor)
+
+            searchSidebar.update(projectIndex: projectIndex, theme: theme)
+            XCTAssertTrue(labels(in: searchSidebar.view).contains { $0.textColor == .secondaryLabelColor })
+
+            sourceControl.update(repositoryRoot: root, theme: theme)
+            let diffHeader = try XCTUnwrap(labels(in: sourceControl.view).first { $0.stringValue.contains("Diff") || $0.stringValue.contains("Select a file") })
+            XCTAssertEqual(diffHeader.textColor, .secondaryLabelColor)
+
+            fileTree.reload(projectIndex: projectIndex, gitStatus: nil, theme: theme)
+            let fileOutline = try XCTUnwrap(allViews(in: fileTree.view).compactMap { $0 as? NSOutlineView }.first)
+            if fileOutline.numberOfRows > 0 {
+                let firstItem = fileOutline.item(atRow: 0)
+                if let item = firstItem, fileOutline.isExpandable(item) {
+                    fileOutline.expandItem(item)
+                }
+                for row in 0..<fileOutline.numberOfRows {
+                    if let item = fileOutline.item(atRow: row), !fileOutline.isExpandable(item),
+                       let cell = fileTree.outlineView(fileOutline, viewFor: nil, item: item) as? NSTableCellView
+                    {
+                        XCTAssertEqual(cell.imageView?.contentTintColor, .secondaryLabelColor)
+                    }
+                }
+            }
+        }
     }
 
     func testDismissedPopoversLeaveTheOtherSplitPaneFocused() throws {
