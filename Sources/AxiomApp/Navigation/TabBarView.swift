@@ -9,8 +9,31 @@ public final class TabBarView: NSView {
     public var onCloseTab: ((Int) -> Void)?
     public var onCloseOtherTabs: ((Int) -> Void)?
     public var onCloseTabsToRight: ((Int) -> Void)?
+    public var onMoveTab: ((Int, Int) -> Void)?
 
-    private let scrollView = NSScrollView()
+    private final class TabScrollView: NSScrollView {
+        override func scrollWheel(with event: NSEvent) {
+            let delta = event.scrollingDeltaX == 0 ? event.scrollingDeltaY : event.scrollingDeltaX
+            scrollHorizontally(by: -delta * (event.hasPreciseScrollingDeltas ? 1 : 16))
+        }
+
+        func scrollHorizontally(by amount: CGFloat) {
+            let clip = contentView
+            let maximum = max(0, (documentView?.frame.width ?? 0) - clip.bounds.width)
+            let x = min(max(clip.bounds.minX + amount, 0), maximum)
+            clip.scroll(to: NSPoint(x: x, y: 0))
+            reflectScrolledClipView(clip)
+        }
+    }
+
+    private let scrollView = TabScrollView()
+    private let clipContainer = NSView()
+    private let dropIndicator = NSView()
+    private weak var activeTab: EditorController?
+    private weak var activeItem: TabItemView?
+    private var pendingReveal = false
+    private var previousClipWidth: CGFloat = 0
+    private var dropIndex: Int?
     private let stackView = NSStackView()
     private let focusIndicatorBar = NSView()
     private let bottomBorder = NSView()
@@ -18,6 +41,10 @@ public final class TabBarView: NSView {
     private final class TabItemView: NSView {
         private let index: Int
         private let onSelect: (Int) -> Void
+        private let onDrag: (Int, NSPoint) -> Void
+        private let onDrop: (Int) -> Void
+        private var dragOrigin: NSPoint?
+        private var isDragging = false
         private let onClose: (Int) -> Void
         private let onCloseOthers: (Int) -> Void
         private let onCloseToRight: (Int) -> Void
@@ -37,6 +64,8 @@ public final class TabBarView: NSView {
             isActive: Bool,
             theme: EditorTheme,
             onSelect: @escaping (Int) -> Void,
+            onDrag: @escaping (Int, NSPoint) -> Void,
+            onDrop: @escaping (Int) -> Void,
             onClose: @escaping (Int) -> Void,
             onCloseOthers: @escaping (Int) -> Void,
             onCloseToRight: @escaping (Int) -> Void
@@ -45,6 +74,8 @@ public final class TabBarView: NSView {
             self.tab = tab
             self.tabCount = tabCount
             self.onSelect = onSelect
+            self.onDrag = onDrag
+            self.onDrop = onDrop
             self.onClose = onClose
             self.onCloseOthers = onCloseOthers
             self.onCloseToRight = onCloseToRight
@@ -127,13 +158,35 @@ public final class TabBarView: NSView {
             fatalError("init(coder:) is not supported")
         }
 
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let hit = super.hitTest(point) else { return nil }
+            return hit === closeButton || hit.isDescendant(of: closeButton) ? hit : self
+        }
+
         override func mouseDown(with event: NSEvent) {
-            let location = convert(event.locationInWindow, from: nil)
-            if closeButton.frame.contains(location) {
-                super.mouseDown(with: event)
-                return
+            dragOrigin = event.locationInWindow
+            isDragging = false
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let dragOrigin else { return }
+            if abs(event.locationInWindow.x - dragOrigin.x) >= 4 {
+                isDragging = true
             }
-            onSelect(index)
+            if isDragging {
+                onDrag(index, event.locationInWindow)
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard dragOrigin != nil else { return }
+            dragOrigin = nil
+            if isDragging {
+                isDragging = false
+                onDrop(index)
+            } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
+                onSelect(index)
+            }
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -206,9 +259,10 @@ public final class TabBarView: NSView {
         stackView.spacing = 0
         stackView.translatesAutoresizingMaskIntoConstraints = false
 
-        let clipContainer = NSView()
-        clipContainer.translatesAutoresizingMaskIntoConstraints = false
         clipContainer.addSubview(stackView)
+        dropIndicator.wantsLayer = true
+        dropIndicator.isHidden = true
+        clipContainer.addSubview(dropIndicator)
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.borderType = .noBorder
@@ -240,14 +294,7 @@ public final class TabBarView: NSView {
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomBorder.topAnchor),
 
-            clipContainer.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-            clipContainer.bottomAnchor.constraint(equalTo: scrollView.contentView.bottomAnchor),
-            clipContainer.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
-            clipContainer.heightAnchor.constraint(equalTo: scrollView.heightAnchor),
-
-            stackView.topAnchor.constraint(equalTo: clipContainer.topAnchor),
             stackView.leadingAnchor.constraint(equalTo: clipContainer.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: clipContainer.trailingAnchor),
             stackView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor),
 
             bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -262,6 +309,55 @@ public final class TabBarView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
+    public override func layout() {
+        super.layout()
+        let clip = scrollView.contentView
+        let width = clip.bounds.width
+        let position = clip.bounds.minX
+        let size = NSSize(width: max(width, stackView.fittingSize.width), height: clip.bounds.height)
+        if clipContainer.frame.size != size {
+            clipContainer.setFrameSize(size)
+        }
+        clipContainer.layoutSubtreeIfNeeded()
+        scrollView.scrollHorizontally(by: position - clip.bounds.minX)
+        if pendingReveal || previousClipWidth != width {
+            pendingReveal = false
+            previousClipWidth = width
+            if let activeItem, width > 0 {
+                let frame = activeItem.convert(activeItem.bounds, to: clipContainer)
+                let visible = scrollView.documentVisibleRect
+                if frame.minX < visible.minX || frame.width >= visible.width {
+                    scrollView.scrollHorizontally(by: frame.minX - visible.minX)
+                } else if frame.maxX > visible.maxX {
+                    scrollView.scrollHorizontally(by: frame.maxX - visible.maxX)
+                }
+            }
+        }
+    }
+
+    private func updateDropTarget(from source: Int, at windowPoint: NSPoint) {
+        let pointInClip = scrollView.contentView.convert(windowPoint, from: nil)
+        let visible = scrollView.contentView.bounds
+        guard pointInClip.y >= visible.minY - 16, pointInClip.y <= visible.maxY + 16 else {
+            dropIndex = nil
+            dropIndicator.isHidden = true
+            return
+        }
+        if pointInClip.x < visible.minX + 20 {
+            scrollView.scrollHorizontally(by: -12)
+        } else if pointInClip.x > visible.maxX - 20 {
+            scrollView.scrollHorizontally(by: 12)
+        }
+        let x = stackView.convert(windowPoint, from: nil).x
+        let items = stackView.arrangedSubviews
+        let insertion = items.firstIndex { $0.frame.midX > x } ?? items.count
+        let destination = insertion > source ? insertion - 1 : insertion
+        dropIndex = destination
+        dropIndicator.isHidden = destination == source
+        let lineX = insertion < items.count ? items[insertion].frame.minX : (items.last?.frame.maxX ?? 0)
+        dropIndicator.frame = NSRect(x: max(0, lineX - 1), y: 3, width: 2, height: max(0, bounds.height - 7))
+    }
+
     public func update(
         tabs: [EditorController],
         activeIndex: Int,
@@ -273,6 +369,12 @@ public final class TabBarView: NSView {
         bottomBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
         focusIndicatorBar.layer?.backgroundColor = Self.nsColor(theme.cursor).cgColor
         focusIndicatorBar.isHidden = !(showPaneFocusIndicator && isPaneFocused)
+        dropIndicator.layer?.backgroundColor = Self.nsColor(theme.cursor).cgColor
+        dropIndicator.isHidden = true
+        dropIndex = nil
+        let selected = tabs.indices.contains(activeIndex) ? tabs[activeIndex] : nil
+        pendingReveal = pendingReveal || activeTab !== selected
+        activeTab = selected
 
         for view in stackView.arrangedSubviews {
             stackView.removeArrangedSubview(view)
@@ -289,6 +391,19 @@ public final class TabBarView: NSView {
                 onSelect: { [weak self] selected in
                     self?.onSelectTab?(selected)
                 },
+                onDrag: { [weak self] source, point in
+                    self?.updateDropTarget(from: source, at: point)
+                },
+                onDrop: { [weak self] source in
+                    guard let self else { return }
+                    defer {
+                        dropIndex = nil
+                        dropIndicator.isHidden = true
+                    }
+                    if let dropIndex, dropIndex != source {
+                        onMoveTab?(source, dropIndex)
+                    }
+                },
                 onClose: { [weak self] closed in
                     self?.onCloseTab?(closed)
                 },
@@ -300,7 +415,9 @@ public final class TabBarView: NSView {
                 }
             )
             stackView.addArrangedSubview(item)
+            if index == activeIndex { activeItem = item }
         }
+        needsLayout = true
     }
 
     private static func nsColor(_ color: RGBAColor) -> NSColor {
