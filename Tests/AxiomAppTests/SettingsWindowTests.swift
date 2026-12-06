@@ -234,4 +234,59 @@ final class SettingsWindowTests: XCTestCase {
         let diskConfig = try AxiomConfig.load(fromTOML: diskSource)
         XCTAssertEqual(diskConfig, AxiomConfig.default)
     }
+
+    func testMalformedConfigReloadPreservesValidConfigAndSessionThemeToggleDoesNotOverwriteDisk() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory(prefix: "axiom-malformed-config")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let configURL = configDir.appendingPathComponent("config.toml")
+        let keymapURL = configDir.appendingPathComponent("keymap.toml")
+
+        let initial = AxiomConfig(
+            fontFamily: "Menlo",
+            fontSize: 15.0,
+            showLineNumbers: true,
+            theme: "auto",
+            buildCommand: "swift build"
+        )
+        try initial.serializedTOML().write(to: configURL, atomically: true, encoding: .utf8)
+
+        let delegate = AppDelegate(
+            sessionStore: WorkspaceSessionStore(baseDirectoryURL: root.appendingPathComponent("sessions", isDirectory: true)),
+            configFileURL: configURL,
+            keymapFileURL: keymapURL
+        )
+        let windowController = delegate.openWindow(url: nil)
+        defer { windowController.window?.close() }
+        windowController.suppressWelcomeView = true
+
+        delegate.showSettings(nil)
+        let settings = try XCTUnwrap(delegate.settingsWindowController)
+        defer { settings.window?.close() }
+        XCTAssertEqual(settings.currentConfig, initial)
+
+        try "[appearance]\ntheme = \"auto\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try await Task.sleep(for: .milliseconds(250))
+
+        windowController.workspace.reloadConfiguration(configURL: configURL)
+        settings.reloadFromDisk()
+        XCTAssertEqual(windowController.workspace.config, initial)
+        XCTAssertEqual(settings.currentConfig, initial)
+
+        windowController.toggleTheme(nil)
+        XCTAssertEqual(settings.currentConfig.theme, "auto")
+
+        settings.showLineNumbersCheckbox.state = .off
+        triggerAction(of: settings.showLineNumbersCheckbox)
+
+        let saved = try AxiomConfig.load(fromTOML: String(contentsOf: configURL, encoding: .utf8))
+        XCTAssertEqual(saved.theme, "auto")
+        XCTAssertEqual(saved.fontFamily, "Menlo")
+        XCTAssertEqual(saved.fontSize, 15.0)
+        XCTAssertEqual(saved.buildCommand, "swift build")
+        XCTAssertFalse(saved.showLineNumbers)
+    }
 }
