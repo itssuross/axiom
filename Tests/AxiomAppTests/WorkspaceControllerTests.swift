@@ -158,6 +158,7 @@ final class WorkspaceControllerTests: XCTestCase {
         let workspace = WorkspaceController(config: .default)
         let firstCanFinish = DispatchSemaphore(value: 0)
         let skippedRuns = Atomic(false)
+        let cancelledFirstScan = Atomic(false)
         var published: [[String]] = []
         workspace.onWorkspaceChanged = { [weak workspace] in
             if let paths = workspace?.projectIndex?.allFiles.map(\.relativePath) {
@@ -165,15 +166,16 @@ final class WorkspaceControllerTests: XCTestCase {
             }
         }
 
-        workspace.scheduleDirectoryRefresh {
+        workspace.scheduleDirectoryRefresh { cancellation in
             _ = firstCanFinish.wait(timeout: .now() + .seconds(3))
+            cancelledFirstScan.store(cancellation.isCancelled, ordering: .relaxed)
             return older
         }
-        workspace.scheduleDirectoryRefresh {
+        workspace.scheduleDirectoryRefresh { _ in
             skippedRuns.store(true, ordering: .relaxed)
             return older
         }
-        workspace.scheduleDirectoryRefresh { newest }
+        workspace.scheduleDirectoryRefresh { _ in newest }
         firstCanFinish.signal()
 
         let deadline = ContinuousClock.now + .seconds(3)
@@ -181,6 +183,7 @@ final class WorkspaceControllerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
 
+        XCTAssertTrue(cancelledFirstScan.load(ordering: .relaxed))
         XCTAssertFalse(skippedRuns.load(ordering: .relaxed))
         XCTAssertEqual(published, [newest.allFiles.map(\.relativePath)])
         XCTAssertEqual(workspace.projectIndex, newest)
