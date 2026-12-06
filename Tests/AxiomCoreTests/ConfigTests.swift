@@ -445,4 +445,19 @@ final class ConfigTests: XCTestCase {
         XCTAssertThrowsError(try TOMLParser.parse("bad = '''a''''''"))
     }
 
+    func testShowInlineDiagnosticsConfigDefaultsAndRoundTrips() throws {
+        XCTAssertTrue(AxiomConfig.default.showInlineDiagnostics)
+
+        let disabled = try AxiomConfig.load(fromTOML: """
+        [editor]
+        show_inline_diagnostics = false
+        """)
+        XCTAssertFalse(disabled.showInlineDiagnostics)
+
+        let serialized = disabled.serializedTOML()
+        XCTAssertTrue(serialized.contains("show_inline_diagnostics = false"))
+        let reparsed = try AxiomConfig.load(fromTOML: serialized)
+        XCTAssertEqual(reparsed.showInlineDiagnostics, false)
+    }
+
 }
