@@ -33,6 +33,7 @@ public actor LSPWorkspaceManager {
     private var openDocuments: [String: OpenDocumentState] = [:]
     private var closedDocumentVersions: [String: Int] = [:]
     private var diagnosticsByURI: [String: LSPDiagnosticIndex] = [:]
+    private var clientInvalidationHandler: (@Sendable () -> Void)?
     private var diagnosticsUpdateHandler: (@Sendable (String, LSPDiagnosticIndex) -> Void)?
     private var documentSync: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var restartingClients: [SyntaxLanguage: Task<Void, Never>] = [:]
@@ -56,6 +57,10 @@ public actor LSPWorkspaceManager {
 
     package func setDiagnosticIndexUpdateHandler(_ handler: @escaping @Sendable (String, LSPDiagnosticIndex) -> Void) {
         diagnosticsUpdateHandler = handler
+    }
+
+    package func setClientInvalidationHandler(_ handler: @escaping @Sendable () -> Void) {
+        clientInvalidationHandler = handler
     }
 
     public func updateConfig(_ config: AxiomConfig) {
@@ -603,6 +608,7 @@ public actor LSPWorkspaceManager {
             return
         }
         clients.removeValue(forKey: language)
+        clientInvalidationHandler?()
         let clientID = ObjectIdentifier(terminatedClient)
         let pendingURIs = symbolRequests.compactMap { uri, request in request.key.client == clientID ? uri : nil }
         for uri in pendingURIs { cancelSymbolRequest(for: uri) }
