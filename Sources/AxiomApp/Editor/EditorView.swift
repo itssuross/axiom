@@ -127,18 +127,27 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     )?
 
     private var renderer: MetalEditorRenderer?
+    private var displayLinkPacer: MetalDisplayLinkPacer?
     private var highlighter = SyntaxHighlighter()
     private var defaultFontSize: Double
     private var cursorVisible: Bool = false
     private var blinkTimer: Timer?
     private var needsRender: Bool = false
-    private var retryRenderTask: Task<Void, Never>?
+    private var preferImmediatePresentation: Bool = false
 
     internal var isCursorVisible: Bool { cursorVisible }
     internal var isCursorBlinkActive: Bool { blinkTimer?.isValid == true }
-    internal var hasPendingRender: Bool { needsRender || retryRenderTask != nil }
+    internal var hasPendingRender: Bool { needsRender }
+    internal var isDisplayLinkPaused: Bool { displayLinkPacer?.isPaused ?? true }
+    internal var displayLinkTickCount: Int { displayLinkPacer?.tickCount ?? 0 }
+    internal var displayLinkFrameRateRange: CAFrameRateRange? { displayLinkPacer?.preferredFrameRateRange }
+    internal var displayLinkFrameLatency: Int? { displayLinkPacer?.preferredFrameLatency }
+    internal private(set) var renderedFrameCount: Int = 0
     internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
     private var isFocusedInWindow: Bool { window?.firstResponder === self }
+    private var canRender: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
+    }
 
     private var dragAnchorOffset: Int?
     private var isOptionDrag: Bool = false
@@ -186,7 +195,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     isolated deinit {
         stopBlinkTimer()
-        cancelRenderRetry()
+        displayLinkPacer?.invalidate()
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -200,6 +209,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         metalLayer.framebufferOnly = true
         metalLayer.isOpaque = true
         metalLayer.displaySyncEnabled = true
+        metalLayer.allowsNextDrawableTimeout = false
         metalLayer.contentsScale = window?.backingScaleFactor ?? 2.0
         return metalLayer
     }
@@ -208,10 +218,25 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         layer as? CAMetalLayer
     }
 
+    public override func viewDidHide() {
+        super.viewDidHide()
+        displayLinkPacer?.pause()
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        guard canRender else { return }
+        if needsRender {
+            ensureDisplayLink()?.requestFrame()
+        } else {
+            requestRender()
+        }
+    }
+
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             stopBlinkTimer()
-            cancelRenderRetry()
+            displayLinkPacer?.pause()
             cursorVisible = false
         }
         super.viewWillMove(toWindow: newWindow)
@@ -221,11 +246,13 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         super.viewDidMoveToWindow()
         guard window != nil else {
             stopBlinkTimer()
+            displayLinkPacer?.pause()
             cursorVisible = false
             return
         }
         syncBackingScaleAndMetrics()
         updateDrawableSize()
+        _ = ensureDisplayLink()
         resetCursorBlink()
         requestRender()
     }
@@ -240,7 +267,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public override func layout() {
         super.layout()
         updateDrawableSize()
-        renderNow()
+        updateScrollbars()
+        if canRender && (renderedFrameCount == 0 || nextDrawableProvider != nil) {
+            renderImmediate()
+        } else {
+            requestRender()
+        }
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -303,11 +335,19 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     public func requestRender() {
-        guard !needsRender else { return }
-        needsRender = true
-        Task { @MainActor [weak self] in
-            self?.renderIfNeeded()
+        requestRender(immediatePresentation: false)
+    }
+
+    private func requestRender(immediatePresentation: Bool) {
+        if immediatePresentation {
+            preferImmediatePresentation = true
         }
+        needsRender = true
+        guard canRender else {
+            displayLinkPacer?.pause()
+            return
+        }
+        ensureDisplayLink()?.requestFrame()
     }
 
     public func reveal(point: TextPoint, in rope: Rope) {
@@ -559,27 +599,63 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         )
     }
 
-    private func renderIfNeeded() {
-        guard needsRender else { return }
-        renderNow()
+    private func ensureDisplayLink() -> MetalDisplayLinkPacer? {
+        if let pacer = displayLinkPacer, !pacer.isInvalidated {
+            return pacer
+        }
+        guard let metalLayer else { return nil }
+        let pacer = MetalDisplayLinkPacer(metalLayer: metalLayer) { [weak self] update in
+            guard let self else { return true }
+            return self.handleDisplayLinkUpdate(update)
+        }
+        displayLinkPacer = pacer
+        return pacer
     }
 
-    private func renderNow() {
-        cancelRenderRetry()
+    private func handleDisplayLinkUpdate(_ update: CAMetalDisplayLink.Update) -> Bool {
+        guard needsRender, canRender, let metalLayer else {
+            return true
+        }
+        let drawable: CAMetalDrawable?
+        if let nextDrawableProvider {
+            drawable = nextDrawableProvider(metalLayer)
+        } else {
+            drawable = update.drawable
+        }
+        guard let drawable else {
+            needsRender = true
+            return false
+        }
+        let timestamp: CFTimeInterval? = preferImmediatePresentation ? nil : update.targetPresentationTimestamp
+        render(to: drawable, presentationTimestamp: timestamp)
+        return true
+    }
+
+    private func renderImmediate() {
         updateScrollbars()
-        guard bounds.width > 0, bounds.height > 0,
-            let renderer,
+        guard canRender,
             let metalLayer
         else {
+            displayLinkPacer?.pause()
             return
         }
         let acquiredDrawable = nextDrawableProvider != nil ? nextDrawableProvider?(metalLayer) : metalLayer.nextDrawable()
         guard let drawable = acquiredDrawable else {
             needsRender = true
-            scheduleRenderRetry()
+            ensureDisplayLink()?.requestFrame()
+            return
+        }
+        render(to: drawable, presentationTimestamp: nil)
+        displayLinkPacer?.pause()
+    }
+
+    private func render(to drawable: CAMetalDrawable, presentationTimestamp: CFTimeInterval?) {
+        updateScrollbars()
+        guard let renderer else {
             return
         }
         needsRender = false
+        preferImmediatePresentation = false
 
         let visibleRange = viewport.visibleLineRange(lineCount: controller.document.rope.lineCount)
         let syntaxTokens = highlighter.tokens(
@@ -610,23 +686,10 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             fontLigatures: controller.config.fontLigatures,
             syntaxFontStyles: controller.config.syntaxFontStyles,
             showInlineDiagnostics: controller.config.showInlineDiagnostics,
-            to: drawable
+            to: drawable,
+            presentationTimestamp: presentationTimestamp
         )
-    }
-
-    private func scheduleRenderRetry() {
-        guard retryRenderTask == nil, window != nil else { return }
-        retryRenderTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(16))
-            guard let self, !Task.isCancelled else { return }
-            self.retryRenderTask = nil
-            self.renderIfNeeded()
-        }
-    }
-
-    private func cancelRenderRetry() {
-        retryRenderTask?.cancel()
-        retryRenderTask = nil
+        renderedFrameCount += 1
     }
 
     private func startBlinkTimer() {
@@ -1158,7 +1221,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 onTextEdited?()
             }
             onSelectionChanged?()
-            requestRender()
+            requestRender(immediatePresentation: didMutateDocument)
         } else {
             super.doCommand(by: selector)
         }
@@ -1184,7 +1247,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 ensurePrimaryCaretVisible()
                 resetCursorBlink()
                 onSelectionChanged?()
-                requestRender()
+                requestRender(immediatePresentation: true)
                 return
             }
             if tryAutoCloseOpeningDelimiter(typedChar, timestampNanoseconds: now) {
@@ -1193,7 +1256,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
                 controller.notifyStateChanged()
                 onTextEdited?()
                 onSelectionChanged?()
-                requestRender()
+                requestRender(immediatePresentation: true)
                 return
             }
         }
@@ -1204,7 +1267,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
         controller.notifyStateChanged()
         onTextEdited?()
         onSelectionChanged?()
-        requestRender()
+        requestRender(immediatePresentation: true)
 
         if text == "." {
             onRequestCompletion?()
