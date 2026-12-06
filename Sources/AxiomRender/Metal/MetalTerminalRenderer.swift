@@ -87,6 +87,7 @@ public final class MetalTerminalRenderer {
         return (columns: max(2, cols), rows: max(1, rows))
     }
 
+    @discardableResult
     public func render(
         snapshot: TerminalSnapshot,
         scrollbackOffset: Int = 0,
@@ -95,8 +96,9 @@ public final class MetalTerminalRenderer {
         backingScaleFactor: CGFloat,
         showCursor: Bool = true,
         selection: TerminalSelectionRange? = nil,
-        in layer: CAMetalLayer
-    ) {
+        in layer: CAMetalLayer,
+        nextDrawable: ((CAMetalLayer) -> CAMetalDrawable?)? = nil
+    ) -> Bool {
         let clampedScale = max(1.0, backingScaleFactor)
         syncBackingScaleFactor(clampedScale)
 
@@ -117,10 +119,11 @@ public final class MetalTerminalRenderer {
             layer.drawableSize = drawableSize
         }
 
-        guard let drawable = layer.nextDrawable(),
+        let acquiredDrawable = nextDrawable != nil ? nextDrawable?(layer) : layer.nextDrawable()
+        guard let drawable = acquiredDrawable,
             let commandBuffer = commandQueue.makeCommandBuffer()
         else {
-            return
+            return false
         }
 
         let frames = TerminalFrameBuilder.build(
@@ -145,6 +148,7 @@ public final class MetalTerminalRenderer {
         commandBuffer.present(drawable)
         commandBuffer.commit()
         glyphAtlas.recordRead(commandBuffer)
+        return true
     }
 
     public func renderOffscreen(
