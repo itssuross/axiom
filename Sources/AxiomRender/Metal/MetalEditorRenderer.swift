@@ -34,14 +34,10 @@ public final class MetalEditorRenderer {
     private var staticSlot: Int = 0
     private var caretSlot: Int = 0
 
-    private struct QuadBatch {
-        let range: Range<Int>
-        let texture: MTLTexture
-    }
-
     private struct CachedStaticFrame {
         let slot: Int
-        let batches: [QuadBatch]
+        let staticQuadCount: Int
+        let atlasTexture: MTLTexture
         let scrollOffsetY: Float
         let viewportSize: CGSize
         let atlasGeneration: UInt64
@@ -396,8 +392,7 @@ public final class MetalEditorRenderer {
             caretQuadsScratch.append(QuadInstance(rect: rect))
         }
 
-        let batches = buildQuadBatches(quads: staticQuadsScratch, textures: frames.atlasTextures)
-
+        let atlasTexture = frames.atlasTexture ?? atlas.texture
         var uploadedBytes = 0
         let quadBuffer = uploadInstances(staticQuadsScratch, into: &quadBuffers[currentStaticSlot], uploadedBytes: &uploadedBytes)
         let caretBuffer: MTLBuffer?
@@ -409,7 +404,8 @@ public final class MetalEditorRenderer {
 
         cachedStaticFrame = CachedStaticFrame(
             slot: currentStaticSlot,
-            batches: batches,
+            staticQuadCount: staticQuadsScratch.count,
+            atlasTexture: atlasTexture,
             scrollOffsetY: frames.scrollOffsetY,
             viewportSize: viewportSize,
             atlasGeneration: atlas.atlasGeneration,
@@ -419,7 +415,8 @@ public final class MetalEditorRenderer {
         let drawCalls = encodeUnifiedQuads(
             encoder: encoder,
             quadBuffer: quadBuffer,
-            batches: batches,
+            staticQuadCount: staticQuadsScratch.count,
+            atlasTexture: atlasTexture,
             caretBuffer: caretBuffer,
             caretCount: cursorVisible ? caretQuadsScratch.count : 0,
             viewportSize: viewportSize,
@@ -465,7 +462,8 @@ public final class MetalEditorRenderer {
         let drawCalls = encodeUnifiedQuads(
             encoder: encoder,
             quadBuffer: quadBuffer,
-            batches: cached.batches,
+            staticQuadCount: cached.staticQuadCount,
+            atlasTexture: cached.atlasTexture,
             caretBuffer: caretBuffer,
             caretCount: cursorVisible ? cached.caretQuads.count : 0,
             viewportSize: cached.viewportSize,
@@ -503,50 +501,17 @@ public final class MetalEditorRenderer {
         }
     }
 
-    private func buildQuadBatches(quads: [QuadInstance], textures: [MTLTexture]) -> [QuadBatch] {
-        guard !quads.isEmpty else { return [] }
-        let fallbackTexture = textures.first ?? atlas.texture
-        if textures.count <= 1 {
-            return [QuadBatch(range: 0..<quads.count, texture: fallbackTexture)]
-        }
-
-        var batches: [QuadBatch] = []
-        var batchStart = 0
-        var activePage: Int? = nil
-
-        for index in quads.indices {
-            let quad = quads[index]
-            let isGlyph = quad.kind >= QuadInstance.kindMonochromeGlyph
-            guard isGlyph else { continue }
-            let page = Int(quad.atlasPage)
-            if let current = activePage, current != page {
-                let tex = textures.indices.contains(current) ? textures[current] : fallbackTexture
-                batches.append(QuadBatch(range: batchStart..<index, texture: tex))
-                batchStart = index
-            }
-            activePage = page
-        }
-
-        let finalTexture: MTLTexture
-        if let activePage, textures.indices.contains(activePage) {
-            finalTexture = textures[activePage]
-        } else {
-            finalTexture = fallbackTexture
-        }
-        batches.append(QuadBatch(range: batchStart..<quads.count, texture: finalTexture))
-        return batches
-    }
-
     private func encodeUnifiedQuads(
         encoder: MTLRenderCommandEncoder,
         quadBuffer: MTLBuffer?,
-        batches: [QuadBatch],
+        staticQuadCount: Int,
+        atlasTexture: MTLTexture,
         caretBuffer: MTLBuffer?,
         caretCount: Int,
         viewportSize: CGSize,
         scrollOffsetY: Float
     ) -> Int {
-        let hasStatic = quadBuffer != nil && !batches.isEmpty
+        let hasStatic = quadBuffer != nil && staticQuadCount > 0
         let hasCarets = caretBuffer != nil && caretCount > 0
         guard hasStatic || hasCarets else { return 0 }
 
@@ -556,32 +521,22 @@ public final class MetalEditorRenderer {
             scrollOffset: SIMD2<Float>(0, scrollOffsetY)
         )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
+        encoder.setFragmentTexture(atlasTexture, index: 0)
 
         var drawCalls = 0
-        var boundTexture: MTLTexture?
-
-        if let quadBuffer, !batches.isEmpty {
+        if let quadBuffer, staticQuadCount > 0 {
             encoder.setVertexBuffer(quadBuffer, offset: 0, index: 0)
-            for batch in batches {
-                if boundTexture !== batch.texture {
-                    encoder.setFragmentTexture(batch.texture, index: 0)
-                    boundTexture = batch.texture
-                }
-                encoder.drawPrimitives(
-                    type: .triangleStrip,
-                    vertexStart: 0,
-                    vertexCount: 4,
-                    instanceCount: batch.range.count,
-                    baseInstance: batch.range.lowerBound
-                )
-                drawCalls += 1
-            }
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: staticQuadCount,
+                baseInstance: 0
+            )
+            drawCalls += 1
         }
 
         if let caretBuffer, caretCount > 0 {
-            if boundTexture == nil {
-                encoder.setFragmentTexture(atlas.texture, index: 0)
-            }
             encoder.setVertexBuffer(caretBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(
                 type: .triangleStrip,
