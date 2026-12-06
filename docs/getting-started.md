@@ -1,4 +1,4 @@
-# Getting Started with Axiom v1.2.1
+# Getting Started with Axiom v1.2.2
 
 ## Requirements
 
@@ -34,7 +34,7 @@ swift test
 ./build/axiom --version
 ```
 
-The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.2.1` and exits with status `0`.
+The bundle script creates `build/Axiom.app` and the `./build/axiom` launcher. The version command prints `Axiom 1.2.2` and exits with status `0`.
 
 ## Open Axiom
 
