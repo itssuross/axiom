@@ -10,6 +10,7 @@ extension NSGlassEffectView {
 
     func applyChromeTheme(_ theme: EditorTheme) {
         tintColor = theme.chromeTint.map(NSColor.init(themeColor:))
+            ?? NSColor(themeColor: theme.background).withAlphaComponent(0.16)
     }
 }
 
