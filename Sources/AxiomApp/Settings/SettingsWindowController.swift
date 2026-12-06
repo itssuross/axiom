@@ -62,6 +62,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
     public let tabWidthPopUp: NSPopUpButton
     public let insertSpacesCheckbox: NSButton
     public let showLineNumbersCheckbox: NSButton
+    public let showInlayHintsCheckbox: NSButton
+    public let semanticHighlightingCheckbox: NSButton
     public let showInlineDiagnosticsCheckbox: NSButton
     public let highlightCurrentLineCheckbox: NSButton
     public let autoCloseBracketsCheckbox: NSButton
@@ -107,6 +109,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         self.tabWidthPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         self.insertSpacesCheckbox = NSButton(checkboxWithTitle: "Insert spaces instead of tabs", target: nil, action: nil)
         self.showLineNumbersCheckbox = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
+        self.showInlayHintsCheckbox = NSButton(checkboxWithTitle: "Show inlay hints", target: nil, action: nil)
+        self.semanticHighlightingCheckbox = NSButton(checkboxWithTitle: "Semantic highlighting", target: nil, action: nil)
         self.showInlineDiagnosticsCheckbox = NSButton(checkboxWithTitle: "Show inline diagnostics", target: nil, action: nil)
         self.highlightCurrentLineCheckbox = NSButton(checkboxWithTitle: "Highlight current line", target: nil, action: nil)
         self.autoCloseBracketsCheckbox = NSButton(checkboxWithTitle: "Auto-close brackets and quotes", target: nil, action: nil)
@@ -313,6 +317,12 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
         showLineNumbersCheckbox.target = self
         showLineNumbersCheckbox.action = #selector(checkboxChanged(_:))
 
+        showInlayHintsCheckbox.target = self
+        showInlayHintsCheckbox.action = #selector(checkboxChanged(_:))
+
+        semanticHighlightingCheckbox.target = self
+        semanticHighlightingCheckbox.action = #selector(checkboxChanged(_:))
+
         showInlineDiagnosticsCheckbox.target = self
         showInlineDiagnosticsCheckbox.action = #selector(checkboxChanged(_:))
 
@@ -452,6 +462,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             [makeLabel("Tab Width:"), tabWidthPopUp],
             [makeLabel("Options:"), insertSpacesCheckbox],
             [NSGridCell.emptyContentView, showLineNumbersCheckbox],
+            [NSGridCell.emptyContentView, showInlayHintsCheckbox],
+            [NSGridCell.emptyContentView, semanticHighlightingCheckbox],
             [NSGridCell.emptyContentView, showInlineDiagnosticsCheckbox],
             [NSGridCell.emptyContentView, highlightCurrentLineCheckbox],
             [NSGridCell.emptyContentView, autoCloseBracketsCheckbox],
@@ -560,6 +572,8 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
 
         insertSpacesCheckbox.state = config.insertSpaces ? .on : .off
         showLineNumbersCheckbox.state = config.showLineNumbers ? .on : .off
+        showInlayHintsCheckbox.state = config.showInlayHints ? .on : .off
+        semanticHighlightingCheckbox.state = config.semanticHighlighting ? .on : .off
         showInlineDiagnosticsCheckbox.state = config.showInlineDiagnostics ? .on : .off
         highlightCurrentLineCheckbox.state = config.highlightCurrentLine ? .on : .off
         autoCloseBracketsCheckbox.state = config.autoCloseBrackets ? .on : .off
@@ -699,6 +713,10 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             applyUserMutation { $0.insertSpaces = enabled }
         } else if sender === showLineNumbersCheckbox {
             applyUserMutation { $0.showLineNumbers = enabled }
+        } else if sender === showInlayHintsCheckbox {
+            applyUserMutation { $0.showInlayHints = enabled }
+        } else if sender === semanticHighlightingCheckbox {
+            applyUserMutation { $0.semanticHighlighting = enabled }
         } else if sender === showInlineDiagnosticsCheckbox {
             applyUserMutation { $0.showInlineDiagnostics = enabled }
         } else if sender === highlightCurrentLineCheckbox {
