@@ -209,6 +209,33 @@ final class AxiomFSTests: XCTestCase {
         wait(for: [expectation], timeout: 5.0)
         watcher.stop()
     }
+    func testWatcherReportsRootWhenAncestorMoves() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let parent = root.appending(path: "parent")
+        let child = parent.appending(path: "child")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        let expectedPath = child.resolvingSymlinksInPath().path
+        let changed = expectation(description: "FSEvents reports the original watch root")
+        changed.assertForOverFulfill = false
+        let watcher = FileSystemWatcher(rootURL: child) { batch in
+            if batch.requiresFullRescan && batch.changedPaths.contains(expectedPath) {
+                changed.fulfill()
+            }
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        let move = Process()
+        move.executableURL = URL(fileURLWithPath: "/bin/mv")
+        move.arguments = [parent.path, root.appending(path: "renamed").path]
+        try move.run()
+        move.waitUntilExit()
+        XCTAssertEqual(move.terminationStatus, 0)
+        wait(for: [changed], timeout: 5)
+    }
+
     func testCRLFGitignoreRulesAndDoubleStarPathComponents() {
         let matcher = GitignoreMatcher(content: "*.o\r\n*.tmp\r\na/x**y\r\nb/**/y\r\n")
         for path in ["a.o", "a.tmp", "a/x123y", "b/y", "b/x/sub/y"] {
