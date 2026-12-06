@@ -460,7 +460,10 @@ public struct FrameInstanceBuilder {
         bracketMatch: BracketPairMatch? = nil,
         fontLigatures: Bool = false,
         syntaxFontStyles: Bool = true,
-        showInlineDiagnostics: Bool = true
+        showInlineDiagnostics: Bool = true,
+        showIndentGuides: Bool = true,
+        renderWhitespace: RenderWhitespaceMode = .none,
+        rulerColumn: Int? = nil
     ) -> FrameInstances {
         atlas.beginFrame()
         let rope = document.rope
@@ -749,6 +752,33 @@ public struct FrameInstanceBuilder {
             )
         }
 
+        if let rulerRect = Self.columnRulerRect(
+            rulerColumn: rulerColumn,
+            viewport: viewport,
+            lineCount: lineCount,
+            theme: theme
+        ) {
+            backgroundRects.append(rulerRect)
+        }
+
+        if showIndentGuides && !visibleRange.isEmpty {
+            let primaryHeadByte = min(max(document.selections.primary.head, 0), rope.byteCount)
+            let primaryCaretLine = rope.point(forByteOffset: primaryHeadByte).line
+            backgroundRects.append(contentsOf: Self.indentGuideRects(
+                visibleRange: visibleRange,
+                visualRowStarts: visualRowStarts,
+                layouts: lineLayouts,
+                rope: rope,
+                tabWidth: tabWidth,
+                primaryCaretLine: primaryCaretLine,
+                viewport: viewport,
+                lineCount: lineCount,
+                theme: theme,
+                flags: .zero,
+                applyVerticalScroll: true
+            ))
+        }
+
         for line in visibleRange {
             guard let layout = lineLayouts[line], !layout.hintColumns.isEmpty else { continue }
             let baseRow = visualRowStarts[line] ?? line
@@ -852,6 +882,22 @@ public struct FrameInstanceBuilder {
                     )
                 }
             }
+        }
+
+        if renderWhitespace != .none && !visibleRange.isEmpty {
+            backgroundRects.append(contentsOf: Self.whitespaceIndicatorRects(
+                visibleRange: visibleRange,
+                visualRowStarts: visualRowStarts,
+                layouts: lineLayouts,
+                rope: rope,
+                selections: clampedSelections,
+                mode: renderWhitespace,
+                viewport: viewport,
+                lineCount: lineCount,
+                theme: theme,
+                flags: .zero,
+                applyVerticalScroll: true
+            ))
         }
 
         let index = diagnosticIndex ?? (diagnostics.isEmpty ? .empty : LSPDiagnosticIndex(diagnostics))
@@ -1256,5 +1302,297 @@ extension FrameInstanceBuilder {
                 flags: flags
             )
         }
+    }
+
+    static func columnRulerRect(
+        rulerColumn: Int?,
+        viewport: EditorViewport,
+        lineCount: Int,
+        theme: EditorTheme
+    ) -> RectInstance? {
+        guard let rulerColumn, rulerColumn >= 1, viewport.viewportSize.height > 0 else {
+            return nil
+        }
+        let scale = viewport.metrics.backingScaleFactor
+        let rulerWidth = 1.0 / scale
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let rawX = textOriginX + CGFloat(rulerColumn) * viewport.metrics.cellWidthPoints - viewport.scrollOffset.x
+        let rulerX = snapToPixelGrid(rawX, scale: scale)
+        guard rulerX + rulerWidth >= gutterWidth, rulerX <= viewport.viewportSize.width else {
+            return nil
+        }
+        return RectInstance(
+            origin: SIMD2<Float>(Float(rulerX), 0),
+            size: SIMD2<Float>(Float(rulerWidth), Float(viewport.viewportSize.height)),
+            color: theme.ruler.simd,
+            flags: .zero
+        )
+    }
+
+    static func indentGuideRects(
+        visibleRange: Range<Int>,
+        visualRowStarts: [Int: Int],
+        layouts: [Int: LineLayout],
+        rope: Rope,
+        tabWidth: Int,
+        primaryCaretLine: Int,
+        viewport: EditorViewport,
+        lineCount: Int,
+        theme: EditorTheme,
+        flags: SIMD4<UInt32>,
+        applyVerticalScroll: Bool
+    ) -> [RectInstance] {
+        guard !visibleRange.isEmpty, tabWidth > 0 else { return [] }
+        let scale = viewport.metrics.backingScaleFactor
+        let guideWidth = 1.0 / scale
+        let cellWidth = viewport.metrics.cellWidthPoints
+        let lineHeight = viewport.metrics.lineHeightPoints
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let verticalOffset = applyVerticalScroll ? viewport.scrollOffset.y : 0
+
+        let scanMargin = 32
+        let scanStart = max(0, min(visibleRange.lowerBound, primaryCaretLine) - scanMargin)
+        let scanEnd = min(lineCount, max(visibleRange.upperBound, primaryCaretLine + 1) + scanMargin)
+        var rawIndents: [Int: (columns: Int, isBlank: Bool)] = [:]
+        rawIndents.reserveCapacity(scanEnd - scanStart)
+        for line in scanStart..<scanEnd {
+            rawIndents[line] = leadingIndentColumns(rope.line(at: line), tabWidth: tabWidth)
+        }
+
+        func effectiveIndent(for line: Int) -> Int {
+            guard let info = rawIndents[line] else {
+                return leadingIndentColumns(rope.line(at: line), tabWidth: tabWidth).columns
+            }
+            if !info.isBlank {
+                return info.columns
+            }
+            var above = 0
+            var idx = line - 1
+            while idx >= scanStart {
+                if let candidate = rawIndents[idx], !candidate.isBlank {
+                    above = candidate.columns
+                    break
+                }
+                idx -= 1
+            }
+            var below = 0
+            idx = line + 1
+            while idx < scanEnd {
+                if let candidate = rawIndents[idx], !candidate.isBlank {
+                    below = candidate.columns
+                    break
+                }
+                idx += 1
+            }
+            return min(above, below)
+        }
+
+        var activeStop: Int?
+        var activeScopeRange: ClosedRange<Int>?
+        if (0..<lineCount).contains(primaryCaretLine) {
+            let caretIndent = effectiveIndent(for: primaryCaretLine)
+            var nextNonBlankIndent = 0
+            var probe = primaryCaretLine + 1
+            while probe < scanEnd {
+                if let info = rawIndents[probe], !info.isBlank {
+                    nextNonBlankIndent = info.columns
+                    break
+                }
+                probe += 1
+            }
+
+            let scopeAnchorLine: Int
+            if nextNonBlankIndent > caretIndent {
+                activeStop = (caretIndent / tabWidth) * tabWidth
+                scopeAnchorLine = probe
+            } else if caretIndent >= tabWidth {
+                activeStop = ((caretIndent - 1) / tabWidth) * tabWidth
+                scopeAnchorLine = primaryCaretLine
+            } else {
+                scopeAnchorLine = primaryCaretLine
+            }
+
+            if let stop = activeStop {
+                var scopeStart = scopeAnchorLine
+                while scopeStart > scanStart && effectiveIndent(for: scopeStart - 1) > stop {
+                    scopeStart -= 1
+                }
+                var scopeEnd = scopeAnchorLine
+                while scopeEnd + 1 < scanEnd && effectiveIndent(for: scopeEnd + 1) > stop {
+                    scopeEnd += 1
+                }
+                if effectiveIndent(for: scopeAnchorLine) > stop {
+                    activeScopeRange = scopeStart...scopeEnd
+                }
+            }
+        }
+
+        var rects: [RectInstance] = []
+        for line in visibleRange {
+            let indentCols = effectiveIndent(for: line)
+            guard indentCols > 0 else { continue }
+            let baseRow = visualRowStarts[line] ?? line
+            let rowCount = max(1, layouts[line]?.wrappedSegments.count ?? 1)
+            let y = viewport.topPadding + CGFloat(baseRow) * lineHeight - verticalOffset
+            let blockHeight = CGFloat(rowCount) * lineHeight
+
+            var stop = 0
+            while stop < indentCols {
+                let rawX = textOriginX + CGFloat(stop) * cellWidth - viewport.scrollOffset.x
+                let guideX = snapToPixelGrid(rawX, scale: scale)
+                if guideX + guideWidth >= gutterWidth && guideX <= viewport.viewportSize.width {
+                    let isActive = activeStop == stop && activeScopeRange?.contains(line) == true
+                    rects.append(
+                        RectInstance(
+                            origin: SIMD2<Float>(Float(guideX), Float(y)),
+                            size: SIMD2<Float>(Float(guideWidth), Float(blockHeight)),
+                            color: isActive ? theme.activeIndentGuide.simd : theme.indentGuide.simd,
+                            flags: flags
+                        )
+                    )
+                }
+                stop += tabWidth
+            }
+        }
+        return rects
+    }
+
+    static func whitespaceIndicatorRects(
+        visibleRange: Range<Int>,
+        visualRowStarts: [Int: Int],
+        layouts: [Int: LineLayout],
+        rope: Rope,
+        selections: [Selection],
+        mode: RenderWhitespaceMode,
+        viewport: EditorViewport,
+        lineCount: Int,
+        theme: EditorTheme,
+        flags: SIMD4<UInt32>,
+        applyVerticalScroll: Bool
+    ) -> [RectInstance] {
+        guard mode != .none, !visibleRange.isEmpty else { return [] }
+        let nonCaretSelections = mode == .selection ? selections.filter { !$0.isCaret } : []
+        if mode == .selection && nonCaretSelections.isEmpty {
+            return []
+        }
+
+        let scale = viewport.metrics.backingScaleFactor
+        let cellWidth = viewport.metrics.cellWidthPoints
+        let lineHeight = viewport.metrics.lineHeightPoints
+        let gutterWidth = viewport.gutterWidth(lineCount: lineCount)
+        let textOriginX = viewport.textAreaOriginX(lineCount: lineCount)
+        let verticalOffset = applyVerticalScroll ? viewport.scrollOffset.y : 0
+        let color = theme.whitespaceIndicator.simd
+        let dotSize = snapToPixelGrid(max(1.5, min(2.5, cellWidth * 0.25)), scale: scale)
+        let tabStrokeHeight = max(1.0, 1.0 / scale)
+
+        var rects: [RectInstance] = []
+        for line in visibleRange {
+            guard let layout = layouts[line] else { continue }
+            let lineByteRange = rope.lineByteRange(at: line)
+            if lineByteRange.isEmpty { continue }
+
+            if mode == .selection {
+                let intersects = nonCaretSelections.contains { sel in
+                    sel.end > lineByteRange.lowerBound && sel.start < lineByteRange.upperBound
+                }
+                if !intersects { continue }
+            }
+
+            let lineText = rope.line(at: line)
+            let trailingStartUTF8: Int
+            if mode == .trailing {
+                var lastNonWhitespaceEnd = 0
+                var offset = 0
+                for character in lineText {
+                    let byteLen = String(character).utf8.count
+                    if character != " " && character != "\t" {
+                        lastNonWhitespaceEnd = offset + byteLen
+                    }
+                    offset += byteLen
+                }
+                trailingStartUTF8 = lastNonWhitespaceEnd
+                if trailingStartUTF8 >= lineText.utf8.count { continue }
+            } else {
+                trailingStartUTF8 = 0
+            }
+
+            let baseRow = visualRowStarts[line] ?? line
+            var utf8Offset = 0
+            for character in lineText {
+                let byteLen = String(character).utf8.count
+                defer { utf8Offset += byteLen }
+                guard character == " " || character == "\t" else { continue }
+
+                let shouldRender: Bool
+                switch mode {
+                case .none:
+                    shouldRender = false
+                case .all:
+                    shouldRender = true
+                case .trailing:
+                    shouldRender = utf8Offset >= trailingStartUTF8
+                case .selection:
+                    let byteIndex = lineByteRange.lowerBound + utf8Offset
+                    shouldRender = nonCaretSelections.contains { $0.range.contains(byteIndex) }
+                }
+                guard shouldRender else { continue }
+
+                let pos = layout.wrappedPosition(forUTF8Offset: utf8Offset)
+                let cellX = textOriginX + CGFloat(pos.column) * cellWidth - viewport.scrollOffset.x
+                let rowY = viewport.topPadding + CGFloat(baseRow + pos.rowOffset) * lineHeight - verticalOffset
+
+                if character == " " {
+                    let dotX = snapToPixelGrid(cellX + (cellWidth - dotSize) * 0.5, scale: scale)
+                    let dotY = snapToPixelGrid(rowY + (lineHeight - dotSize) * 0.5, scale: scale)
+                    if dotX + dotSize >= gutterWidth && dotX <= viewport.viewportSize.width {
+                        rects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(dotX), Float(dotY)),
+                                size: SIMD2<Float>(Float(dotSize), Float(dotSize)),
+                                color: color,
+                                flags: flags
+                            )
+                        )
+                    }
+                } else {
+                    let startCol = layout.visualColumn(forUTF8Offset: utf8Offset)
+                    let endCol = layout.visualColumn(forUTF8Offset: utf8Offset + byteLen)
+                    let spanCols = max(1, endCol - startCol)
+                    let inset = min(2.0, cellWidth * 0.25)
+                    let lineX = snapToPixelGrid(cellX + inset, scale: scale)
+                    let lineW = max(2.0, CGFloat(spanCols) * cellWidth - inset * 2.0)
+                    let lineY = snapToPixelGrid(rowY + (lineHeight - tabStrokeHeight) * 0.5, scale: scale)
+                    if lineX + lineW >= gutterWidth && lineX <= viewport.viewportSize.width {
+                        rects.append(
+                            RectInstance(
+                                origin: SIMD2<Float>(Float(lineX), Float(lineY)),
+                                size: SIMD2<Float>(Float(lineW), Float(tabStrokeHeight)),
+                                color: color,
+                                flags: flags
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return rects
+    }
+
+    private static func leadingIndentColumns(_ line: String, tabWidth: Int) -> (columns: Int, isBlank: Bool) {
+        var columns = 0
+        for character in line {
+            if character == " " {
+                columns += 1
+            } else if character == "\t" {
+                let width = max(1, tabWidth)
+                columns = ((columns / width) + 1) * width
+            } else {
+                return (columns, false)
+            }
+        }
+        return (columns, true)
     }
 }
