@@ -10,7 +10,7 @@ public final class SidebarContainerViewController: NSViewController {
         case sourceControl = 2
     }
 
-    private static let modeStripHeight: CGFloat = 28.0
+    private static let modeStripHeight: CGFloat = 34.0
 
     public let fileTreeViewController: FileTreeSidebarViewController
     public let searchViewController: ProjectSearchSidebarViewController
@@ -20,9 +20,9 @@ public final class SidebarContainerViewController: NSViewController {
     private var currentTheme: EditorTheme = .axiomDark
 
     private let modeStripView = NSView()
-    private let modeControl: NSSegmentedControl
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 14)
+    private let modeButtons: [NSButton]
     private let stripSeparator = NSView()
-    private let stripRightBorder = NSView()
     private let contentContainer = NSView()
 
     public init(
@@ -33,12 +33,24 @@ public final class SidebarContainerViewController: NSViewController {
         self.fileTreeViewController = fileTreeViewController
         self.searchViewController = searchViewController
         self.sourceControlViewController = sourceControlViewController
-        self.modeControl = NSSegmentedControl(
-            labels: ["Explorer", "Search", "Git"],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
-        )
+        self.modeButtons = [
+            ("folder", "Explorer"),
+            ("magnifyingglass", "Search"),
+            ("arrow.triangle.branch", "Git"),
+        ].enumerated().map { index, mode in
+            let (symbol, label) = mode
+            let button = NSButton()
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(label)
+            button.toolTip = label
+            button.tag = index
+            button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 12
+            return button
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -48,25 +60,26 @@ public final class SidebarContainerViewController: NSViewController {
     }
 
     public override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: FileTreeSidebarViewController.defaultWidth, height: 600))
-        container.wantsLayer = true
-        self.view = container
+        glassView.frame = NSRect(x: 0, y: 0, width: FileTreeSidebarViewController.defaultWidth, height: 600)
+        let container = NSView(frame: glassView.bounds)
+        container.autoresizingMask = [.width, .height]
+        glassView.contentView = container
+        self.view = glassView
 
         modeStripView.translatesAutoresizingMaskIntoConstraints = false
-        modeStripView.wantsLayer = true
         container.addSubview(modeStripView)
 
+        let modeControl = NSStackView(views: modeButtons)
+        modeControl.distribution = .fillEqually
+        modeControl.alignment = .centerY
+        modeControl.spacing = 4
         modeControl.translatesAutoresizingMaskIntoConstraints = false
-        modeControl.segmentStyle = .rounded
-        modeControl.controlSize = .small
-        modeControl.selectedSegment = Mode.explorer.rawValue
-        modeControl.target = self
-        modeControl.action = #selector(modeSegmentChanged(_:))
         modeStripView.addSubview(modeControl)
-
-        stripRightBorder.translatesAutoresizingMaskIntoConstraints = false
-        stripRightBorder.wantsLayer = true
-        modeStripView.addSubview(stripRightBorder)
+        for button in modeButtons {
+            button.target = self
+            button.action = #selector(selectMode(_:))
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
 
         stripSeparator.translatesAutoresizingMaskIntoConstraints = false
         stripSeparator.wantsLayer = true
@@ -97,12 +110,7 @@ public final class SidebarContainerViewController: NSViewController {
 
             modeControl.centerYAnchor.constraint(equalTo: modeStripView.centerYAnchor),
             modeControl.leadingAnchor.constraint(equalTo: modeStripView.leadingAnchor, constant: 8),
-            modeControl.trailingAnchor.constraint(equalTo: stripRightBorder.leadingAnchor, constant: -8),
-
-            stripRightBorder.topAnchor.constraint(equalTo: modeStripView.topAnchor),
-            stripRightBorder.trailingAnchor.constraint(equalTo: modeStripView.trailingAnchor),
-            stripRightBorder.bottomAnchor.constraint(equalTo: modeStripView.bottomAnchor),
-            stripRightBorder.widthAnchor.constraint(equalToConstant: 1),
+            modeControl.trailingAnchor.constraint(equalTo: modeStripView.trailingAnchor, constant: -8),
 
             stripSeparator.topAnchor.constraint(equalTo: modeStripView.bottomAnchor),
             stripSeparator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -137,14 +145,12 @@ public final class SidebarContainerViewController: NSViewController {
     public func showExplorer() {
         _ = view
         mode = .explorer
-        modeControl.selectedSegment = Mode.explorer.rawValue
         applyModeVisibility()
     }
 
     public func showSearch(prefill: String? = nil) {
         _ = view
         mode = .search
-        modeControl.selectedSegment = Mode.search.rawValue
         applyModeVisibility()
         searchViewController.focusSearchField(prefill: prefill)
     }
@@ -152,7 +158,6 @@ public final class SidebarContainerViewController: NSViewController {
     public func showSourceControl() {
         _ = view
         mode = .sourceControl
-        modeControl.selectedSegment = Mode.sourceControl.rawValue
         applyModeVisibility()
         sourceControlViewController.refreshStatus()
     }
@@ -174,8 +179,8 @@ public final class SidebarContainerViewController: NSViewController {
         )
     }
 
-    @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
-        switch Mode(rawValue: sender.selectedSegment) {
+    @objc private func selectMode(_ sender: NSButton) {
+        switch Mode(rawValue: sender.tag) {
         case .search:
             showSearch(prefill: nil)
         case .sourceControl:
@@ -189,21 +194,23 @@ public final class SidebarContainerViewController: NSViewController {
         fileTreeViewController.view.isHidden = mode != .explorer
         searchViewController.view.isHidden = mode != .search
         sourceControlViewController.view.isHidden = mode != .sourceControl
+        updateModeButtons()
     }
 
     private func applyTheme(_ theme: EditorTheme) {
-        view.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        modeStripView.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        stripSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        stripRightBorder.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
+        glassView.applyChromeTheme(theme)
+        stripSeparator.layer?.backgroundColor = NSColor(themeColor: theme.gutterSeparator)
+            .withAlphaComponent(0.55).cgColor
+        updateModeButtons()
     }
 
-    private static func nsColor(_ color: RGBAColor) -> NSColor {
-        NSColor(
-            srgbRed: CGFloat(color.r),
-            green: CGFloat(color.g),
-            blue: CGFloat(color.b),
-            alpha: CGFloat(color.a)
-        )
+    private func updateModeButtons() {
+        let accent = NSColor(themeColor: currentTheme.uiAccent)
+        for button in modeButtons {
+            let isSelected = button.tag == mode.rawValue
+            button.setAccessibilitySelected(isSelected)
+            button.contentTintColor = isSelected ? accent : NSColor(themeColor: currentTheme.foreground)
+            button.layer?.backgroundColor = isSelected ? accent.withAlphaComponent(0.16).cgColor : nil
+        }
     }
 }
