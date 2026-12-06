@@ -32,8 +32,8 @@ public actor LSPWorkspaceManager {
     private var restartCounts: [SyntaxLanguage: Int] = [:]
     private var openDocuments: [String: OpenDocumentState] = [:]
     private var closedDocumentVersions: [String: Int] = [:]
-    private var diagnosticsByURI: [String: [LSPDiagnostic]] = [:]
-    private var diagnosticsUpdateHandler: (@Sendable (String, [LSPDiagnostic]) -> Void)?
+    private var diagnosticsByURI: [String: LSPDiagnosticIndex] = [:]
+    private var diagnosticsUpdateHandler: (@Sendable (String, LSPDiagnosticIndex) -> Void)?
     private var documentSync: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var restartingClients: [SyntaxLanguage: Task<Void, Never>] = [:]
     private var symbolRequests: [String: SymbolRequest] = [:]
@@ -47,6 +47,14 @@ public actor LSPWorkspaceManager {
     }
 
     public func setDiagnosticsUpdateHandler(_ handler: (@Sendable (String, [LSPDiagnostic]) -> Void)?) {
+        guard let handler else {
+            diagnosticsUpdateHandler = nil
+            return
+        }
+        diagnosticsUpdateHandler = { uri, index in handler(uri, index.diagnostics) }
+    }
+
+    package func setDiagnosticIndexUpdateHandler(_ handler: @escaping @Sendable (String, LSPDiagnosticIndex) -> Void) {
         diagnosticsUpdateHandler = handler
     }
 
@@ -130,7 +138,7 @@ public actor LSPWorkspaceManager {
             closedDocumentVersions[uri] = removedDoc.version
         }
         diagnosticsByURI.removeValue(forKey: uri)
-        diagnosticsUpdateHandler?(uri, [])
+        diagnosticsUpdateHandler?(uri, .empty)
 
         guard let doc = removedDoc else { return }
         await synchronizeDocument(uri) { manager in
@@ -141,8 +149,11 @@ public actor LSPWorkspaceManager {
     }
 
     public func diagnostics(for url: URL) -> [LSPDiagnostic] {
-        let uri = LSPURI.fromFileURL(url)
-        return diagnosticsByURI[uri] ?? []
+        diagnosticIndex(for: url).diagnostics
+    }
+
+    public func diagnosticIndex(for url: URL) -> LSPDiagnosticIndex {
+        diagnosticsByURI[LSPURI.fromFileURL(url)] ?? .empty
     }
 
     public func documentVersion(for url: URL) -> Int? {
@@ -531,8 +542,9 @@ public actor LSPWorkspaceManager {
         if let openDoc = openDocuments[uri] {
             guard openDoc.language == language, params.version == nil || params.version == openDoc.version else { return }
         }
-        diagnosticsByURI[uri] = params.diagnostics
-        diagnosticsUpdateHandler?(uri, params.diagnostics)
+        let index = params.diagnostics.isEmpty ? .empty : LSPDiagnosticIndex(params.diagnostics)
+        diagnosticsByURI[uri] = index
+        diagnosticsUpdateHandler?(uri, index)
     }
 
     private func handleClientTermination(
