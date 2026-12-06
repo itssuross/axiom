@@ -92,6 +92,32 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         workspace.activeEditor
     }
 
+    private final class WorkspaceContentView: NSView {
+        let splitView: NSSplitView
+
+        init(frame: NSRect, splitView: NSSplitView) {
+            self.splitView = splitView
+            super.init(frame: frame)
+            splitView.frame = bounds
+            splitView.autoresizingMask = [.width, .height]
+            addSubview(splitView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+
+        override func layout() {
+            super.layout()
+            var workspaceFrame = bounds
+            workspaceFrame.size.height = max(0, bounds.height - safeAreaInsets.top)
+            if splitView.frame != workspaceFrame {
+                splitView.frame = workspaceFrame
+            }
+        }
+    }
+
     private let splitViewController: NSSplitViewController
     private let sidebarSplitItem: NSSplitViewItem
     private let editorTerminalSplitViewController: NSSplitViewController
@@ -252,19 +278,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         let workspaceHost = NSViewController()
         let glassContainer = NSGlassEffectContainerView(frame: initialRect)
-        let workspaceContent = NSView(frame: glassContainer.bounds)
+        let workspaceContent = WorkspaceContentView(frame: glassContainer.bounds, splitView: splitVC.splitView)
         workspaceContent.autoresizingMask = [.width, .height]
         glassContainer.contentView = workspaceContent
         workspaceHost.view = glassContainer
         workspaceHost.addChild(splitVC)
-        splitVC.view.translatesAutoresizingMaskIntoConstraints = false
-        workspaceContent.addSubview(splitVC.view)
-        NSLayoutConstraint.activate([
-            splitVC.view.topAnchor.constraint(equalTo: glassContainer.safeAreaLayoutGuide.topAnchor),
-            splitVC.view.leadingAnchor.constraint(equalTo: workspaceContent.leadingAnchor),
-            splitVC.view.trailingAnchor.constraint(equalTo: workspaceContent.trailingAnchor),
-            splitVC.view.bottomAnchor.constraint(equalTo: workspaceContent.bottomAnchor),
-        ])
 
         let window = NSWindow(
             contentRect: initialRect,
@@ -287,6 +305,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
 
+        window.contentView?.layoutSubtreeIfNeeded()
         splitVC.splitView.setPosition(FileTreeSidebarViewController.defaultWidth, ofDividerAt: 0)
 
         splitContainerViewController.onConfigurePane = { [weak self] paneVC in
@@ -1524,6 +1543,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 
         workspace.restore(from: snapshot)
         splitContainerViewController.setTree(workspace.splitTree, restoring: true)
+        window?.contentView?.layoutSubtreeIfNeeded()
 
         sidebarSplitItem.isCollapsed = !snapshot.sidebarVisible
         if snapshot.sidebarVisible {
