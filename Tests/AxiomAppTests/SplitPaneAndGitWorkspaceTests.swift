@@ -1,5 +1,5 @@
 import AppKit
-import AxiomApp
+@testable import AxiomApp
 import AxiomCore
 import AxiomFS
 import AxiomRender
@@ -156,6 +156,40 @@ final class SplitPaneAndGitWorkspaceTests: XCTestCase {
         XCTAssertEqual(container.rootNode, .leaf(paneID: pane3))
         XCTAssertEqual(container.orderedPaneIDs(), [pane3])
         XCTAssertTrue(container.paneViewController(for: pane3) === pane3VC)
+    }
+
+    func testRevertingHunkWritesOnlySelectedChangeAndCreatesUndoStep() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try runGit(["init", "-b", "main"], in: root)
+        try runGit(["config", "user.name", "Axiom Test"], in: root)
+        try runGit(["config", "user.email", "test@axiom.local"], in: root)
+        let file = root.appending(path: "notes.txt")
+        let baseline = (1...12).map { "line \($0)\n" }.joined()
+        let siblingOnly = baseline.replacingOccurrences(of: "line 12", with: "keep this")
+        let working = siblingOnly.replacingOccurrences(of: "line 1\n", with: "revert this\n")
+        try baseline.write(to: file, atomically: true, encoding: .utf8)
+        try runGit(["add", file.lastPathComponent], in: root)
+        try runGit(["commit", "-m", "Write baseline"], in: root)
+        try working.write(to: file, atomically: true, encoding: .utf8)
+
+        let workspace = WorkspaceController(config: .default)
+        try workspace.openDirectory(url: root)
+        try workspace.openFile(url: file)
+        for _ in 0..<200 where workspace.gitHunks(for: file).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let editor = workspace.activeEditor
+        let hunk = try XCTUnwrap(workspace.gitHunks(for: file).first)
+        try workspace.revertGitHunk(hunk, in: editor)
+        XCTAssertEqual(editor.document.rope.toString(), siblingOnly)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), siblingOnly)
+        XCTAssertFalse(editor.document.isDirty)
+        XCTAssertTrue(editor.document.undo())
+        XCTAssertEqual(editor.document.rope.toString(), working)
+        XCTAssertTrue(editor.document.isDirty)
+        workspace.shutdownLSP()
     }
 
     func testWorkspaceAsyncGitStatusAndLineDiffDetection() throws {
