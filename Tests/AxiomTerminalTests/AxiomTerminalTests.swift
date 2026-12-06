@@ -36,6 +36,35 @@ final class AxiomTerminalTests: XCTestCase {
         XCTAssertEqual(grid.cursor.column, 1)
     }
 
+    func testRepeatedResizeAndAppendAcrossWrappedHistoryBoundary() {
+        var grid = TerminalGrid(columns: 8, rows: 2, maxScrollbackLines: 5)
+        var parser = ANSIVTParser()
+        parser.feed(Data((1...9).map(String.init).joined(separator: "\r\n").utf8), into: &grid)
+        grid.scrollViewport(byDeltaLines: 5)
+        XCTAssertEqual(grid.visibleRows(scrollbackOffset: 5).map(rowText), ["3", "4"])
+
+        grid.resize(columns: 8, rows: 5)
+        XCTAssertEqual(grid.visibleRows().map(rowText), ["5", "6", "7", "8", "9"])
+        XCTAssertEqual(grid.visibleRows(scrollbackOffset: grid.viewportScrollOffset).map(rowText), ["3", "4", "5", "6", "7"])
+        XCTAssertEqual(grid.scrollbackCount, 2)
+        XCTAssertEqual(grid.cursor.row, 4)
+
+        grid.resize(columns: 8, rows: 2)
+        parser.feed(Data("\r\n10\r\n11".utf8), into: &grid)
+        XCTAssertEqual(grid.visibleRows(scrollbackOffset: 5).map(rowText), ["5", "6"])
+        XCTAssertEqual(grid.visibleRows().map(rowText), ["10", "11"])
+
+        grid.resize(columns: 8, rows: 7)
+        XCTAssertEqual(grid.scrollbackCount, 0)
+        XCTAssertEqual(grid.viewportScrollOffset, 0)
+        XCTAssertEqual(grid.visibleRows().map(rowText), (5...11).map(String.init))
+        XCTAssertEqual(grid.cursor.row, 6)
+
+        grid.resize(columns: 8, rows: 6)
+        XCTAssertEqual(grid.scrollbackCount, 1)
+        XCTAssertEqual(rowText(grid.visibleRow(0, scrollbackOffset: 1)), "5")
+    }
+
     func testAlternateScreenResizePreservesPrimaryPromptAndHistory() {
         var grid = TerminalGrid(columns: 12, rows: 3)
         var parser = ANSIVTParser()
