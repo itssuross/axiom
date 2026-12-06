@@ -38,6 +38,7 @@ public final class EditorPaneViewController: NSViewController {
     public private(set) var documentSymbols: [LSPDocumentSymbol] = []
     private var documentSymbolsURL: URL?
     private var documentSymbolsVersion: Int?
+    private var documentSymbolsManager: LSPWorkspaceManager?
     private var documentSymbolsGeneration: UInt64 = 0
     private var cachedEnclosingState: (
         url: URL?,
@@ -46,7 +47,13 @@ public final class EditorPaneViewController: NSViewController {
         symbols: [LSPDocumentSymbol]
     )?
     private var symbolFetchGeneration: UInt64 = 0
-    private var pendingSymbolRefreshTask: Task<Void, Never>?
+    private var pendingSymbolRefresh: (
+        url: URL, version: Int?, manager: LSPWorkspaceManager, task: Task<Void, Never>
+    )?
+
+    deinit {
+        pendingSymbolRefresh?.task.cancel()
+    }
 
     private let topChromeGlassContainer = NSGlassEffectContainerView()
     private let topChromeContent = NSView()
@@ -210,13 +217,22 @@ public final class EditorPaneViewController: NSViewController {
 
         let activeURL = active.fileURL?.standardizedFileURL
         let activeVersion = activeURL.flatMap { workspace.documentVersion(for: $0) }
-        if activeURL != documentSymbolsURL {
+        let manager = workspace.lspManager
+        let changedDocument = activeURL != documentSymbolsURL || documentSymbolsManager !== manager
+        if changedDocument {
             documentSymbols = []
             documentSymbolsURL = activeURL
             documentSymbolsVersion = nil
+            documentSymbolsManager = manager
             documentSymbolsGeneration &+= 1
-            refreshDocumentSymbols()
-        } else if activeURL != nil && activeVersion != documentSymbolsVersion {
+        }
+        if let activeURL {
+            let alreadyLoading = pendingSymbolRefresh?.url == activeURL
+                && pendingSymbolRefresh?.version == activeVersion && pendingSymbolRefresh?.manager === manager
+            if !alreadyLoading && (changedDocument || activeVersion != documentSymbolsVersion) {
+                refreshDocumentSymbols()
+            }
+        } else if pendingSymbolRefresh != nil {
             refreshDocumentSymbols()
         }
 
@@ -435,6 +451,7 @@ public final class EditorPaneViewController: NSViewController {
         }
         documentSymbolsURL = standardized
         documentSymbolsVersion = version
+        documentSymbolsManager = workspace.lspManager
         documentSymbols = symbols
         documentSymbolsGeneration &+= 1
         syncBreadcrumbs(for: active)
@@ -442,8 +459,8 @@ public final class EditorPaneViewController: NSViewController {
     }
 
     public func refreshDocumentSymbols(debounceMilliseconds: Int = 0) {
-        pendingSymbolRefreshTask?.cancel()
-        pendingSymbolRefreshTask = nil
+        pendingSymbolRefresh?.task.cancel()
+        pendingSymbolRefresh = nil
         symbolFetchGeneration &+= 1
         let generation = symbolFetchGeneration
 
@@ -464,7 +481,7 @@ public final class EditorPaneViewController: NSViewController {
         let provider = documentSymbolsProvider
         let manager = workspace.lspManager
 
-        pendingSymbolRefreshTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             if debounceMilliseconds > 0 {
                 try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
                 guard !Task.isCancelled else { return }
@@ -473,18 +490,23 @@ public final class EditorPaneViewController: NSViewController {
             if let provider {
                 symbols = await provider(url)
             } else {
-                symbols = await manager.documentSymbols(for: url)
+                symbols = await manager.documentSymbols(for: url, expectedVersion: expectedVersion)
             }
             guard let self, !Task.isCancelled, self.symbolFetchGeneration == generation else { return }
+            self.pendingSymbolRefresh = nil
+            guard self.workspace.lspManager === manager else { return }
             _ = self.applyDocumentSymbols(symbols, for: url, version: expectedVersion)
         }
+        pendingSymbolRefresh = (url, expectedVersion, manager, task)
     }
 
     private func syncBreadcrumbs(for active: EditorController) {
         let activeURL = active.fileURL?.standardizedFileURL
         let validSymbols: [LSPDocumentSymbol]
         let activeSymbolsGeneration: UInt64
-        if let activeURL, activeURL == documentSymbolsURL {
+        if let activeURL, activeURL == documentSymbolsURL,
+           workspace.documentVersion(for: activeURL) == documentSymbolsVersion,
+           workspace.lspManager === documentSymbolsManager {
             validSymbols = documentSymbols
             activeSymbolsGeneration = documentSymbolsGeneration
         } else {
