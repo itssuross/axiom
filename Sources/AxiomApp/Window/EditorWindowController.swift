@@ -140,6 +140,9 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     private var binaryFileNoticeTask: Task<Void, Never>?
     private var pendingExternalConflicts: [URL] = []
     private var isPresentingExternalConflict = false
+    private let signatureHelpPopover = SignatureHelpPopoverController()
+    private var signatureTask: Task<Void, Never>?
+    private var signatureVersion: Int?
     private let hoverPopoverController = HoverPopoverController()
     private var goToLineController: GoToLinePanelController?
 
@@ -891,6 +894,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             jumpToNextGitHunk(nil)
         case "navigation.previousGitHunk":
             jumpToPreviousGitHunk(nil)
+        case "lsp.signatureHelp":
+            showSignatureHelp()
         case "lsp.showHover":
             requestHover()
         case "lsp.showLineDiagnostics":
@@ -936,6 +941,38 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             selectTab(atOneBasedIndex: index)
         }
         return true
+    }
+
+    private func showSignatureHelp(trigger: String? = nil) {
+        guard let editor = activePaneViewController?.editorView,
+              let url = editor.controller.fileURL?.standardizedFileURL,
+              let version = workspace.documentVersion(for: url) else { return }
+        let retrigger = signatureHelpPopover.isShown
+        let position = Self.lspPosition(forPrimaryCaretIn: editor.controller.document)
+        signatureVersion = version
+        signatureTask?.cancel()
+        signatureTask = Task { [weak self, weak editor] in
+            guard let self, let editor,
+                  let manager = await self.workspace.synchronizedLSP(for: url, version: version) else { return }
+            let help = await manager.signatureHelp(
+                for: url, version: version, position: position, trigger: trigger, isRetrigger: retrigger
+            )
+            guard !Task.isCancelled, self.activePaneViewController?.editorView === editor,
+                  self.workspace.lspManager === manager, self.workspace.documentVersion(for: url) == version,
+                  Self.lspPosition(forPrimaryCaretIn: editor.controller.document) == position else { return }
+            self.signatureTask = nil
+            if let help {
+                self.signatureHelpPopover.show(help, in: editor)
+            } else {
+                self.signatureHelpPopover.dismiss()
+            }
+        }
+    }
+
+    private func dismissSignatureHelp() {
+        signatureTask?.cancel()
+        signatureTask = nil
+        signatureHelpPopover.dismiss()
     }
 
     public func showDocumentSymbols() {
@@ -1707,6 +1744,8 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         paneVC.onSelectionChanged = { [weak self] changedPane in
             guard let self else { return }
             guard changedPane.paneID == self.workspace.activePaneID else { return }
+            let version = changedPane.editorView.controller.fileURL.flatMap { self.workspace.documentVersion(for: $0) }
+            if version == self.signatureVersion { self.dismissSignatureHelp() }
             self.hoverPopoverController.dismiss()
             self.codeActionPopoverController?.dismiss()
             self.renameSymbolPopoverController?.dismiss()
@@ -1731,6 +1770,12 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 self.suppressCompletionDismissOnNextSelectionChange = true
                 let (prefix, _) = CompletionPopupController.identifierPrefix(beforeCaretIn: editedController.document)
                 self.completionPopupController.updateFilter(prefix: prefix)
+            }
+        }
+        paneVC.onSignatureInput = { [weak self] pane, input in
+            guard let self, pane.paneID == self.workspace.activePaneID else { return }
+            if input.count == 1 || self.signatureHelpPopover.isShown {
+                self.showSignatureHelp(trigger: input.count == 1 ? input : nil)
             }
         }
         paneVC.onRequestCompletion = { [weak self] requestingPane in
@@ -1759,6 +1804,16 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             if event.keyCode == 53 && pane.isFindBarVisible {
                 pane.hideFindBar()
                 return true
+            }
+            if event.keyCode == 53, self.signatureHelpPopover.isShown || self.signatureTask != nil {
+                self.dismissSignatureHelp()
+                return true
+            }
+            if self.signatureHelpPopover.isShown, event.modifierFlags.contains(.option) {
+                if event.keyCode == 126 || event.keyCode == 125 {
+                    self.signatureHelpPopover.cycle(by: event.keyCode == 126 ? -1 : 1)
+                    return true
+                }
             }
             if self.completionPopupController.isVisible {
                 switch event.keyCode {
@@ -2089,6 +2144,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     }
 
     private func dismissIntelligencePopups() {
+        dismissSignatureHelp()
         completionGeneration &+= 1
         hoverGeneration &+= 1
         pendingDocumentSymbols?.task.cancel()
