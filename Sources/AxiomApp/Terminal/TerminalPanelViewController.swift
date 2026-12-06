@@ -6,7 +6,7 @@ import AxiomTerminal
 import Foundation
 
 @MainActor
-public final class TerminalPanelViewController: NSViewController {
+public final class TerminalPanelViewController: NSViewController, NSSearchFieldDelegate {
     public enum Mode: Int, Sendable, Equatable {
         case terminal = 0
         case problems = 1
@@ -29,6 +29,12 @@ public final class TerminalPanelViewController: NSViewController {
     public let terminalView: TerminalView
     public let problemsPanelController: ProblemsPanelViewController
     public private(set) var activeMode: Mode = .terminal
+    public private(set) var isFindBarVisible: Bool = false
+    public private(set) var searchMatches: [TerminalSearchMatch] = []
+    public private(set) var activeSearchMatchIndex: Int?
+
+    public let findSearchField = NSSearchField()
+    public let findMatchCountLabel = NSTextField(labelWithString: "")
 
     public var hasActiveSessions: Bool {
         !sessions.isEmpty
@@ -56,6 +62,11 @@ public final class TerminalPanelViewController: NSViewController {
     private let closeSessionButton = NSButton()
     private let clearScrollbackButton = NSButton()
     private let hidePanelButton = NSButton()
+    private let findBarGlassView = NSGlassEffectView(chromeCornerRadius: 10)
+    private let findBarContainer = NSView()
+    private let findPreviousButton = NSButton()
+    private let findNextButton = NSButton()
+    private let findCloseButton = NSButton()
 
     private final class SessionTabButton: NSView {
         private let index: Int
@@ -125,6 +136,15 @@ public final class TerminalPanelViewController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         self.terminalView.onOpenFileLocation = { [weak self] location in
             self?.onOpenFileLocation?(location)
+        }
+        self.terminalView.onRequestFind = { [weak self] in
+            self?.showFindBar()
+        }
+        self.terminalView.onFindNext = { [weak self] in
+            self?.findNextMatch()
+        }
+        self.terminalView.onFindPrevious = { [weak self] in
+            self?.findPreviousMatch()
         }
     }
 
@@ -221,8 +241,65 @@ public final class TerminalPanelViewController: NSViewController {
         terminalView.translatesAutoresizingMaskIntoConstraints = false
         terminalView.onSessionOutput = { [weak self] in
             self?.refreshActiveSessionTitle()
+            if self?.isFindBarVisible == true {
+                self?.refreshActiveSearch(scrollToActive: false)
+            }
         }
         container.addSubview(terminalView)
+
+        findBarGlassView.translatesAutoresizingMaskIntoConstraints = false
+        findBarGlassView.isHidden = true
+        container.addSubview(findBarGlassView)
+
+        findBarContainer.translatesAutoresizingMaskIntoConstraints = false
+        findBarGlassView.contentView = findBarContainer
+
+        findSearchField.translatesAutoresizingMaskIntoConstraints = false
+        findSearchField.controlSize = .small
+        findSearchField.placeholderString = "Find in terminal"
+        findSearchField.sendsSearchStringImmediately = true
+        findSearchField.sendsWholeSearchString = false
+        findSearchField.delegate = self
+
+        findMatchCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        findMatchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        findMatchCountLabel.alignment = .right
+        findMatchCountLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        configureHeaderButton(
+            findPreviousButton,
+            symbolName: "chevron.up",
+            accessibilityLabel: "Previous Match",
+            toolTip: "Previous Match",
+            action: #selector(handleFindPreviousButton(_:))
+        )
+        configureHeaderButton(
+            findNextButton,
+            symbolName: "chevron.down",
+            accessibilityLabel: "Next Match",
+            toolTip: "Next Match",
+            action: #selector(handleFindNextButton(_:))
+        )
+        configureHeaderButton(
+            findCloseButton,
+            symbolName: "xmark",
+            accessibilityLabel: "Close Find Bar",
+            toolTip: "Close Find Bar",
+            action: #selector(handleFindCloseButton(_:))
+        )
+
+        let findStack = NSStackView(views: [
+            findSearchField,
+            findMatchCountLabel,
+            findPreviousButton,
+            findNextButton,
+            findCloseButton,
+        ])
+        findStack.orientation = .horizontal
+        findStack.alignment = .centerY
+        findStack.spacing = 4
+        findStack.translatesAutoresizingMaskIntoConstraints = false
+        findBarContainer.addSubview(findStack)
 
         addChild(problemsPanelController)
         let problemsView = problemsPanelController.view
@@ -275,6 +352,22 @@ public final class TerminalPanelViewController: NSViewController {
             terminalView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             terminalView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             terminalView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            findBarGlassView.topAnchor.constraint(equalTo: terminalView.topAnchor, constant: 6),
+            findBarGlassView.trailingAnchor.constraint(equalTo: terminalView.trailingAnchor, constant: -10),
+            findBarGlassView.heightAnchor.constraint(equalToConstant: 30),
+
+            findBarContainer.topAnchor.constraint(equalTo: findBarGlassView.topAnchor),
+            findBarContainer.leadingAnchor.constraint(equalTo: findBarGlassView.leadingAnchor),
+            findBarContainer.trailingAnchor.constraint(equalTo: findBarGlassView.trailingAnchor),
+            findBarContainer.bottomAnchor.constraint(equalTo: findBarGlassView.bottomAnchor),
+
+            findStack.topAnchor.constraint(equalTo: findBarContainer.topAnchor, constant: 4),
+            findStack.bottomAnchor.constraint(equalTo: findBarContainer.bottomAnchor, constant: -4),
+            findStack.leadingAnchor.constraint(equalTo: findBarContainer.leadingAnchor, constant: 8),
+            findStack.trailingAnchor.constraint(equalTo: findBarContainer.trailingAnchor, constant: -6),
+            findSearchField.widthAnchor.constraint(equalToConstant: 180),
+            findMatchCountLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
 
             problemsView.topAnchor.constraint(equalTo: headerBottomBorder.bottomAnchor),
             problemsView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -354,10 +447,166 @@ public final class TerminalPanelViewController: NSViewController {
         activeSessionIndex = index
         terminalView.session = sessions[index].session
         rebuildTabBar()
+        if isFindBarVisible {
+            refreshActiveSearch(scrollToActive: true)
+        }
     }
 
     public func clearActiveTerminalScrollback() {
         terminalView.clearScrollback()
+        if isFindBarVisible {
+            refreshActiveSearch(scrollToActive: false)
+        }
+    }
+
+    public func showFindBar() {
+        _ = view
+        showTerminal()
+        isFindBarVisible = true
+        findBarGlassView.isHidden = false
+        view.window?.makeFirstResponder(findSearchField)
+        refreshActiveSearch(scrollToActive: true)
+    }
+
+    public func dismissFindBar() {
+        isFindBarVisible = false
+        findBarGlassView.isHidden = true
+        searchMatches = []
+        activeSearchMatchIndex = nil
+        findMatchCountLabel.stringValue = ""
+        terminalView.searchMatches = []
+        terminalView.activeSearchMatch = nil
+        focusTerminal()
+    }
+
+    public func updateSearchQuery(_ query: String) {
+        _ = view
+        findSearchField.stringValue = query
+        if !isFindBarVisible {
+            isFindBarVisible = true
+            findBarGlassView.isHidden = false
+        }
+        refreshActiveSearch(scrollToActive: true)
+    }
+
+    public func findNextMatch() {
+        guard isFindBarVisible || !findSearchField.stringValue.isEmpty else {
+            showFindBar()
+            return
+        }
+        if searchMatches.isEmpty {
+            refreshActiveSearch(scrollToActive: true)
+            return
+        }
+        let nextIndex: Int
+        if let current = activeSearchMatchIndex {
+            nextIndex = (current + 1) % searchMatches.count
+        } else {
+            nextIndex = 0
+        }
+        selectSearchMatch(at: nextIndex, scrollToMatch: true)
+    }
+
+    public func findPreviousMatch() {
+        guard isFindBarVisible || !findSearchField.stringValue.isEmpty else {
+            showFindBar()
+            return
+        }
+        if searchMatches.isEmpty {
+            refreshActiveSearch(scrollToActive: true)
+            return
+        }
+        let previousIndex: Int
+        if let current = activeSearchMatchIndex {
+            previousIndex = (current - 1 + searchMatches.count) % searchMatches.count
+        } else {
+            previousIndex = searchMatches.count - 1
+        }
+        selectSearchMatch(at: previousIndex, scrollToMatch: true)
+    }
+
+    @discardableResult
+    public func jumpToPreviousPrompt() -> Bool {
+        terminalView.jumpToPreviousPrompt()
+    }
+
+    @discardableResult
+    public func jumpToNextPrompt() -> Bool {
+        terminalView.jumpToNextPrompt()
+    }
+
+    public func isResponderInTerminal(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        return view === terminalView
+            || view.isDescendant(of: terminalView)
+            || view === findSearchField
+            || view.isDescendant(of: findSearchField)
+            || view.isDescendant(of: findBarGlassView)
+    }
+
+    public func controlTextDidChange(_ obj: Notification) {
+        guard let control = obj.object as? NSControl, control === findSearchField else { return }
+        refreshActiveSearch(scrollToActive: true)
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === findSearchField else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            dismissFindBar()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if NSApp?.currentEvent?.modifierFlags.contains(.shift) == true {
+                findPreviousMatch()
+            } else {
+                findNextMatch()
+            }
+            return true
+        }
+        return false
+    }
+
+    private func refreshActiveSearch(scrollToActive: Bool) {
+        let query = findSearchField.stringValue
+        guard !query.isEmpty, let session = terminalView.session else {
+            searchMatches = []
+            activeSearchMatchIndex = nil
+            findMatchCountLabel.stringValue = ""
+            terminalView.searchMatches = []
+            terminalView.activeSearchMatch = nil
+            return
+        }
+
+        let matches = session.search(query, caseSensitive: false)
+        searchMatches = matches
+        terminalView.searchMatches = matches
+
+        guard !matches.isEmpty else {
+            activeSearchMatchIndex = nil
+            findMatchCountLabel.stringValue = "0/0"
+            terminalView.activeSearchMatch = nil
+            return
+        }
+
+        let targetIndex: Int
+        if let existing = activeSearchMatchIndex, matches.indices.contains(existing) {
+            targetIndex = existing
+        } else {
+            targetIndex = matches.count - 1
+        }
+        selectSearchMatch(at: targetIndex, scrollToMatch: scrollToActive)
+    }
+
+    private func selectSearchMatch(at index: Int, scrollToMatch: Bool) {
+        guard searchMatches.indices.contains(index) else { return }
+        activeSearchMatchIndex = index
+        let match = searchMatches[index]
+        findMatchCountLabel.stringValue = "\(index + 1)/\(searchMatches.count)"
+        terminalView.activeSearchMatch = match
+        if scrollToMatch {
+            terminalView.session?.scrollToHistoryRow(match.historyRow)
+            terminalView.requestRender()
+        }
     }
 
     public func closeActiveSession() {
@@ -508,11 +757,17 @@ public final class TerminalPanelViewController: NSViewController {
         closeSessionButton.contentTintColor = buttonTint
         clearScrollbackButton.contentTintColor = buttonTint
         hidePanelButton.contentTintColor = buttonTint
+        findBarGlassView.applyChromeTheme(theme)
+        findMatchCountLabel.textColor = Self.nsColor(theme.activeLineNumber)
+        findPreviousButton.contentTintColor = buttonTint
+        findNextButton.contentTintColor = buttonTint
+        findCloseButton.contentTintColor = buttonTint
     }
 
     private func applyModeVisibility() {
         let showingTerminal = activeMode == .terminal
         terminalView.isHidden = !showingTerminal
+        findBarGlassView.isHidden = !(showingTerminal && isFindBarVisible)
         problemsPanelController.view.isHidden = showingTerminal
         modeSeparator.isHidden = !showingTerminal
         tabScrollView.isHidden = !showingTerminal
@@ -577,6 +832,18 @@ public final class TerminalPanelViewController: NSViewController {
 
     @objc private func handleHidePanelButton(_ sender: Any?) {
         onRequestHide?()
+    }
+
+    @objc private func handleFindPreviousButton(_ sender: Any?) {
+        findPreviousMatch()
+    }
+
+    @objc private func handleFindNextButton(_ sender: Any?) {
+        findNextMatch()
+    }
+
+    @objc private func handleFindCloseButton(_ sender: Any?) {
+        dismissFindBar()
     }
 
     private static func nsColor(_ color: RGBAColor) -> NSColor {
