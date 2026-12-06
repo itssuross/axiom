@@ -129,12 +129,15 @@ public final class PTYSession: Sendable {
     }
 
     public func start() throws {
-        let initialSize: (columns: Int, rows: Int) = try state.withLock { s in
+        try start(beforeFork: {})
+    }
+
+    func start(beforeFork: () -> Void) throws {
+        try state.withLock { s in
             if s.isStarted || s.isExited {
                 throw PTYSessionError.alreadyStarted
             }
             s.isStarted = true
-            return (s.grid.columns, s.grid.rows)
         }
 
         let execPath = executable ?? environment["SHELL"] ?? "/bin/zsh"
@@ -182,63 +185,58 @@ public final class PTYSession: Sendable {
             }
         }
 
-        var winSize = winsize(
-            ws_row: UInt16(clamping: initialSize.rows),
-            ws_col: UInt16(clamping: initialSize.columns),
-            ws_xpixel: 0,
-            ws_ypixel: 0
-        )
-        var masterFD: Int32 = -1
-        let pid = forkpty(&masterFD, nil, nil, &winSize)
+        beforeFork()
+        try state.withLock { s in
+            guard !s.isExited else { throw PTYSessionError.notRunning }
+            var winSize = winsize(
+                ws_row: UInt16(clamping: s.grid.rows),
+                ws_col: UInt16(clamping: s.grid.columns),
+                ws_xpixel: 0,
+                ws_ypixel: 0
+            )
+            var fd: Int32 = -1
+            let pid = forkpty(&fd, nil, nil, &winSize)
 
-        if pid < 0 {
-            let err = errno
-            state.withLock { $0.isStarted = false }
-            throw PTYSessionError.forkFailed(err)
-        }
-
-        if pid == 0 {
-            Self.resetChildSignals()
-            if let cWorkDir {
-                _ = chdir(cWorkDir)
+            if pid < 0 {
+                let err = errno
+                s.isStarted = false
+                throw PTYSessionError.forkFailed(err)
             }
-            if let cExecPath {
-                cArgv.withUnsafeMutableBufferPointer { argvBuf in
-                    cEnvp.withUnsafeMutableBufferPointer { envpBuf in
-                        _ = execve(cExecPath, argvBuf.baseAddress, envpBuf.baseAddress)
+
+            // SAFETY: The child execs or exits without unwinding the inherited mutex.
+            if pid == 0 {
+                Self.resetChildSignals()
+                if let cWorkDir {
+                    _ = chdir(cWorkDir)
+                }
+                if let cExecPath {
+                    cArgv.withUnsafeMutableBufferPointer { argvBuf in
+                        cEnvp.withUnsafeMutableBufferPointer { envpBuf in
+                            _ = execve(cExecPath, argvBuf.baseAddress, envpBuf.baseAddress)
+                        }
                     }
                 }
+                _exit(127)
             }
-            _exit(127)
-        }
 
-        let currentFlags = fcntl(masterFD, F_GETFL)
-        if currentFlags >= 0 {
-            _ = fcntl(masterFD, F_SETFL, currentFlags | O_NONBLOCK)
-        }
-        _ = fcntl(masterFD, F_SETFD, FD_CLOEXEC)
+            let masterFD = fd
+            let currentFlags = fcntl(masterFD, F_GETFL)
+            if currentFlags >= 0 {
+                _ = fcntl(masterFD, F_SETFL, currentFlags | O_NONBLOCK)
+            }
+            _ = fcntl(masterFD, F_SETFD, FD_CLOEXEC)
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: ioQueue)
-        source.setEventHandler { [weak self] in
-            self?.handleReadable(fd: masterFD)
-        }
-        source.setCancelHandler {
-            _ = Darwin.close(masterFD)
-        }
-
-        let started = state.withLock { s in
-            guard !s.isExited else { return false }
+            let source = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: ioQueue)
+            source.setEventHandler { [weak self] in
+                self?.handleReadable(fd: masterFD)
+            }
+            source.setCancelHandler {
+                _ = Darwin.close(masterFD)
+            }
             s.masterFD = masterFD
             s.childPID = pid
             s.readSource = source
             source.activate()
-            return true
-        }
-        if !started {
-            Self.terminateProcess(pid, foregroundGroup: tcgetpgrp(masterFD))
-            source.cancel()
-            source.activate()
-            throw PTYSessionError.notRunning
         }
     }
 
