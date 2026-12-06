@@ -1737,6 +1737,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                 do {
                     if action == .stage {
                         try await client.stageHunk(hunk, relativePath: path)
+                        self.workspace.refreshGitState()
                     } else {
                         guard try await client.hunks(relativePath: path).contains(hunk),
                               let editor, editor.controller.fileURL?.standardizedFileURL == url else {
@@ -1745,7 +1746,6 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
                         try self.workspace.revertGitHunk(hunk, in: editor.controller)
                         editor.reloadFromController()
                     }
-                    self.workspace.refreshGitState()
                     self.sourceControlViewController.refreshStatus()
                 } catch {
                     self.presentErrorAlert(title: "Unable to Apply Git Hunk Action", error: error)
