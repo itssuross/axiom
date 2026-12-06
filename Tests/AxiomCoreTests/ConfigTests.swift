@@ -15,6 +15,18 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(AxiomConfig.default.syntaxFontStyles)
     }
 
+    func testAppearanceThemeNamesRoundTrip() throws {
+        let config = try AxiomConfig.load(fromTOML: """
+            [appearance]
+            light_theme = "paper"
+            dark_theme = "midnight"
+            """)
+        XCTAssertEqual(config.theme, "auto")
+        XCTAssertEqual(config.lightTheme, "paper")
+        XCTAssertEqual(config.darkTheme, "midnight")
+        XCTAssertEqual(try AxiomConfig.load(fromTOML: config.serializedTOML()), config)
+    }
+
     func testTOMLCommentsAndSections() throws {
         let source = """
         # Top-level comment
