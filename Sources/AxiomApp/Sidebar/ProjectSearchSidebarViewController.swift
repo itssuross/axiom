@@ -67,6 +67,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     private var isPreparingReplacePreview = false
     private var searchErrorMessage: String?
     private var searchGeneration: UInt64 = 0
+    private var searchCancellation: ProjectScanCancellation?
     private var debounceWorkItem: DispatchWorkItem?
 
     private let controlsContainer = NSView()
@@ -89,6 +90,10 @@ public final class ProjectSearchSidebarViewController: NSViewController,
         self.onSelectMatch = onSelectMatch
         self.onDidReplaceAll = onDidReplaceAll
         super.init(nibName: nil, bundle: nil)
+    }
+
+    deinit {
+        searchCancellation?.cancel()
     }
 
     @available(*, unavailable)
@@ -342,10 +347,12 @@ public final class ProjectSearchSidebarViewController: NSViewController,
         defer { isPreparingReplacePreview = false }
         let replacement = replaceField.stringValue
         let generation = reportGeneration
+        let queryGeneration = searchGeneration
         let preview = await Task.detached(priority: .userInitiated) {
             ProjectSearcher.previewReplacements(in: report, replacement: replacement)
         }.value
-        guard reportGeneration == generation, replaceField.stringValue == replacement else { return }
+        guard reportGeneration == generation, searchGeneration == queryGeneration,
+              replaceField.stringValue == replacement else { return }
 
         let previewController = ProjectReplacePreviewPanelController(
             preview: preview,
@@ -376,7 +383,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.onDidReplaceAll?()
-                    self.executeSearch()
+                    self.scheduleSearch(immediate: true)
                 }
             } catch {
                 let message = error.localizedDescription
@@ -427,17 +434,22 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     private func scheduleSearch(immediate: Bool) {
+        searchCancellation?.cancel()
+        searchCancellation = nil
+        searchGeneration &+= 1
+        let generation = searchGeneration
         debounceWorkItem?.cancel()
         debounceWorkItem = nil
 
-        if immediate {
+        if immediate || searchField.stringValue.isEmpty {
             executeSearch()
             return
         }
 
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
-                self?.executeSearch()
+                guard let self, self.searchGeneration == generation else { return }
+                self.executeSearch()
             }
         }
         debounceWorkItem = item
@@ -448,7 +460,6 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     private func executeSearch() {
-        searchGeneration &+= 1
         let generation = searchGeneration
         let pattern = searchField.stringValue
 
@@ -469,11 +480,15 @@ public final class ProjectSearchSidebarViewController: NSViewController,
             isRegex: regexButton.state == .on
         )
 
+        let cancellation = ProjectScanCancellation()
+        searchCancellation = cancellation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outcome: Result<ProjectSearchReport, ProjectSearchError>
             do {
-                let report = try ProjectSearcher.search(query: query, in: index)
+                let report = try ProjectSearcher.search(query: query, in: index, cancellation: cancellation)
                 outcome = .success(report)
+            } catch is CancellationError {
+                return
             } catch let error as ProjectSearchError {
                 outcome = .failure(error)
             } catch {
