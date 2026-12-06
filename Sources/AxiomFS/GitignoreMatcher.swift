@@ -33,7 +33,7 @@ public struct GitignoreMatcher: Sendable, Equatable {
     }
 
     public func addingRules(from content: String, baseDirectory: String = "") -> GitignoreMatcher {
-        let lines = content.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }).map(String.init)
+        let lines = content.unicodeScalars.split(separator: "\n").map(String.init)
         return addingRules(lines, baseDirectory: baseDirectory)
     }
 
@@ -208,19 +208,21 @@ public struct GitignoreMatcher: Sendable, Equatable {
             }
 
             if scalar == "*" {
-                if i + 1 < count && scalars[i + 1] == "*" {
-                    let atSegmentStart = (i == 0 || scalars[i - 1] == "/")
-                    if atSegmentStart && i + 2 < count && scalars[i + 2] == "/" {
-                        tokens.append(.doubleStarSlash)
-                        i += 3
+                let start = i
+                repeat { i += 1 } while i < count && scalars[i] == "*"
+                let atSegmentStart = tokens.isEmpty || tokens.last == .literal("/")
+                if i - start >= 2 && atSegmentStart {
+                    if i == count {
+                        tokens.append(.doubleStar)
                         continue
                     }
-                    tokens.append(.doubleStar)
-                    i += 2
-                    continue
+                    if scalars[i] == "/" {
+                        tokens.append(.doubleStarSlash)
+                        i += 1
+                        continue
+                    }
                 }
                 tokens.append(.star)
-                i += 1
                 continue
             }
 
