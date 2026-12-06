@@ -169,4 +169,31 @@ final class ThemeLoaderTests: XCTestCase {
         XCTAssertEqual(EditorTheme.resolve(config: config, systemIsDark: false, themesDirectory: directory), .axiomDark)
     }
 
+    func testResolveThemeWithMultilineTOMLStrings() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "axiom-multiline-theme-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let customTOML = #"""
+        [theme]
+        name = """Example theme"""
+        notes = '''
+        Multiline literal metadata
+        '''
+
+        [colors]
+        background = "#123456"
+        """#
+        try customTOML.write(
+            to: tempDir.appending(path: "example.toml"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let resolved = EditorTheme.resolve(named: "example", themesDirectory: tempDir)
+        XCTAssertEqual(resolved.name, "Example theme")
+        XCTAssertEqual(resolved.background, RGBAColor(hex: "#123456"))
+    }
+
 }
