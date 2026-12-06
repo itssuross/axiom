@@ -28,14 +28,20 @@ public final class EditorController {
         self.language = .plainText
     }
 
-    public static func loadDefaultConfig(from url: URL = AxiomConfig.defaultConfigURL) -> AxiomConfig {
-        guard FileManager.default.fileExists(atPath: url.path),
-            let source = try? String(contentsOf: url, encoding: .utf8),
-            let parsed = try? AxiomConfig.load(fromTOML: source)
-        else {
+    public static func loadConfigIfValid(from url: URL = AxiomConfig.defaultConfigURL) -> AxiomConfig? {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             return .default
         }
+        guard let source = try? String(contentsOf: url, encoding: .utf8),
+            let parsed = try? AxiomConfig.load(fromTOML: source)
+        else {
+            return nil
+        }
         return parsed
+    }
+
+    public static func loadDefaultConfig(from url: URL = AxiomConfig.defaultConfigURL) -> AxiomConfig {
+        loadConfigIfValid(from: url) ?? .default
     }
 
     public var displayTitle: String {
