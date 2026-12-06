@@ -21,16 +21,23 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
                 return
             }
             oldValue?.onOutput = nil
+            outputSource?.cancel()
+            outputSource = nil
             clearSelection()
             scrollAccumulatorY = 0
             lastSyncedGridSize = nil
             if let session {
                 session.scrollToBottom()
-                session.onOutput = { [weak self] in
-                    Task { @MainActor [weak self] in
-                        self?.handleSessionOutput()
+                let source = DispatchSource.makeUserDataAddSource(queue: .main)
+                source.setEventHandler { [weak self, weak session] in
+                    MainActor.assumeIsolated {
+                        guard let self, let session, self.session === session else { return }
+                        self.handleSessionOutput()
                     }
                 }
+                outputSource = source
+                source.activate()
+                session.onOutput = { source.add(data: 1) }
                 syncSessionSize()
             }
             requestRender()
@@ -53,6 +60,7 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
         session?.viewportScrollOffset ?? 0
     }
 
+    private var outputSource: (any DispatchSourceUserDataAdd)?
     private var renderer: MetalTerminalRenderer?
     private var needsRender: Bool = false
     private var retryRenderTask: Task<Void, Never>?
@@ -85,6 +93,8 @@ public final class TerminalView: NSView, NSUserInterfaceValidations {
     }
 
     isolated deinit {
+        session?.onOutput = nil
+        outputSource?.cancel()
         cancelRenderRetry()
     }
 
