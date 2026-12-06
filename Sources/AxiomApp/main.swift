@@ -1,5 +1,6 @@
 import AppKit
 import AxiomCore
+import Darwin
 import Foundation
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -8,11 +9,46 @@ if arguments.contains("--version") || arguments.contains("-v") {
     exit(0)
 }
 
+if arguments.contains("--help") || arguments.contains("-h") {
+    print("""
+    Axiom \(AxiomVersion.current)
+    Usage: axiom [file or folder ...]
+      -h, --help     Show this help
+      -v, --version  Show the version
+    """)
+    exit(0)
+}
+
+let paths = arguments.filter { !$0.hasPrefix("-") }.map {
+    URL(fileURLWithPath: $0).standardizedFileURL
+}
+let bundleURL = Bundle.main.bundleURL.resolvingSymlinksInPath()
+let launchGuard = "AXIOM_LAUNCHED_BY_LAUNCH_SERVICES"
+if bundleURL.pathExtension == "app", getppid() != 1, ProcessInfo.processInfo.environment[launchGuard] != "1" {
+    let launch = Process()
+    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    var options = ["-a", bundleURL.path, "--env", "\(launchGuard)=1"]
+    if let path = ProcessInfo.processInfo.environment["PATH"] {
+        options += ["--env", "PATH=\(path)"]
+    }
+    if !paths.isEmpty {
+        options += ["-n", "--args"] + paths.map(\.path)
+    }
+    launch.arguments = options
+    do {
+        try launch.run()
+        launch.waitUntilExit()
+        exit(launch.terminationStatus)
+    } catch {
+        FileHandle.standardError.write(Data("Axiom could not launch: \(error.localizedDescription)\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+}
+
 var initialDirectoryURL: URL?
 var initialFileURLs: [URL] = []
 
-for arg in arguments where !arg.hasPrefix("-") {
-    let url = URL(fileURLWithPath: arg).standardizedFileURL
+for url in paths {
     var isDirectory: ObjCBool = false
     if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
         if initialDirectoryURL == nil {
