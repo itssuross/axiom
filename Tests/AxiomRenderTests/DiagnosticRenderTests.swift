@@ -201,4 +201,108 @@ final class DiagnosticRenderTests: XCTestCase {
         XCTAssertTrue(enabledFrame.glyphs.contains { $0.color == theme.lineNumber.simd })
         XCTAssertEqual(document.rope.toString(), "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4")
     }
+
+    @MainActor
+    func testInlineDiagnosticsHandleWideGlyphsGutterClippingAndLongLineCompactBadges() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let theme = EditorTheme.axiomDark
+        let longLine = String(repeating: "x", count: 140)
+        let document = TextDocument(text: "short\n\(longLine)\nwide")
+
+        let wideMessage = "漢字🚀測試錯誤訊息"
+        let diagnostics: [LSPDiagnostic] = [
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 0, character: 5)),
+                severity: .warning,
+                message: "Short line warning"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 1, character: 10), end: LSPPosition(line: 1, character: 15)),
+                severity: .error,
+                message: "Error on very long line"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 1, character: 20), end: LSPPosition(line: 1, character: 25)),
+                severity: .warning,
+                message: "Secondary warning on long line"
+            ),
+            LSPDiagnostic(
+                range: LSPRange(start: LSPPosition(line: 2, character: 0), end: LSPPosition(line: 2, character: 4)),
+                severity: .error,
+                message: wideMessage
+            ),
+        ]
+
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 360, height: 200),
+            metrics: metrics,
+            showLineNumbers: true
+        )
+        let gutterWidth = viewport.gutterWidth(lineCount: 3)
+
+        let wideLayout = try XCTUnwrap(FrameInstanceBuilder.inlineDiagnosticLayout(
+            for: [diagnostics[3]],
+            line: 2,
+            lineColumns: 4,
+            lineCount: 3,
+            viewport: viewport
+        ))
+        XCTAssertFalse(wideLayout.summary.isCompactBadge)
+        let measuredWideCols = wideLayout.summary.text.reduce(0) { $0 + max(1, viewport.visualColumn(in: String($1))) }
+        XCTAssertEqual(wideLayout.summary.visualColumns, measuredWideCols)
+        XCTAssertGreaterThan(wideLayout.summary.visualColumns, wideLayout.summary.text.count)
+        XCTAssertLessThanOrEqual(wideLayout.pillRect.x + wideLayout.pillRect.width, wideLayout.clipMaxX + 0.01)
+
+        let longLineLayout = try XCTUnwrap(FrameInstanceBuilder.inlineDiagnosticLayout(
+            for: [diagnostics[1], diagnostics[2]],
+            line: 1,
+            lineColumns: longLine.count,
+            lineCount: 3,
+            viewport: viewport
+        ))
+        XCTAssertTrue(longLineLayout.summary.isCompactBadge)
+        XCTAssertEqual(longLineLayout.summary.text, "E+1")
+        XCTAssertGreaterThanOrEqual(longLineLayout.pillRect.x, gutterWidth)
+        XCTAssertLessThanOrEqual(longLineLayout.pillRect.x + longLineLayout.pillRect.width, longLineLayout.clipMaxX + 0.01)
+
+        var scrolledViewport = viewport
+        scrolledViewport.scrollOffset = CGPoint(x: 120, y: 0)
+        let scrolledLayout = try XCTUnwrap(FrameInstanceBuilder.inlineDiagnosticLayout(
+            for: [diagnostics[0]],
+            line: 0,
+            lineColumns: 5,
+            lineCount: 3,
+            viewport: scrolledViewport
+        ))
+        XCTAssertGreaterThanOrEqual(scrolledLayout.pillRect.x, gutterWidth)
+
+        let scrolledFrame = FrameInstanceBuilder.build(
+            document: document,
+            viewport: scrolledViewport,
+            theme: theme,
+            atlas: atlas,
+            cursorVisible: false,
+            diagnostics: diagnostics,
+            showInlineDiagnostics: true
+        )
+        let warningGlyphs = scrolledFrame.glyphs.filter { $0.color == theme.diagnosticWarning.simd }
+        for glyph in warningGlyphs {
+            XCTAssertGreaterThanOrEqual(CGFloat(glyph.origin.x), gutterWidth - 0.01)
+            XCTAssertLessThanOrEqual(CGFloat(glyph.origin.x + glyph.size.x), scrolledLayout.clipMaxX + 0.5)
+        }
+
+        scrolledViewport.scrollOffset = CGPoint(x: 600, y: 0)
+        XCTAssertNil(FrameInstanceBuilder.inlineDiagnosticLayout(
+            for: [diagnostics[0]],
+            line: 0,
+            lineColumns: 5,
+            lineCount: 3,
+            viewport: scrolledViewport
+        ))
+    }
 }
