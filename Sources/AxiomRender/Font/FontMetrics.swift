@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-public struct FontMetrics: Sendable, Equatable {
+public struct FontMetrics: Sendable, Equatable, Hashable {
     public let fontFamily: String
     public let pointSize: CGFloat
     public let lineHeightMultiplier: CGFloat
