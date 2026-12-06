@@ -55,6 +55,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
 
     public var onSelectMatch: ((SearchMatch) -> Void)?
     public var onDidReplaceAll: (() -> Void)?
+    public var dirtyOpenFileURLsProvider: (() -> Set<URL>)?
     public private(set) var activeReplacePreviewController: ProjectReplacePreviewPanelController?
 
     private var projectIndex: ProjectIndex?
@@ -354,9 +355,11 @@ public final class ProjectSearchSidebarViewController: NSViewController,
         guard reportGeneration == generation, searchGeneration == queryGeneration,
               replaceField.stringValue == replacement else { return }
 
+        let dirtyOpenURLs = dirtyOpenFileURLsProvider?() ?? []
         let previewController = ProjectReplacePreviewPanelController(
             preview: preview,
             theme: currentTheme,
+            dirtyOpenFileURLs: dirtyOpenURLs,
             onConfirm: { [weak self] confirmedPreview, includedMatchIDs in
                 guard let self else { return }
                 self.activeReplacePreviewController = nil
