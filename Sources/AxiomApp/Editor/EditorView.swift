@@ -108,9 +108,12 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     private var cursorVisible: Bool = false
     private var blinkTimer: Timer?
     private var needsRender: Bool = false
+    private var retryRenderTask: Task<Void, Never>?
 
     internal var isCursorVisible: Bool { cursorVisible }
     internal var isCursorBlinkActive: Bool { blinkTimer?.isValid == true }
+    internal var hasPendingRender: Bool { needsRender || retryRenderTask != nil }
+    internal var nextDrawableProvider: ((CAMetalLayer) -> CAMetalDrawable?)?
     private var isFocusedInWindow: Bool { window?.firstResponder === self }
 
     private var dragAnchorOffset: Int?
@@ -157,6 +160,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
 
     isolated deinit {
         stopBlinkTimer()
+        cancelRenderRetry()
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -181,6 +185,7 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             stopBlinkTimer()
+            cancelRenderRetry()
             cursorVisible = false
         }
         super.viewWillMove(toWindow: newWindow)
@@ -523,15 +528,21 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     private func renderNow() {
-        needsRender = false
+        cancelRenderRetry()
         updateScrollbars()
         guard bounds.width > 0, bounds.height > 0,
             let renderer,
-            let metalLayer,
-            let drawable = metalLayer.nextDrawable()
+            let metalLayer
         else {
             return
         }
+        let acquiredDrawable = nextDrawableProvider != nil ? nextDrawableProvider?(metalLayer) : metalLayer.nextDrawable()
+        guard let drawable = acquiredDrawable else {
+            needsRender = true
+            scheduleRenderRetry()
+            return
+        }
+        needsRender = false
 
         let visibleRange = viewport.visibleLineRange(lineCount: controller.document.rope.lineCount)
         let syntaxTokens = highlighter.tokens(
@@ -563,6 +574,21 @@ public final class EditorView: NSView, @MainActor NSTextInputClient {
             syntaxFontStyles: controller.config.syntaxFontStyles,
             to: drawable
         )
+    }
+
+    private func scheduleRenderRetry() {
+        guard retryRenderTask == nil, window != nil else { return }
+        retryRenderTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard let self, !Task.isCancelled else { return }
+            self.retryRenderTask = nil
+            self.renderIfNeeded()
+        }
+    }
+
+    private func cancelRenderRetry() {
+        retryRenderTask?.cancel()
+        retryRenderTask = nil
     }
 
     private func startBlinkTimer() {
