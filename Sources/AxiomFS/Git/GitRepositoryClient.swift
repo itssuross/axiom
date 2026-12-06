@@ -1,3 +1,4 @@
+import Darwin
 import Dispatch
 import Foundation
 import Synchronization
@@ -60,15 +61,14 @@ public struct GitRepositoryClient: Sendable {
 
     public func status() async throws -> GitWorkspaceStatus {
         let output = try await runGitOrThrow([
-            "-c", "core.quotepath=false",
-            "status", "--porcelain=v1", "-b",
+            "status", "--porcelain=v1", "-b", "-z", "--untracked-files=all",
         ])
         return Self.parseStatusOutput(output)
     }
 
     public func stage(relativePaths: [String]) async throws {
         guard !relativePaths.isEmpty else { return }
-        _ = try await runGitOrThrow(["add", "--"] + relativePaths)
+        _ = try await runGitOrThrow(["--literal-pathspecs", "add", "--"] + relativePaths)
     }
 
     public func stageAll() async throws {
@@ -79,9 +79,9 @@ public struct GitRepositoryClient: Sendable {
         guard !relativePaths.isEmpty else { return }
         // Unborn repositories have no HEAD commit yet, so `git reset HEAD` fails and we must remove from the index.
         if try await hasHeadCommit() {
-            _ = try await runGitOrThrow(["reset", "HEAD", "--"] + relativePaths)
+            _ = try await runGitOrThrow(["--literal-pathspecs", "reset", "HEAD", "--"] + relativePaths)
         } else {
-            _ = try await runGitOrThrow(["rm", "--cached", "--"] + relativePaths)
+            _ = try await runGitOrThrow(["--literal-pathspecs", "rm", "--cached", "--"] + relativePaths)
         }
     }
 
@@ -89,25 +89,31 @@ public struct GitRepositoryClient: Sendable {
         if isUntracked {
             let resolvedRoot = repositoryRoot.standardizedFileURL.resolvingSymlinksInPath()
             let targetURL = resolvedRoot.appending(path: relativePath).standardizedFileURL
+            let resolvedParent = targetURL.deletingLastPathComponent().resolvingSymlinksInPath()
+            let resolvedTarget = resolvedParent.appendingPathComponent(targetURL.lastPathComponent)
             let rootPrefix = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
-            guard targetURL.path.hasPrefix(rootPrefix) else {
+            guard resolvedTarget.path.hasPrefix(rootPrefix) else {
                 throw GitRepositoryError.commandFailed(
                     "Refusing to remove path outside repository root: \(relativePath)"
                 )
             }
+            var info = stat()
+            guard lstat(resolvedTarget.path, &info) == 0, (info.st_mode & S_IFMT) != S_IFDIR else {
+                throw GitRepositoryError.commandFailed("Expected an untracked file: \(relativePath)")
+            }
             do {
-                try FileManager.default.removeItem(at: targetURL)
+                try FileManager.default.removeItem(at: resolvedTarget)
             } catch {
                 throw GitRepositoryError.commandFailed(error.localizedDescription)
             }
             return
         }
 
-        _ = try await runGitOrThrow(["checkout", "--", relativePath])
+        _ = try await runGitOrThrow(["--literal-pathspecs", "checkout", "--", relativePath])
     }
 
     public func diff(relativePath: String, staged: Bool) async throws -> String {
-        var arguments = ["diff", "--no-color", "--no-ext-diff"]
+        var arguments = ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff"]
         if staged {
             arguments.append("--cached")
         }
@@ -228,32 +234,29 @@ public struct GitRepositoryClient: Sendable {
         var unstaged: [GitFileChange] = []
         var untracked: [GitFileChange] = []
 
-        for rawLine in output.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
-            if rawLine.hasPrefix("## ") {
-                branchName = parseBranchName(rawLine.dropFirst(3))
+        var records = output.utf8.split(separator: 0).makeIterator()
+        while let record = records.next() {
+            let header = Array(record.prefix(3))
+            guard header.count == 3, header[2] == UInt8(ascii: " ") else { continue }
+            let path = String(decoding: record.dropFirst(3), as: UTF8.self)
+            let x = header[0]
+            let y = header[1]
+            if x == UInt8(ascii: "#") && y == UInt8(ascii: "#") {
+                branchName = parseBranchName(path[...])
                 continue
             }
 
-            let utf8 = rawLine.utf8
-            guard utf8.count >= 4 else { continue }
-
-            let xIndex = utf8.startIndex
-            let yIndex = utf8.index(after: xIndex)
-            let spaceIndex = utf8.index(after: yIndex)
-            let pathStartIndex = utf8.index(after: spaceIndex)
-
-            let x = utf8[xIndex]
-            let y = utf8[yIndex]
-            guard utf8[spaceIndex] == UInt8(ascii: " ") else { continue }
-
-            let rawPath = String(rawLine[pathStartIndex...])
-            let path = normalizePorcelainPath(rawPath, isRenameOrCopy: isRenameOrCopyCode(x) || isRenameOrCopyCode(y))
+            if isRenameOrCopyCode(x) || isRenameOrCopyCode(y) {
+                _ = records.next()
+            }
+            guard !path.isEmpty else { continue }
 
             if x == UInt8(ascii: "!") && y == UInt8(ascii: "!") {
                 continue
             }
 
             if x == UInt8(ascii: "?") && y == UInt8(ascii: "?") {
+                guard !path.hasSuffix("/") else { continue }
                 untracked.append(GitFileChange(relativePath: path, kind: .untracked, isStaged: false))
                 continue
             }
@@ -325,18 +328,5 @@ public struct GitRepositoryClient: Sendable {
         default:
             return nil
         }
-    }
-
-    private static func normalizePorcelainPath(_ rawPath: String, isRenameOrCopy: Bool) -> String {
-        var candidate = rawPath
-        if isRenameOrCopy, let arrowRange = candidate.range(of: " -> ") {
-            candidate = String(candidate[arrowRange.upperBound...])
-        }
-        if candidate.hasPrefix("\"") && candidate.hasSuffix("\"") && candidate.count >= 2 {
-            candidate = String(candidate.dropFirst().dropLast())
-                .replacingOccurrences(of: "\\\"", with: "\"")
-                .replacingOccurrences(of: "\\\\", with: "\\")
-        }
-        return candidate
     }
 }
