@@ -12,6 +12,7 @@ final class EditorScrollbarTests: XCTestCase {
         let window = NSWindow(contentRect: editor.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = editor
+        window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         editor.layoutSubtreeIfNeeded()
 
@@ -20,6 +21,10 @@ final class EditorScrollbarTests: XCTestCase {
         let horizontal = try XCTUnwrap(scrollers.first { $0.bounds.width > $0.bounds.height })
         XCTAssertFalse(vertical.isHidden)
         XCTAssertFalse(horizontal.isHidden)
+        XCTAssertTrue(vertical.isEnabled)
+        XCTAssertTrue(horizontal.isEnabled)
+        XCTAssertNotEqual(vertical.usableParts, .noScrollerParts)
+        XCTAssertNotEqual(horizontal.usableParts, .noScrollerParts)
         XCTAssertEqual(vertical.doubleValue, 0)
         XCTAssertEqual(horizontal.doubleValue, 0)
         let maxY = editor.viewport.maxScrollY(lineCount: 2_000)
@@ -35,23 +40,30 @@ final class EditorScrollbarTests: XCTestCase {
         XCTAssertTrue(horizontal.sendAction(horizontal.action, to: horizontal.target))
         XCTAssertEqual(editor.viewport.scrollOffset.x, maxX * 0.4, accuracy: 0.01)
 
+        controller.document.selections = .caret(at: 0)
         let verticalKnob = vertical.rect(for: .knob)
         let verticalTrack = vertical.rect(for: .knobSlot)
+        let grabInEditor = vertical.convert(NSPoint(x: verticalKnob.midX, y: verticalKnob.midY), to: editor)
+        XCTAssertTrue(editor.hitTest(grabInEditor) === vertical)
         let grab = vertical.convert(NSPoint(x: verticalKnob.midX, y: verticalKnob.midY), to: nil)
         let destination = vertical.convert(
             NSPoint(x: verticalKnob.midX, y: vertical.isFlipped ? verticalTrack.maxY : verticalTrack.minY), to: nil
         )
-        vertical.mouseDown(with: try mouse(.leftMouseDown, at: grab, window: window))
-        vertical.mouseDragged(with: try mouse(.leftMouseDragged, at: destination, window: window))
-        vertical.mouseUp(with: try mouse(.leftMouseUp, at: destination, window: window))
+        window.sendEvent(try mouse(.leftMouseDown, at: grab, window: window))
+        window.sendEvent(try mouse(.leftMouseDragged, at: destination, window: window))
+        window.sendEvent(try mouse(.leftMouseUp, at: destination, window: window))
         XCTAssertEqual(editor.viewport.scrollOffset.y, maxY, accuracy: 0.01)
+        XCTAssertEqual(controller.document.selections, .caret(at: 0))
 
         let track = horizontal.rect(for: .knobSlot)
         XCTAssertGreaterThan(track.width, 0)
+        let clickInEditor = horizontal.convert(NSPoint(x: track.maxX - 1, y: track.midY), to: editor)
+        XCTAssertTrue(editor.hitTest(clickInEditor) === horizontal)
         let click = horizontal.convert(NSPoint(x: track.maxX - 1, y: track.midY), to: nil)
-        horizontal.mouseDown(with: try mouse(.leftMouseDown, at: click, window: window))
-        horizontal.mouseUp(with: try mouse(.leftMouseUp, at: click, window: window))
+        window.sendEvent(try mouse(.leftMouseDown, at: click, window: window))
+        window.sendEvent(try mouse(.leftMouseUp, at: click, window: window))
         XCTAssertEqual(editor.viewport.scrollOffset.x, maxX, accuracy: 0.01)
+        XCTAssertEqual(controller.document.selections, .caret(at: 0))
 
         controller.document = .init(text: "short")
         editor.reloadFromController()
