@@ -80,6 +80,23 @@ public actor LSPClient {
     }
 
     public let spec: LSPServerSpec
+    private struct SemanticTokenSnapshot: Decodable {
+        let resultId: String?
+        let data: [UInt32]
+    }
+
+    private struct SemanticTokenDelta: Decodable {
+        struct Edit: Decodable {
+            let start: Int
+            let deleteCount: Int
+            let data: [UInt32]?
+        }
+
+        let resultId: String?
+        let edits: [Edit]
+    }
+
+    private var semanticSnapshots: [String: SemanticTokenSnapshot] = [:]
     public private(set) var capabilities: LSPServerCapabilities?
 
     private var transport: LSPProcessTransport?
@@ -174,6 +191,25 @@ public actor LSPClient {
                     "references": .object([
                         "dynamicRegistration": .bool(false),
                     ]),
+                    "signatureHelp": .object([
+                        "signatureInformation": .object([
+                            "activeParameterSupport": .bool(true),
+                            "parameterInformation": .object(["labelOffsetSupport": .bool(true)]),
+                        ]),
+                    ]),
+                    "inlayHint": .object(["dynamicRegistration": .bool(false)]),
+                    "semanticTokens": .object([
+                        "requests": .object([
+                            "range": .bool(true),
+                            "full": .object(["delta": .bool(true)]),
+                        ]),
+                        "tokenTypes": .array(LSPSemanticTokensOptions.tokenTypes.map(JSONValue.string)),
+                        "tokenModifiers": .array(LSPSemanticTokensOptions.tokenModifiers.map(JSONValue.string)),
+                        "formats": .array([.string("relative")]),
+                        "overlappingTokenSupport": .bool(false),
+                        "multilineTokenSupport": .bool(false),
+                        "augmentsSyntaxTokens": .bool(true),
+                    ]),
                     "documentSymbol": .object([
                         "hierarchicalDocumentSymbolSupport": .bool(true),
                     ]),
@@ -249,6 +285,7 @@ public actor LSPClient {
         activeTransport?.terminate()
         transport = nil
         capabilities = nil
+        semanticSnapshots.removeAll()
         openDocumentTexts.removeAll()
         diagnosticsHandler = nil
         terminationHandler = nil
@@ -353,6 +390,7 @@ public actor LSPClient {
     }
 
     public func didClose(uri: String) async throws {
+        semanticSnapshots.removeValue(forKey: LSPURI.normalize(uri))
         guard transport != nil, isInitialized else { throw LSPClientError.notInitialized }
         openDocumentTexts.removeValue(forKey: LSPURI.normalize(uri))
         guard capabilities?.synchronizesOpenClose == true else { return }
@@ -418,6 +456,103 @@ public actor LSPClient {
             return links.map { LSPLocation(uri: $0.targetUri, range: $0.targetSelectionRange) }
         }
         throw LSPClientError.invalidResponse
+    }
+
+    public func signatureHelp(
+        uri: String,
+        position: LSPPosition,
+        trigger: String? = nil,
+        isRetrigger: Bool = false
+    ) async throws -> LSPSignatureHelp? {
+        guard let provider = capabilities?.signatureHelpProvider else { return nil }
+        if let trigger, provider.triggerCharacters?.contains(trigger) != true,
+           !(isRetrigger && provider.retriggerCharacters?.contains(trigger) == true) {
+            return nil
+        }
+        var params = textDocumentPositionParams(uri: uri, position: position).objectValue ?? [:]
+        var context: [String: JSONValue] = [
+            "triggerKind": .int(trigger == nil ? (isRetrigger ? 3 : 1) : 2),
+            "isRetrigger": .bool(isRetrigger),
+        ]
+        if let trigger { context["triggerCharacter"] = .string(trigger) }
+        params["context"] = .object(context)
+        let result = try await sendRequest(
+            method: "textDocument/signatureHelp", params: .object(params), requireInitialized: true,
+            sendsCancellation: true
+        )
+        return result.isNull ? nil : try decodeValue(LSPSignatureHelp.self, from: result)
+    }
+
+    public func inlayHints(uri: String, range: LSPRange) async throws -> [LSPInlayHint] {
+        guard capabilities?.inlayHintProvider == true else { return [] }
+        let result = try await sendRequest(
+            method: "textDocument/inlayHint",
+            params: .object(["textDocument": .object(["uri": .string(uri)]), "range": encodeRange(range)]),
+            requireInitialized: true, sendsCancellation: true
+        )
+        return result.isNull ? [] : try decodeValue([LSPInlayHint].self, from: result)
+    }
+
+    func semanticTokens(uri: String, range: LSPRange) async throws -> (data: [UInt32], isFull: Bool)? {
+        guard let provider = capabilities?.semanticTokensProvider else { return nil }
+        let uri = LSPURI.normalize(uri)
+        var params: [String: JSONValue] = ["textDocument": .object(["uri": .string(uri)])]
+        if !provider.supportsFull {
+            guard provider.supportsRange else { return nil }
+            params["range"] = encodeRange(range)
+            let result = try await sendRequest(
+                method: "textDocument/semanticTokens/range", params: .object(params),
+                requireInitialized: true, sendsCancellation: true
+            )
+            let data = result.isNull ? [] : try decodeValue(SemanticTokenSnapshot.self, from: result).data
+            return (data, false)
+        }
+
+        if provider.supportsDelta, let previous = semanticSnapshots[uri], let id = previous.resultId {
+            params["previousResultId"] = .string(id)
+            do {
+                let result = try await sendRequest(
+                    method: "textDocument/semanticTokens/full/delta", params: .object(params),
+                    requireInitialized: true, sendsCancellation: true
+                )
+                try Task.checkCancellation()
+                let snapshot: SemanticTokenSnapshot
+                if result.isNull {
+                    snapshot = SemanticTokenSnapshot(resultId: nil, data: [])
+                } else if let full = try? decodeValue(SemanticTokenSnapshot.self, from: result) {
+                    snapshot = full
+                } else {
+                    let delta = try decodeValue(SemanticTokenDelta.self, from: result)
+                    var data = previous.data
+                    var upperBound = data.count
+                    for edit in delta.edits.reversed() {
+                        guard edit.start >= 0, edit.start <= upperBound,
+                              edit.deleteCount >= 0, edit.deleteCount <= upperBound - edit.start
+                        else { throw LSPClientError.invalidResponse }
+                        data.replaceSubrange(edit.start..<(edit.start + edit.deleteCount), with: edit.data ?? [])
+                        upperBound = edit.start
+                    }
+                    guard data.count.isMultiple(of: 5) else { throw LSPClientError.invalidResponse }
+                    snapshot = SemanticTokenSnapshot(resultId: delta.resultId, data: data)
+                }
+                semanticSnapshots[uri] = snapshot
+                return (snapshot.data, true)
+            } catch {
+                try Task.checkCancellation()
+                params.removeValue(forKey: "previousResultId")
+            }
+        }
+
+        let result = try await sendRequest(
+            method: "textDocument/semanticTokens/full", params: .object(params),
+            requireInitialized: true, sendsCancellation: true
+        )
+        try Task.checkCancellation()
+        let snapshot = result.isNull
+            ? SemanticTokenSnapshot(resultId: nil, data: [])
+            : try decodeValue(SemanticTokenSnapshot.self, from: result)
+        if provider.supportsDelta { semanticSnapshots[uri] = snapshot }
+        return (snapshot.data, true)
     }
 
     public func documentSymbols(uri: String) async throws -> [LSPDocumentSymbol] {
@@ -795,6 +930,7 @@ public actor LSPClient {
         transport = nil
         isInitialized = false
         capabilities = nil
+        semanticSnapshots.removeAll()
         openDocumentTexts.removeAll()
         diagnosticsHandler = nil
         terminationHandler = nil
