@@ -1242,6 +1242,14 @@ public final class WorkspaceController {
         scrollTopLineByEditorID[ObjectIdentifier(editor)] = max(0, line)
     }
 
+    func splitRatio(for id: UUID) -> Double? {
+        splitRatiosByID[id]
+    }
+
+    func recordSplitRatio(_ ratio: Double, for id: UUID) {
+        splitRatiosByID[id] = ratio
+    }
+
     public func makeSessionSnapshot(
         sessionID: String,
         sidebarVisible: Bool,
@@ -1428,7 +1436,7 @@ public final class WorkspaceController {
                 for (id, value) in rhs.ratios {
                     ratios[id] = value
                 }
-                ratios[splitID] = min(max(ratio, 0.1), 0.9)
+                ratios[splitID] = ratio.isFinite ? min(max(ratio, 0), 1) : 0.5
 
                 var scrollLines = lhs.scrollLines
                 for (id, line) in rhs.scrollLines {
