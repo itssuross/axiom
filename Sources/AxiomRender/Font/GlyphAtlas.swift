@@ -94,6 +94,13 @@ public final class GlyphAtlas {
     internal private(set) var lastGrowthUVScale: SIMD2<Float> = SIMD2<Float>(1, 1)
     internal var pendingOperationCount: Int { pendingOperations.count }
 
+    internal func uvScale(fromWidth previousWidth: Int, height previousHeight: Int) -> SIMD2<Float> {
+        SIMD2<Float>(
+            Float(previousWidth) / Float(arrayTexture.width),
+            Float(previousHeight) / Float(arrayTexture.height)
+        )
+    }
+
     public private(set) var metrics: FontMetrics
 
     public var cachedGlyphCount: Int {
@@ -653,6 +660,8 @@ public final class GlyphAtlas {
     }
 
     private func allocateSlot(width: Int, height: Int) -> (slice: Int, x: Int, y: Int) {
+        let initialWidth = arrayTexture.width
+        let initialHeight = arrayTexture.height
         while true {
             var state = sliceStates[activeSlice]
             if state.cursorX + width + Self.padding > arrayTexture.width {
@@ -670,6 +679,9 @@ public final class GlyphAtlas {
                 state.shelfHeight = max(state.shelfHeight, height)
                 state.lastUsedFrame = currentFrameIndex
                 sliceStates[activeSlice] = state
+                if arrayTexture.width != initialWidth || arrayTexture.height != initialHeight {
+                    lastGrowthUVScale = uvScale(fromWidth: initialWidth, height: initialHeight)
+                }
                 return (slice: activeSlice, x: originX, y: originY)
             }
 
