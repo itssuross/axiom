@@ -1,8 +1,9 @@
-import AxiomApp
+@testable import AxiomApp
 import AxiomCore
 import AxiomFS
 import AxiomRender
 import Foundation
+import Synchronization
 import XCTest
 
 @MainActor
@@ -144,6 +145,45 @@ final class WorkspaceControllerTests: XCTestCase {
         workspace.toggleTheme()
         XCTAssertEqual(workspace.theme, .axiomDark)
         XCTAssertTrue(workspace.tabs.allSatisfy { $0.theme == .axiomDark })
+    }
+
+    func testDirectoryRefreshPublishesOnlyLatestScanAndCoalescesPendingRequests() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "old".write(to: root.appending(path: "old.txt"), atomically: true, encoding: .utf8)
+        let older = try DirectoryScanner.scan(rootURL: root)
+        try "new".write(to: root.appending(path: "new.txt"), atomically: true, encoding: .utf8)
+        let newest = try DirectoryScanner.scan(rootURL: root)
+
+        let workspace = WorkspaceController(config: .default)
+        let firstCanFinish = DispatchSemaphore(value: 0)
+        let skippedRuns = Atomic(false)
+        var published: [[String]] = []
+        workspace.onWorkspaceChanged = { [weak workspace] in
+            if let paths = workspace?.projectIndex?.allFiles.map(\.relativePath) {
+                published.append(paths)
+            }
+        }
+
+        workspace.scheduleDirectoryRefresh {
+            _ = firstCanFinish.wait(timeout: .now() + .seconds(3))
+            return older
+        }
+        workspace.scheduleDirectoryRefresh {
+            skippedRuns.store(true, ordering: .relaxed)
+            return older
+        }
+        workspace.scheduleDirectoryRefresh { newest }
+        firstCanFinish.signal()
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while published.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertFalse(skippedRuns.load(ordering: .relaxed))
+        XCTAssertEqual(published, [newest.allFiles.map(\.relativePath)])
+        XCTAssertEqual(workspace.projectIndex, newest)
     }
 
     func testLiveFSEventsRefreshUpdatesProjectIndex() throws {
