@@ -131,7 +131,7 @@ public final class MetalRenderContext {
             touchAtlas(metrics)
             return existing
         }
-        let created = GlyphAtlas(device: device, metrics: metrics)
+        let created = GlyphAtlas(device: device, metrics: metrics, prewarmASCII: true)
         atlases[metrics] = created
         touchAtlas(metrics)
         if atlases.count > Self.maxCachedAtlases, let evicted = atlasAccessOrder.first, evicted != metrics {
@@ -271,7 +271,7 @@ public final class MetalRenderContext {
 
     fragment float4 quad_fragment(
         QuadVertexOut in [[stage_in]],
-        texture2d<float> atlasTexture [[texture(0)]]
+        texture2d_array<float> atlasTexture [[texture(0)]]
     ) {
         if (in.kind == 0u) {
             return in.color;
@@ -292,7 +292,7 @@ public final class MetalRenderContext {
             address::clamp_to_edge,
             filter::linear
         );
-        float4 texel = atlasTexture.sample(atlasSampler, in.uv);
+        float4 texel = atlasTexture.sample(atlasSampler, in.uv, in.atlasPage);
 
         if (in.kind == 3u) {
             if (texel.a <= 0.0) {
