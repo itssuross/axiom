@@ -146,22 +146,49 @@ public final class EditorFrameCache {
         var rebuiltLines = 0
         var visibleLayouts: [Int: FrameInstanceBuilder.LineLayout] = [:]
         visibleLayouts.reserveCapacity(visibleRange.count)
+        var ephemeralLineGlyphs: [Int: [GlyphInstance]] = [:]
         var syncedAtlasWidth = atlas.texture.width
         var syncedAtlasHeight = atlas.texture.height
+        var syncedEvictionCount = atlas.evictionCount
 
         @discardableResult
-        func syncAtlasGrowth(from previousGeneration: UInt64) -> SIMD2<Float>? {
-            guard atlas.growthGeneration != previousGeneration else { return nil }
-            let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
-            syncedAtlasWidth = atlas.texture.width
-            syncedAtlasHeight = atlas.texture.height
-            textGlyphsScratch.rescaleAllUVs(by: uvScale)
-            overlayBadgeGlyphsScratch.rescaleAllUVs(by: uvScale)
-            gutterGlyphsScratch.rescaleAllUVs(by: uvScale)
-            for key in lineCache.keys {
-                lineCache[key]?.glyphs.rescaleAllUVs(by: uvScale)
+        func syncAtlasGrowth(from previousGeneration: UInt64) -> (uvScale: SIMD2<Float>?, evictedSlices: [Int]) {
+            var appliedScale: SIMD2<Float>?
+            var evictedSlices: [Int] = []
+            if atlas.growthGeneration != previousGeneration {
+                let uvScale = atlas.uvScale(fromWidth: syncedAtlasWidth, height: syncedAtlasHeight)
+                syncedAtlasWidth = atlas.texture.width
+                syncedAtlasHeight = atlas.texture.height
+                textGlyphsScratch.rescaleAllUVs(by: uvScale)
+                overlayBadgeGlyphsScratch.rescaleAllUVs(by: uvScale)
+                gutterGlyphsScratch.rescaleAllUVs(by: uvScale)
+                for key in lineCache.keys {
+                    lineCache[key]?.glyphs.rescaleAllUVs(by: uvScale)
+                }
+                for key in ephemeralLineGlyphs.keys {
+                    ephemeralLineGlyphs[key]?.rescaleAllUVs(by: uvScale)
+                }
+                appliedScale = uvScale
             }
-            if let current = header {
+            if atlas.evictionCount != syncedEvictionCount {
+                evictedSlices = Array(atlas.evictedSlices(since: syncedEvictionCount))
+                syncedEvictionCount = atlas.evictionCount
+                for slice in evictedSlices {
+                    let page = UInt32(slice)
+                    textGlyphsScratch.removeAll { $0.atlasPage == page }
+                    overlayBadgeGlyphsScratch.removeAll { $0.atlasPage == page }
+                    gutterGlyphsScratch.removeAll { $0.atlasPage == page }
+                    for key in Array(lineCache.keys) {
+                        if lineCache[key]?.glyphs.contains(where: { $0.atlasPage == page }) == true {
+                            lineCache.removeValue(forKey: key)
+                        }
+                    }
+                    for key in Array(ephemeralLineGlyphs.keys) {
+                        ephemeralLineGlyphs[key]?.removeAll { $0.atlasPage == page }
+                    }
+                }
+            }
+            if appliedScale != nil || !evictedSlices.isEmpty, let current = header {
                 header = CacheHeader(
                     metrics: current.metrics,
                     theme: current.theme,
@@ -175,7 +202,7 @@ public final class EditorFrameCache {
                     atlasGeneration: atlas.atlasGeneration
                 )
             }
-            return uvScale
+            return (appliedScale, evictedSlices)
         }
 
         var missingLines: [(line: Int, text: String, tokens: [SyntaxToken])] = []
@@ -184,6 +211,9 @@ public final class EditorFrameCache {
             let lineTokens = SyntaxToken.overlay(semanticTokens[line, default: []], on: syntaxTokens[line, default: []])
             if var cached = lineCache[line], cached.tokens == lineTokens, cached.hints == viewport.inlayHints[line, default: []] {
                 if !cached.needsTextCheck {
+                    for glyph in cached.glyphs {
+                        atlas.markSliceUsed(Int(glyph.atlasPage))
+                    }
                     visibleLayouts[line] = cached.layout
                     reusedLines += 1
                     continue
@@ -192,6 +222,9 @@ public final class EditorFrameCache {
                 if cached.text.utf8.elementsEqual(lineText.utf8) {
                     cached.needsTextCheck = false
                     lineCache[line] = cached
+                    for glyph in cached.glyphs {
+                        atlas.markSliceUsed(Int(glyph.atlasPage))
+                    }
                     visibleLayouts[line] = cached.layout
                     reusedLines += 1
                     continue
@@ -214,6 +247,7 @@ public final class EditorFrameCache {
             columnOffsets.reserveCapacity(lineText.utf8.count + 1)
             var lineGlyphs: [GlyphInstance] = []
             lineGlyphs.reserveCapacity(lineText.utf8.count)
+            var lineAffectedByEviction = false
 
             func appendLineGlyph(
                 _ entry: GlyphEntry, page: Int, at column: Int, color: SIMD4<Float>, xOffset: CGFloat = 0
@@ -239,8 +273,17 @@ public final class EditorFrameCache {
             }
 
             func syncLocalAtlasGrowth(from previousGeneration: UInt64) {
-                if let uvScale = syncAtlasGrowth(from: previousGeneration) {
+                let change = syncAtlasGrowth(from: previousGeneration)
+                if let uvScale = change.uvScale {
                     lineGlyphs.rescaleAllUVs(by: uvScale)
+                }
+                for slice in change.evictedSlices {
+                    let page = UInt32(slice)
+                    let beforeCount = lineGlyphs.count
+                    lineGlyphs.removeAll { $0.atlasPage == page }
+                    if lineGlyphs.count != beforeCount {
+                        lineAffectedByEviction = true
+                    }
                 }
             }
 
@@ -380,14 +423,19 @@ public final class EditorFrameCache {
                 FrameInstanceBuilder.ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column)
             )
             let layout = FrameInstanceBuilder.LineLayout(columnOffsets: columnOffsets, totalColumns: column, hintColumns: hintColumns)
-            lineCache[line] = CachedLine(
-                text: lineText,
-                hints: viewport.inlayHints[line, default: []],
-                tokens: lineTokens,
-                layout: layout,
-                glyphs: lineGlyphs,
-                needsTextCheck: false
-            )
+            if lineAffectedByEviction {
+                lineCache.removeValue(forKey: line)
+                ephemeralLineGlyphs[line] = lineGlyphs
+            } else {
+                lineCache[line] = CachedLine(
+                    text: lineText,
+                    hints: viewport.inlayHints[line, default: []],
+                    tokens: lineTokens,
+                    layout: layout,
+                    glyphs: lineGlyphs,
+                    needsTextCheck: false
+                )
+            }
             visibleLayouts[line] = layout
             rebuiltLines += 1
         }
@@ -395,6 +443,8 @@ public final class EditorFrameCache {
         for line in visibleRange {
             if let cached = lineCache[line] {
                 textGlyphsScratch.append(contentsOf: cached.glyphs)
+            } else if let ephemeral = ephemeralLineGlyphs[line] {
+                textGlyphsScratch.append(contentsOf: ephemeral)
             }
         }
 
