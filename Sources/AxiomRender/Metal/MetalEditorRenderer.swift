@@ -17,35 +17,35 @@ public enum MetalRendererError: Error, Sendable {
 
 @MainActor
 public final class MetalEditorRenderer {
-    public let device: MTLDevice
-    public let atlas: GlyphAtlas
+    public let context: MetalRenderContext
+    public var device: MTLDevice { context.device }
+    public private(set) var atlas: GlyphAtlas
 
-    private let commandQueue: MTLCommandQueue
-    private let rectPipeline: MTLRenderPipelineState
-    private let glyphPipeline: MTLRenderPipelineState
+    private let usesSharedAtlas: Bool
 
     private static let ringBufferCount = 3
 
     private let inFlightSemaphore = DispatchSemaphore(value: MetalEditorRenderer.ringBufferCount)
     private let frameCache = EditorFrameCache()
-    private var rectBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalEditorRenderer.ringBufferCount)
-    private var glyphBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalEditorRenderer.ringBufferCount)
+    private var quadBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalEditorRenderer.ringBufferCount)
     private var caretBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalEditorRenderer.ringBufferCount)
+    private var staticQuadsScratch: [QuadInstance] = []
+    private var caretQuadsScratch: [QuadInstance] = []
     private var staticSlot: Int = 0
     private var caretSlot: Int = 0
 
+    private struct QuadBatch {
+        let range: Range<Int>
+        let texture: MTLTexture
+    }
+
     private struct CachedStaticFrame {
         let slot: Int
-        let backgroundRectCount: Int
-        let gutterRectCount: Int
-        let textGlyphCount: Int
-        let totalGlyphCount: Int
+        let batches: [QuadBatch]
         let scrollOffsetY: Float
         let viewportSize: CGSize
         let atlasGeneration: UInt64
-        let textGlyphBatches: [(Range<Int>, MTLTexture)]
-        let gutterGlyphBatches: [(Range<Int>, MTLTexture)]
-        let caretRects: [RectInstance]
+        let caretQuads: [QuadInstance]
     }
 
     private var cachedStaticFrame: CachedStaticFrame?
@@ -57,48 +57,42 @@ public final class MetalEditorRenderer {
 
     public private(set) var lastUploadedByteCount: Int = 0
     public private(set) var lastDrawCallCount: Int = 0
+    public private(set) var lastPipelineSwitchCount: Int = 0
     public private(set) var lastReusedLineCount: Int = 0
     public private(set) var lastRebuiltLineCount: Int = 0
     public private(set) var lastGPUDurationSeconds: Double = 0
     public private(set) var lastFrameWasCursorBlinkFastPath: Bool = false
 
     public convenience init(device: MTLDevice, metrics: FontMetrics = FontMetrics()) throws {
-        let atlas = GlyphAtlas(device: device, metrics: metrics)
-        try self.init(device: device, atlas: atlas)
+        let context = try MetalRenderContext.shared(for: device)
+        self.init(context: context, metrics: metrics)
     }
 
-    public init(device: MTLDevice, atlas: GlyphAtlas) throws {
-        guard let commandQueue = device.makeCommandQueue() else {
-            throw MetalRendererError.commandQueueUnavailable
-        }
+    public convenience init(device: MTLDevice, atlas: GlyphAtlas) throws {
+        let context = try MetalRenderContext.shared(for: device)
+        self.init(context: context, atlas: atlas)
+    }
 
-        let library = try Self.makeShaderLibrary(device: device)
-        guard let rectVertex = library.makeFunction(name: "rect_vertex") else {
-            throw MetalRendererError.shaderFunctionMissing("rect_vertex")
-        }
-        guard let rectFragment = library.makeFunction(name: "rect_fragment") else {
-            throw MetalRendererError.shaderFunctionMissing("rect_fragment")
-        }
-        guard let glyphVertex = library.makeFunction(name: "glyph_vertex") else {
-            throw MetalRendererError.shaderFunctionMissing("glyph_vertex")
-        }
-        guard let glyphFragment = library.makeFunction(name: "glyph_fragment") else {
-            throw MetalRendererError.shaderFunctionMissing("glyph_fragment")
-        }
+    public init(context: MetalRenderContext, metrics: FontMetrics = FontMetrics()) {
+        self.context = context
+        self.atlas = context.glyphAtlas(for: metrics)
+        self.usesSharedAtlas = true
+    }
 
-        self.device = device
+    public init(context: MetalRenderContext, atlas: GlyphAtlas) {
+        self.context = context
         self.atlas = atlas
-        self.commandQueue = commandQueue
-        self.rectPipeline = try Self.makePipelineState(
-            device: device,
-            vertexFunction: rectVertex,
-            fragmentFunction: rectFragment
-        )
-        self.glyphPipeline = try Self.makePipelineState(
-            device: device,
-            vertexFunction: glyphVertex,
-            fragmentFunction: glyphFragment
-        )
+        self.usesSharedAtlas = false
+    }
+
+    public func updateMetrics(_ metrics: FontMetrics) {
+        guard atlas.metrics != metrics else { return }
+        if usesSharedAtlas {
+            atlas = context.glyphAtlas(for: metrics)
+        } else {
+            atlas.reset(metrics: metrics)
+        }
+        invalidateFrameCache()
     }
 
     public func invalidateFrameCache() {
@@ -147,7 +141,7 @@ public final class MetalEditorRenderer {
         lastRebuiltLineCount = frameCache.lastRebuiltLineCount
         lastFrameWasCursorBlinkFastPath = false
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
             return
         }
 
@@ -190,7 +184,7 @@ public final class MetalEditorRenderer {
         guard let cached = cachedStaticFrame,
               cached.atlasGeneration == atlas.atlasGeneration,
               cached.viewportSize == viewportSize,
-              let commandBuffer = commandQueue.makeCommandBuffer()
+              let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return false
         }
@@ -256,7 +250,7 @@ public final class MetalEditorRenderer {
         descriptor.storageMode = .shared
 
         guard let targetTexture = device.makeTexture(descriptor: descriptor),
-            let commandBuffer = commandQueue.makeCommandBuffer()
+            let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return nil
         }
@@ -336,7 +330,7 @@ public final class MetalEditorRenderer {
         descriptor.storageMode = .shared
 
         guard let targetTexture = device.makeTexture(descriptor: descriptor),
-              let commandBuffer = commandQueue.makeCommandBuffer()
+              let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return nil
         }
@@ -395,88 +389,47 @@ public final class MetalEditorRenderer {
         let currentCaretSlot = caretSlot
         caretSlot = (caretSlot + 1) % Self.ringBufferCount
 
-        let staticRectCount = frames.backgroundRectCount + frames.gutterRectCount
-        let staticRectsSlice = frames.rects.prefix(staticRectCount)
+        packStaticQuads(from: frames)
+        caretQuadsScratch.removeAll(keepingCapacity: true)
+        caretQuadsScratch.reserveCapacity(caretRects.count)
+        for rect in caretRects {
+            caretQuadsScratch.append(QuadInstance(rect: rect))
+        }
+
+        let batches = buildQuadBatches(quads: staticQuadsScratch, textures: frames.atlasTextures)
+
         var uploadedBytes = 0
-        let rectBuffer = uploadSlice(staticRectsSlice, into: &rectBuffers[currentStaticSlot], uploadedBytes: &uploadedBytes)
-        let glyphBuffer = uploadInstances(frames.glyphs, into: &glyphBuffers[currentStaticSlot], uploadedBytes: &uploadedBytes)
+        let quadBuffer = uploadInstances(staticQuadsScratch, into: &quadBuffers[currentStaticSlot], uploadedBytes: &uploadedBytes)
         let caretBuffer: MTLBuffer?
-        if cursorVisible && !caretRects.isEmpty {
-            caretBuffer = uploadInstances(caretRects, into: &caretBuffers[currentCaretSlot], uploadedBytes: &uploadedBytes)
+        if cursorVisible && !caretQuadsScratch.isEmpty {
+            caretBuffer = uploadInstances(caretQuadsScratch, into: &caretBuffers[currentCaretSlot], uploadedBytes: &uploadedBytes)
         } else {
             caretBuffer = nil
         }
 
-        let textBatches = frames.textGlyphCount > 0 ? frames.glyphBatches(in: 0..<frames.textGlyphCount) : []
-        let gutterGlyphCount = frames.glyphs.count - frames.textGlyphCount
-        let gutterBatches = gutterGlyphCount > 0 ? frames.glyphBatches(in: frames.textGlyphCount..<frames.glyphs.count) : []
-
         cachedStaticFrame = CachedStaticFrame(
             slot: currentStaticSlot,
-            backgroundRectCount: frames.backgroundRectCount,
-            gutterRectCount: frames.gutterRectCount,
-            textGlyphCount: frames.textGlyphCount,
-            totalGlyphCount: frames.glyphs.count,
+            batches: batches,
             scrollOffsetY: frames.scrollOffsetY,
             viewportSize: viewportSize,
             atlasGeneration: atlas.atlasGeneration,
-            textGlyphBatches: textBatches,
-            gutterGlyphBatches: gutterBatches,
-            caretRects: caretRects
+            caretQuads: caretQuadsScratch
         )
 
-        var uniforms = ViewportUniforms(
-            viewportSize: SIMD2<Float>(Float(viewportSize.width), Float(viewportSize.height)),
-            scrollOffset: SIMD2<Float>(0, frames.scrollOffsetY)
+        let drawCalls = encodeUnifiedQuads(
+            encoder: encoder,
+            quadBuffer: quadBuffer,
+            batches: batches,
+            caretBuffer: caretBuffer,
+            caretCount: cursorVisible ? caretQuadsScratch.count : 0,
+            viewportSize: viewportSize,
+            scrollOffsetY: frames.scrollOffsetY
         )
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-
-        var drawCalls = 0
-        if let rectBuffer, frames.backgroundRectCount > 0 {
-            drawRects(encoder: encoder, buffer: rectBuffer, baseInstance: 0, count: frames.backgroundRectCount)
-            drawCalls += 1
-        }
-        if let glyphBuffer, !textBatches.isEmpty {
-            for (range, texture) in textBatches {
-                drawGlyphs(
-                    encoder: encoder,
-                    buffer: glyphBuffer,
-                    texture: texture,
-                    baseInstance: range.lowerBound,
-                    count: range.count
-                )
-                drawCalls += 1
-            }
-        }
-        if let rectBuffer, frames.gutterRectCount > 0 {
-            drawRects(
-                encoder: encoder,
-                buffer: rectBuffer,
-                baseInstance: frames.backgroundRectCount,
-                count: frames.gutterRectCount
-            )
-            drawCalls += 1
-        }
-        if let glyphBuffer, !gutterBatches.isEmpty {
-            for (range, texture) in gutterBatches {
-                drawGlyphs(
-                    encoder: encoder,
-                    buffer: glyphBuffer,
-                    texture: texture,
-                    baseInstance: range.lowerBound,
-                    count: range.count
-                )
-                drawCalls += 1
-            }
-        }
-        if let caretBuffer, cursorVisible && !caretRects.isEmpty {
-            drawRects(encoder: encoder, buffer: caretBuffer, baseInstance: 0, count: caretRects.count)
-            drawCalls += 1
-        }
 
         encoder.endEncoding()
         lastUploadedByteCount = uploadedBytes
         lastDrawCallCount = drawCalls
+        lastPipelineSwitchCount = 0
         return true
     }
 
@@ -500,117 +453,151 @@ public final class MetalEditorRenderer {
         let currentCaretSlot = caretSlot
         caretSlot = (caretSlot + 1) % Self.ringBufferCount
 
-        let rectBuffer = rectBuffers[cached.slot]
-        let glyphBuffer = glyphBuffers[cached.slot]
+        let quadBuffer = quadBuffers[cached.slot]
         var uploadedBytes = 0
         let caretBuffer: MTLBuffer?
-        if cursorVisible && !cached.caretRects.isEmpty {
-            caretBuffer = uploadInstances(cached.caretRects, into: &caretBuffers[currentCaretSlot], uploadedBytes: &uploadedBytes)
+        if cursorVisible && !cached.caretQuads.isEmpty {
+            caretBuffer = uploadInstances(cached.caretQuads, into: &caretBuffers[currentCaretSlot], uploadedBytes: &uploadedBytes)
         } else {
             caretBuffer = nil
         }
 
-        var uniforms = ViewportUniforms(
-            viewportSize: SIMD2<Float>(Float(cached.viewportSize.width), Float(cached.viewportSize.height)),
-            scrollOffset: SIMD2<Float>(0, cached.scrollOffsetY)
+        let drawCalls = encodeUnifiedQuads(
+            encoder: encoder,
+            quadBuffer: quadBuffer,
+            batches: cached.batches,
+            caretBuffer: caretBuffer,
+            caretCount: cursorVisible ? cached.caretQuads.count : 0,
+            viewportSize: cached.viewportSize,
+            scrollOffsetY: cached.scrollOffsetY
         )
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-
-        var drawCalls = 0
-        if let rectBuffer, cached.backgroundRectCount > 0 {
-            drawRects(encoder: encoder, buffer: rectBuffer, baseInstance: 0, count: cached.backgroundRectCount)
-            drawCalls += 1
-        }
-        if let glyphBuffer, !cached.textGlyphBatches.isEmpty {
-            for (range, texture) in cached.textGlyphBatches {
-                drawGlyphs(
-                    encoder: encoder,
-                    buffer: glyphBuffer,
-                    texture: texture,
-                    baseInstance: range.lowerBound,
-                    count: range.count
-                )
-                drawCalls += 1
-            }
-        }
-        if let rectBuffer, cached.gutterRectCount > 0 {
-            drawRects(
-                encoder: encoder,
-                buffer: rectBuffer,
-                baseInstance: cached.backgroundRectCount,
-                count: cached.gutterRectCount
-            )
-            drawCalls += 1
-        }
-        if let glyphBuffer, !cached.gutterGlyphBatches.isEmpty {
-            for (range, texture) in cached.gutterGlyphBatches {
-                drawGlyphs(
-                    encoder: encoder,
-                    buffer: glyphBuffer,
-                    texture: texture,
-                    baseInstance: range.lowerBound,
-                    count: range.count
-                )
-                drawCalls += 1
-            }
-        }
-        if let caretBuffer, cursorVisible && !cached.caretRects.isEmpty {
-            drawRects(encoder: encoder, buffer: caretBuffer, baseInstance: 0, count: cached.caretRects.count)
-            drawCalls += 1
-        }
 
         encoder.endEncoding()
         lastUploadedByteCount = uploadedBytes
         lastDrawCallCount = drawCalls
+        lastPipelineSwitchCount = 0
         return true
     }
 
-    private func drawRects(
-        encoder: MTLRenderCommandEncoder,
-        buffer: MTLBuffer,
-        baseInstance: Int,
-        count: Int
-    ) {
-        encoder.setRenderPipelineState(rectPipeline)
-        encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-        encoder.drawPrimitives(
-            type: .triangleStrip,
-            vertexStart: 0,
-            vertexCount: 4,
-            instanceCount: count,
-            baseInstance: baseInstance
-        )
+    private func packStaticQuads(from frames: FrameInstances) {
+        let staticRectCount = frames.backgroundRectCount + frames.gutterRectCount
+        staticQuadsScratch.removeAll(keepingCapacity: true)
+        staticQuadsScratch.reserveCapacity(staticRectCount + frames.glyphs.count)
+
+        for rect in frames.rects.prefix(frames.backgroundRectCount) {
+            staticQuadsScratch.append(QuadInstance(rect: rect))
+        }
+        for glyph in frames.glyphs.prefix(frames.textGlyphCount) {
+            staticQuadsScratch.append(QuadInstance(glyph: glyph))
+        }
+        let gutterRectEnd = min(frames.rects.count, staticRectCount)
+        if frames.backgroundRectCount < gutterRectEnd {
+            for rect in frames.rects[frames.backgroundRectCount..<gutterRectEnd] {
+                staticQuadsScratch.append(QuadInstance(rect: rect))
+            }
+        }
+        if frames.textGlyphCount < frames.glyphs.count {
+            for glyph in frames.glyphs[frames.textGlyphCount..<frames.glyphs.count] {
+                staticQuadsScratch.append(QuadInstance(glyph: glyph))
+            }
+        }
     }
 
-    private func drawGlyphs(
+    private func buildQuadBatches(quads: [QuadInstance], textures: [MTLTexture]) -> [QuadBatch] {
+        guard !quads.isEmpty else { return [] }
+        let fallbackTexture = textures.first ?? atlas.texture
+        if textures.count <= 1 {
+            return [QuadBatch(range: 0..<quads.count, texture: fallbackTexture)]
+        }
+
+        var batches: [QuadBatch] = []
+        var batchStart = 0
+        var activePage: Int? = nil
+
+        for index in quads.indices {
+            let quad = quads[index]
+            let isGlyph = quad.kind >= QuadInstance.kindMonochromeGlyph
+            guard isGlyph else { continue }
+            let page = Int(quad.atlasPage)
+            if let current = activePage, current != page {
+                let tex = textures.indices.contains(current) ? textures[current] : fallbackTexture
+                batches.append(QuadBatch(range: batchStart..<index, texture: tex))
+                batchStart = index
+            }
+            activePage = page
+        }
+
+        let finalTexture: MTLTexture
+        if let activePage, textures.indices.contains(activePage) {
+            finalTexture = textures[activePage]
+        } else {
+            finalTexture = fallbackTexture
+        }
+        batches.append(QuadBatch(range: batchStart..<quads.count, texture: finalTexture))
+        return batches
+    }
+
+    private func encodeUnifiedQuads(
         encoder: MTLRenderCommandEncoder,
-        buffer: MTLBuffer,
-        texture: MTLTexture,
-        baseInstance: Int,
-        count: Int
-    ) {
-        encoder.setRenderPipelineState(glyphPipeline)
-        encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-        encoder.setFragmentTexture(texture, index: 0)
-        encoder.drawPrimitives(
-            type: .triangleStrip,
-            vertexStart: 0,
-            vertexCount: 4,
-            instanceCount: count,
-            baseInstance: baseInstance
+        quadBuffer: MTLBuffer?,
+        batches: [QuadBatch],
+        caretBuffer: MTLBuffer?,
+        caretCount: Int,
+        viewportSize: CGSize,
+        scrollOffsetY: Float
+    ) -> Int {
+        let hasStatic = quadBuffer != nil && !batches.isEmpty
+        let hasCarets = caretBuffer != nil && caretCount > 0
+        guard hasStatic || hasCarets else { return 0 }
+
+        encoder.setRenderPipelineState(context.quadPipeline)
+        var uniforms = ViewportUniforms(
+            viewportSize: SIMD2<Float>(Float(viewportSize.width), Float(viewportSize.height)),
+            scrollOffset: SIMD2<Float>(0, scrollOffsetY)
         )
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
+
+        var drawCalls = 0
+        var boundTexture: MTLTexture?
+
+        if let quadBuffer, !batches.isEmpty {
+            encoder.setVertexBuffer(quadBuffer, offset: 0, index: 0)
+            for batch in batches {
+                if boundTexture !== batch.texture {
+                    encoder.setFragmentTexture(batch.texture, index: 0)
+                    boundTexture = batch.texture
+                }
+                encoder.drawPrimitives(
+                    type: .triangleStrip,
+                    vertexStart: 0,
+                    vertexCount: 4,
+                    instanceCount: batch.range.count,
+                    baseInstance: batch.range.lowerBound
+                )
+                drawCalls += 1
+            }
+        }
+
+        if let caretBuffer, caretCount > 0 {
+            if boundTexture == nil {
+                encoder.setFragmentTexture(atlas.texture, index: 0)
+            }
+            encoder.setVertexBuffer(caretBuffer, offset: 0, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: caretCount,
+                baseInstance: 0
+            )
+            drawCalls += 1
+        }
+
+        return drawCalls
     }
 
     private func uploadInstances<T>(
         _ instances: [T],
-        into buffer: inout MTLBuffer?,
-        uploadedBytes: inout Int
-    ) -> MTLBuffer? {
-        uploadSlice(instances[...], into: &buffer, uploadedBytes: &uploadedBytes)
-    }
-
-    private func uploadSlice<T>(
-        _ instances: ArraySlice<T>,
         into buffer: inout MTLBuffer?,
         uploadedBytes: inout Int
     ) -> MTLBuffer? {
@@ -644,180 +631,8 @@ public final class MetalEditorRenderer {
         return result
     }
 
-    private static func makePipelineState(
-        device: MTLDevice,
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction
-    ) throws -> MTLRenderPipelineState {
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = vertexFunction
-        descriptor.fragmentFunction = fragmentFunction
-        if let attachment = descriptor.colorAttachments[0] {
-            attachment.pixelFormat = .bgra8Unorm
-            attachment.isBlendingEnabled = true
-            attachment.rgbBlendOperation = .add
-            attachment.alphaBlendOperation = .add
-            attachment.sourceRGBBlendFactor = .sourceAlpha
-            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            attachment.sourceAlphaBlendFactor = .one
-            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        }
-        return try device.makeRenderPipelineState(descriptor: descriptor)
-    }
-
-    private static func makeShaderLibrary(device: MTLDevice) throws -> MTLLibrary {
-        if let bundled = try? device.makeDefaultLibrary(bundle: .module) {
-            return bundled
-        }
-        if let url = Bundle.module.url(forResource: "EditorShaders", withExtension: "metal"),
-            let source = try? String(contentsOf: url, encoding: .utf8)
-        {
-            return try device.makeLibrary(source: source, options: nil)
-        }
-        return try device.makeLibrary(source: embeddedShaderSource, options: nil)
-    }
-
     private struct ViewportUniforms {
         var viewportSize: SIMD2<Float>
         var scrollOffset: SIMD2<Float>
     }
-
-    private static let embeddedShaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct ViewportUniforms {
-        float2 viewportSize;
-        float2 scrollOffset;
-    };
-
-    struct RectInstance {
-        float2 origin;
-        float2 size;
-        float4 color;
-        uint4 flags;
-    };
-
-    struct GlyphInstance {
-        float2 origin;
-        float2 size;
-        float2 uvMin;
-        float2 uvMax;
-        float4 color;
-        uint32_t isColorGlyph;
-        uint32_t atlasPage;
-        uint32_t flags;
-        uint32_t _padding2;
-    };
-
-    struct RectVertexOut {
-        float4 position [[position]];
-        float2 localPos;
-        float2 quadSize [[flat]];
-        float4 color;
-        uint4 flags [[flat]];
-    };
-
-    struct GlyphVertexOut {
-        float4 position [[position]];
-        float2 uv;
-        float4 color;
-        uint32_t isColorGlyph [[flat]];
-    };
-
-    constant float2 kQuadCorners[4] = {
-        float2(0.0, 0.0),
-        float2(1.0, 0.0),
-        float2(0.0, 1.0),
-        float2(1.0, 1.0),
-    };
-
-    static inline float4 pointToNDC(float2 point, float2 viewportSize) {
-        float2 safeSize = max(viewportSize, float2(1.0, 1.0));
-        float x = (point.x / safeSize.x) * 2.0 - 1.0;
-        float y = 1.0 - (point.y / safeSize.y) * 2.0;
-        return float4(x, y, 0.0, 1.0);
-    }
-
-    vertex RectVertexOut rect_vertex(
-        uint vertexID [[vertex_id]],
-        uint instanceID [[instance_id]],
-        constant RectInstance *instances [[buffer(0)]],
-        constant ViewportUniforms &uniforms [[buffer(1)]]
-    ) {
-        RectInstance instance = instances[instanceID];
-        float2 corner = kQuadCorners[vertexID];
-        float2 origin = instance.origin;
-        if (instance.flags.y != 0) {
-            origin.y -= uniforms.scrollOffset.y;
-        }
-        float2 point = origin + corner * instance.size;
-
-        RectVertexOut out;
-        out.position = pointToNDC(point, uniforms.viewportSize);
-        out.localPos = corner * instance.size;
-        out.quadSize = instance.size;
-        out.color = instance.color;
-        out.flags = instance.flags;
-        return out;
-    }
-
-    fragment float4 rect_fragment(RectVertexOut in [[stage_in]]) {
-        if (in.flags.x == 1) {
-            float midY = in.quadSize.y * 0.5;
-            float amplitude = max(0.5, in.quadSize.y * 0.3);
-            float waveY = midY + sin(in.localPos.x * 1.5707963) * amplitude;
-            float dist = abs(in.localPos.y - waveY);
-            float halfThickness = 0.55;
-            float aa = max(0.35, fwidth(in.localPos.y));
-            float alpha = 1.0 - smoothstep(halfThickness - aa * 0.5, halfThickness + aa * 0.5, dist);
-            return float4(in.color.rgb, in.color.a * alpha);
-        }
-        return in.color;
-    }
-
-    vertex GlyphVertexOut glyph_vertex(
-        uint vertexID [[vertex_id]],
-        uint instanceID [[instance_id]],
-        constant GlyphInstance *instances [[buffer(0)]],
-        constant ViewportUniforms &uniforms [[buffer(1)]]
-    ) {
-        GlyphInstance instance = instances[instanceID];
-        float2 corner = kQuadCorners[vertexID];
-        float2 origin = instance.origin;
-        if ((instance.flags & 1u) != 0u) {
-            origin.y -= uniforms.scrollOffset.y;
-        }
-        float2 point = origin + corner * instance.size;
-
-        GlyphVertexOut out;
-        out.position = pointToNDC(point, uniforms.viewportSize);
-        out.uv = mix(instance.uvMin, instance.uvMax, corner);
-        out.color = instance.color;
-        out.isColorGlyph = instance.isColorGlyph;
-        return out;
-    }
-
-    fragment float4 glyph_fragment(
-        GlyphVertexOut in [[stage_in]],
-        texture2d<float> atlasTexture [[texture(0)]]
-    ) {
-        constexpr sampler atlasSampler(
-            coord::normalized,
-            address::clamp_to_edge,
-            filter::linear
-        );
-        float4 texel = atlasTexture.sample(atlasSampler, in.uv);
-
-        if (in.isColorGlyph != 0) {
-            if (texel.a <= 0.0) {
-                return float4(0.0);
-            }
-            float3 unpremultiplied = texel.rgb / texel.a;
-            return float4(unpremultiplied, texel.a * in.color.a);
-        }
-
-        return float4(in.color.rgb, in.color.a * texel.a);
-    }
-    """
 }
