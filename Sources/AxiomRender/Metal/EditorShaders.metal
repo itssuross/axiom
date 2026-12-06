@@ -3,6 +3,7 @@ using namespace metal;
 
 struct ViewportUniforms {
     float2 viewportSize;
+    float2 scrollOffset;
 };
 
 // Layout must match Swift RectInstance (48-byte stride, 16-byte alignment).
@@ -21,8 +22,8 @@ struct GlyphInstance {
     float2 uvMax;
     float4 color;
     uint32_t isColorGlyph;
-    uint32_t _padding0;
-    uint32_t _padding1;
+    uint32_t atlasPage;
+    uint32_t flags;
     uint32_t _padding2;
 };
 
@@ -63,7 +64,11 @@ vertex RectVertexOut rect_vertex(
 ) {
     RectInstance instance = instances[instanceID];
     float2 corner = kQuadCorners[vertexID];
-    float2 point = instance.origin + corner * instance.size;
+    float2 origin = instance.origin;
+    if (instance.flags.y != 0) {
+        origin.y -= uniforms.scrollOffset.y;
+    }
+    float2 point = origin + corner * instance.size;
 
     RectVertexOut out;
     out.position = pointToNDC(point, uniforms.viewportSize);
@@ -96,7 +101,11 @@ vertex GlyphVertexOut glyph_vertex(
 ) {
     GlyphInstance instance = instances[instanceID];
     float2 corner = kQuadCorners[vertexID];
-    float2 point = instance.origin + corner * instance.size;
+    float2 origin = instance.origin;
+    if ((instance.flags & 1u) != 0u) {
+        origin.y -= uniforms.scrollOffset.y;
+    }
+    float2 point = origin + corner * instance.size;
 
     GlyphVertexOut out;
     out.position = pointToNDC(point, uniforms.viewportSize);
