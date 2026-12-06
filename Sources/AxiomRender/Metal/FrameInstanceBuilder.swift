@@ -597,7 +597,27 @@ public struct FrameInstanceBuilder {
                 run.removeAll(keepingCapacity: true)
             }
 
+            var hints = viewport.inlayHints[line, default: []][...]
+            var virtualColumns = 0
+            func appendHints() {
+                while let hint = hints.first, hint.position.character <= utf16Offset {
+                    hints.removeFirst()
+                    flushRun()
+                    for character in EditorViewport.inlayText(hint) {
+                        let text = String(character)
+                        let growthBefore = atlas.growthGeneration
+                        let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: text))
+                        syncAtlasGrowth(from: growthBefore)
+                        appendGlyph(entry, page: page, at: column, color: theme.lineNumber.simd)
+                        let advance = viewport.visualColumn(in: text)
+                        virtualColumns += advance
+                        column += advance
+                    }
+                }
+            }
+
             for character in lineText {
+                appendHints()
                 let text = String(character)
                 columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
                 while tokenIndex < lineTokens.count && lineTokens[tokenIndex].byteRange.upperBound <= utf8Offset {
@@ -612,7 +632,7 @@ public struct FrameInstanceBuilder {
                 let ascii = text.utf8.count == 1 && text.utf8.first.map { (0x20...0x7E).contains($0) } == true
                 if character == "\t" {
                     flushRun()
-                    column = ((column / tabWidth) + 1) * tabWidth
+                    column = (((column - virtualColumns) / tabWidth) + 1) * tabWidth + virtualColumns
                 } else if fontLigatures && ascii && character != " " {
                     if runStyle != style || run.utf8.count >= 64 { flushRun() }
                     if run.isEmpty {
@@ -638,6 +658,7 @@ public struct FrameInstanceBuilder {
                 utf8Offset += text.utf8.count
                 utf16Offset += text.utf16.count
             }
+            appendHints()
             flushRun()
             columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
             lineLayouts[line] = LineLayout(columnOffsets: columnOffsets, totalColumns: column)
