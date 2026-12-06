@@ -9,6 +9,8 @@ public enum WorkspaceSessionMode: String, Sendable, Equatable, Codable {
 public struct AxiomConfig: Sendable, Equatable {
     public var fontFamily: String
     public var fontSize: Double
+    public var fontLigatures: Bool
+    public var syntaxFontStyles: Bool
     public var lineHeightMultiplier: Double
     public var tabWidth: Int
     public var insertSpaces: Bool
@@ -59,10 +61,14 @@ public struct AxiomConfig: Sendable, Equatable {
         terminalEnv: [String: String] = [:],
         restoreSession: WorkspaceSessionMode = .auto,
         buildCommand: String? = nil,
-        testCommand: String? = nil
+        testCommand: String? = nil,
+        fontLigatures: Bool = false,
+        syntaxFontStyles: Bool = true
     ) {
         self.fontFamily = fontFamily
         self.fontSize = Self.clamp(fontSize, to: 8.0...72.0)
+        self.fontLigatures = fontLigatures
+        self.syntaxFontStyles = syntaxFontStyles
         self.lineHeightMultiplier = Self.clamp(lineHeightMultiplier, to: 1.0...3.0)
         self.tabWidth = Self.clamp(tabWidth, to: 1...16)
         self.insertSpaces = insertSpaces
@@ -202,6 +208,8 @@ public struct AxiomConfig: Sendable, Equatable {
             "[appearance]",
             "font_family = \(Self.escapeTOMLString(fontFamily))",
             "font_size = \(fontSize)",
+            "font_ligatures = \(fontLigatures)",
+            "syntax_font_styles = \(syntaxFontStyles)",
             "line_height_multiplier = \(lineHeightMultiplier)",
             "theme = \(Self.escapeTOMLString(theme))",
         ]
