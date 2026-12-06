@@ -13,6 +13,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let initialDirectoryURL: URL?
     private let initialFileURLs: [URL]
     private let configFileURL: URL
+    private let themesDirectory: URL
     private let keymapFileURL: URL
     private var configWatcher: FileSystemWatcher?
     private var lastSyncedConfig: AxiomConfig?
@@ -31,6 +32,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         self.sessionStore = sessionStore
         self.recentWorkspacesStore = recentWorkspacesStore
         self.configFileURL = configFileURL
+        self.themesDirectory = configFileURL.deletingLastPathComponent().appending(path: "themes")
         self.keymapFileURL = keymapFileURL
         self.commandRegistry = CommandRegistry(keymap: KeymapConfig.loadFromDisk(at: keymapFileURL))
         super.init()
@@ -52,7 +54,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 windowController.openURL(url)
             }
         } else {
-            let config = EditorController.loadDefaultConfig()
+            let config = EditorController.loadDefaultConfig(from: configFileURL)
             if WorkspaceSessionStore.shouldRestoreOnColdLaunch(mode: config.restoreSession),
                let snapshot = sessionStore.loadLastSession()
             {
@@ -115,7 +117,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             existing.reloadFromDisk()
             controller = existing
         } else {
-            let created = SettingsWindowController(configFileURL: configFileURL)
+            let created = SettingsWindowController(configFileURL: configFileURL, themesDirectory: themesDirectory)
             created.onConfigChanged = { [weak self] updatedConfig in
                 self?.applyConfigFromSettings(updatedConfig)
             }
@@ -151,7 +153,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @discardableResult
     public func openWindow(url: URL?) -> EditorWindowController {
+        startConfigWatcherIfNeeded()
         let windowController = EditorWindowController(
+            workspace: WorkspaceController(
+                config: EditorController.loadDefaultConfig(from: configFileURL),
+                themesDirectory: themesDirectory
+            ),
             sessionStore: sessionStore,
             commandRegistry: commandRegistry
         )
@@ -281,21 +288,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func startConfigWatcherIfNeeded() {
         guard configWatcher == nil else { return }
-        let configDirectory = configFileURL.deletingLastPathComponent()
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: configDirectory.path, isDirectory: &isDirectory),
-              isDirectory.boolValue
-        else {
-            return
+        let configPath = configFileURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let keymapPath = keymapFileURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let themePath = themesDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        var watchRoot = configFileURL.deletingLastPathComponent().deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: watchRoot.path), watchRoot.path != "/" {
+            watchRoot.deleteLastPathComponent()
         }
-
-        let watcher = FileSystemWatcher(rootURL: configDirectory) { [weak self] batch in
-            let relevant = batch.requiresFullRescan || batch.changedPaths.contains { path in
-                path.hasSuffix("/config.toml") || path.hasSuffix(".toml")
+        let watcher = FileSystemWatcher(rootURL: watchRoot) { [weak self] batch in
+            let configurationChanged = batch.requiresFullRescan || batch.changedPaths.contains { path in
+                path == configPath || path == themePath || configPath.hasPrefix(path + "/")
+                    || (path.hasPrefix(themePath + "/") && path.hasSuffix(".toml"))
             }
-            guard relevant, let delegate = self else { return }
+            let keymapChanged = batch.requiresFullRescan || batch.changedPaths.contains(keymapPath)
+            guard configurationChanged || keymapChanged else { return }
             Task { @MainActor in
-                delegate.handleConfigFileChangedOnDisk()
+                guard let self else { return }
+                if configurationChanged {
+                    self.handleConfigFileChangedOnDisk()
+                }
+                if keymapChanged {
+                    self.commandRegistry.applyKeymap(KeymapConfig.loadFromDisk(at: self.keymapFileURL))
+                    if let mainMenu = NSApp?.mainMenu {
+                        self.commandRegistry.applyBindings(to: mainMenu)
+                    }
+                }
             }
         }
         watcher.start()
@@ -306,12 +323,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let updatedConfig = EditorController.loadDefaultConfig(from: configFileURL)
         lastSyncedConfig = updatedConfig
         settingsWindowController?.applyExternalConfig(updatedConfig)
-        for controller in windowControllers where controller.workspace.config != updatedConfig {
+        for controller in windowControllers {
             controller.workspace.reloadConfiguration(configURL: configFileURL)
-        }
-        commandRegistry.applyKeymap(KeymapConfig.loadFromDisk(at: keymapFileURL))
-        if let mainMenu = NSApp?.mainMenu {
-            commandRegistry.applyBindings(to: mainMenu)
         }
     }
 
