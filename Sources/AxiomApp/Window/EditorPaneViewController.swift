@@ -27,6 +27,7 @@ public final class EditorPaneViewController: NSViewController {
     public var onRequestCompletion: ((EditorPaneViewController) -> Void)?
     public var onRequestHover: ((EditorPaneViewController) -> Void)?
     public var onRequestDefinition: ((EditorPaneViewController) -> Void)?
+    public var onInspectLineDiagnostics: ((EditorPaneViewController, Int) -> Void)?
     public var onKeyEventInterceptor: ((EditorPaneViewController, NSEvent) -> Bool)?
     public var onEditorStateChanged: ((EditorPaneViewController) -> Void)?
     public var onSelectBreadcrumbFile: ((EditorPaneViewController, URL) -> Void)?
@@ -656,6 +657,10 @@ public final class EditorPaneViewController: NSViewController {
         target.onRequestDefinition = { [weak self] in
             guard let self else { return }
             self.onRequestDefinition?(self)
+        }
+        target.onInspectLineDiagnostics = { [weak self] line in
+            guard let self else { return }
+            self.onInspectLineDiagnostics?(self, line)
         }
         target.onKeyEventInterceptor = { [weak self] event in
             guard let self else { return false }
