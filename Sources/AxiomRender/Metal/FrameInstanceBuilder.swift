@@ -36,7 +36,7 @@ public struct GlyphInstance: Sendable, Equatable {
     public let color: SIMD4<Float>
     public let isColorGlyph: UInt32
     let atlasPage: UInt32
-    private let padding1: UInt32
+    let flags: UInt32
     private let padding2: UInt32
 
     public init(
@@ -46,7 +46,8 @@ public struct GlyphInstance: Sendable, Equatable {
         uvMax: SIMD2<Float>,
         color: SIMD4<Float>,
         isColorGlyph: UInt32 = 0,
-        atlasPage: UInt32 = 0
+        atlasPage: UInt32 = 0,
+        flags: UInt32 = 0
     ) {
         self.origin = origin
         self.size = size
@@ -55,14 +56,41 @@ public struct GlyphInstance: Sendable, Equatable {
         self.color = color
         self.isColorGlyph = isColorGlyph
         self.atlasPage = atlasPage
-        self.padding1 = 0
+        self.flags = flags
         self.padding2 = 0
+    }
+
+    func scaledUV(by scale: SIMD2<Float>) -> Self {
+        Self(
+            origin: origin,
+            size: size,
+            uvMin: uvMin * scale,
+            uvMax: uvMax * scale,
+            color: color,
+            isColorGlyph: isColorGlyph,
+            atlasPage: atlasPage,
+            flags: flags
+        )
+    }
+
+    func shiftedY(by deltaY: Float) -> Self {
+        Self(
+            origin: SIMD2<Float>(origin.x, origin.y + deltaY),
+            size: size,
+            uvMin: uvMin,
+            uvMax: uvMax,
+            color: color,
+            isColorGlyph: isColorGlyph,
+            atlasPage: atlasPage,
+            flags: flags
+        )
     }
 }
 
 public struct FrameInstances: Sendable, Equatable {
     public let rects: [RectInstance]
     public let glyphs: [GlyphInstance]
+    public let scrollOffsetY: Float
 
     @MainActor
     private final class AtlasTextures {
@@ -86,10 +114,12 @@ public struct FrameInstances: Sendable, Equatable {
         backgroundRectCount: Int? = nil,
         gutterRectCount: Int = 0,
         textGlyphCount: Int? = nil,
-        atlasTextures: [MTLTexture] = []
+        atlasTextures: [MTLTexture] = [],
+        scrollOffsetY: Float = 0
     ) {
         self.rects = rects
         self.glyphs = glyphs
+        self.scrollOffsetY = scrollOffsetY
         self.textures = atlasTextures.isEmpty ? nil : AtlasTextures(atlasTextures)
         self.backgroundRectCount = backgroundRectCount ?? rects.count
         self.gutterRectCount = gutterRectCount
@@ -98,6 +128,7 @@ public struct FrameInstances: Sendable, Equatable {
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.rects == rhs.rects && lhs.glyphs == rhs.glyphs
+            && lhs.scrollOffsetY == rhs.scrollOffsetY
             && lhs.backgroundRectCount == rhs.backgroundRectCount
             && lhs.gutterRectCount == rhs.gutterRectCount
             && lhs.textGlyphCount == rhs.textGlyphCount
@@ -120,16 +151,13 @@ public struct FrameInstances: Sendable, Equatable {
     }
 }
 
-extension GlyphInstance {
-    func normalized(in textures: [MTLTexture]) -> Self {
-        let texture = textures[Int(atlasPage)]
-        let sizeInPixels = SIMD2(Float(texture.width), Float(texture.height))
-        return Self(
-            origin: origin, size: size, uvMin: uvMin / sizeInPixels, uvMax: uvMax / sizeInPixels,
-            color: color, isColorGlyph: isColorGlyph, atlasPage: atlasPage
-        )
+extension Array where Element == GlyphInstance {
+    mutating func rescalePage(_ page: Int, by uvScale: SIMD2<Float>) {
+        let targetPage = UInt32(page)
+        for index in indices where self[index].atlasPage == targetPage {
+            self[index] = self[index].scaledUV(by: uvScale)
+        }
     }
-
 }
 
 @MainActor
@@ -478,6 +506,15 @@ public struct FrameInstanceBuilder {
         var lineLayouts: [Int: LineLayout] = [:]
         lineLayouts.reserveCapacity(visibleRange.count)
         var textGlyphs: [GlyphInstance] = []
+        var overlayBadgeGlyphs: [GlyphInstance] = []
+        var gutterGlyphs: [GlyphInstance] = []
+
+        func syncAtlasGrowth(from previousGeneration: UInt64) {
+            guard atlas.growthGeneration != previousGeneration else { return }
+            textGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
+            overlayBadgeGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
+            gutterGlyphs.rescalePage(atlas.lastGrownPage, by: atlas.lastGrowthUVScale)
+        }
 
         for (line, lineText) in zip(visibleRange, rope.lines(in: visibleRange)) {
             let lineTokens = syntaxTokens[line] ?? []
@@ -502,12 +539,11 @@ public struct FrameInstanceBuilder {
                 let glyphH = CGFloat(entry.pixelHeight) / scale
                 guard glyphX + glyphW >= gutterWidth, glyphX <= viewport.viewportSize.width else { return }
 
-                let dimension = Float(atlas.textures[page].width)
                 textGlyphs.append(GlyphInstance(
                     origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                     size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                    uvMin: entry.uvMin * dimension,
-                    uvMax: entry.uvMax * dimension,
+                    uvMin: entry.uvMin,
+                    uvMax: entry.uvMax,
                     color: color,
                     isColorGlyph: entry.isColorGlyph ? 1 : 0,
                     atlasPage: UInt32(page)
@@ -522,23 +558,42 @@ public struct FrameInstanceBuilder {
                 guard !run.isEmpty else { return }
                 if run.utf8.count > 1, let clusters = atlas.shapedClusters(for: runStyle.glyphKey(for: run)) {
                     for cluster in clusters {
-                        if cluster.isLigature,
-                            let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: cluster.text))
-                        {
-                            let slotWidth = CGFloat(cluster.cellCount) * cellWidth
-                            let xOffset = max(0, (slotWidth - shaped.advance) * 0.5)
-                            appendGlyph(
-                                shaped.entry,
-                                page: shaped.page,
-                                at: runColumn + cluster.columnOffset,
-                                color: runStyle.color,
-                                xOffset: xOffset
-                            )
+                        if cluster.isLigature {
+                            let growthBefore = atlas.growthGeneration
+                            if let shaped = atlas.shapedGlyph(for: runStyle.glyphKey(for: cluster.text)) {
+                                syncAtlasGrowth(from: growthBefore)
+                                let slotWidth = CGFloat(cluster.cellCount) * cellWidth
+                                let xOffset = max(0, (slotWidth - shaped.advance) * 0.5)
+                                appendGlyph(
+                                    shaped.entry,
+                                    page: shaped.page,
+                                    at: runColumn + cluster.columnOffset,
+                                    color: runStyle.color,
+                                    xOffset: xOffset
+                                )
+                            } else {
+                                syncAtlasGrowth(from: growthBefore)
+                                for (offset, character) in cluster.text.enumerated() {
+                                    let charGrowthBefore = atlas.growthGeneration
+                                    let (entry, page) = atlas.rasterizedGlyph(
+                                        for: runStyle.glyphKey(for: String(character))
+                                    )
+                                    syncAtlasGrowth(from: charGrowthBefore)
+                                    appendGlyph(
+                                        entry,
+                                        page: page,
+                                        at: runColumn + cluster.columnOffset + offset,
+                                        color: runStyle.color
+                                    )
+                                }
+                            }
                         } else {
                             for (offset, character) in cluster.text.enumerated() {
+                                let growthBefore = atlas.growthGeneration
                                 let (entry, page) = atlas.rasterizedGlyph(
                                     for: runStyle.glyphKey(for: String(character))
                                 )
+                                syncAtlasGrowth(from: growthBefore)
                                 appendGlyph(
                                     entry,
                                     page: page,
@@ -550,7 +605,9 @@ public struct FrameInstanceBuilder {
                     }
                 } else {
                     for (offset, character) in run.enumerated() {
+                        let growthBefore = atlas.growthGeneration
                         let (entry, page) = atlas.rasterizedGlyph(for: runStyle.glyphKey(for: String(character)))
+                        syncAtlasGrowth(from: growthBefore)
                         appendGlyph(entry, page: page, at: runColumn + offset, color: runStyle.color)
                     }
                 }
@@ -583,7 +640,9 @@ public struct FrameInstanceBuilder {
                     column += 1
                 } else {
                     flushRun()
+                    let growthBefore = atlas.growthGeneration
                     let (entry, page) = atlas.rasterizedGlyph(for: style.glyphKey(for: text))
+                    syncAtlasGrowth(from: growthBefore)
                     appendGlyph(entry, page: page, at: column, color: style.color)
                     if ascii {
                         column += 1
@@ -736,7 +795,6 @@ public struct FrameInstanceBuilder {
         }
 
         var overlayBadgeRects: [RectInstance] = []
-        var overlayBadgeGlyphs: [GlyphInstance] = []
 
         if showInlineDiagnostics && !index.diagnostics.isEmpty {
             for line in visibleRange {
@@ -790,7 +848,9 @@ public struct FrameInstanceBuilder {
                 for character in summary.text {
                     let text = String(character)
                     let key = GlyphKey(text: text, isBold: summary.isCompactBadge, isItalic: !summary.isCompactBadge && syntaxFontStyles)
+                    let growthBefore = atlas.growthGeneration
                     let (entry, page) = atlas.rasterizedGlyph(for: key)
+                    syncAtlasGrowth(from: growthBefore)
                     if entry.pixelWidth > 0 && entry.pixelHeight > 0 {
                         let cellX = inlineLayout.textOriginX + CGFloat(colOffset) * cellWidth
                         let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
@@ -798,12 +858,11 @@ public struct FrameInstanceBuilder {
                         let glyphW = CGFloat(entry.pixelWidth) / scale
                         let glyphH = CGFloat(entry.pixelHeight) / scale
                         if glyphX >= inlineLayout.clipMinX && glyphX + glyphW <= inlineLayout.clipMaxX {
-                            let dimension = Float(atlas.textures[page].width)
                             let instance = GlyphInstance(
                                 origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                                 size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                                uvMin: entry.uvMin * dimension,
-                                uvMax: entry.uvMax * dimension,
+                                uvMin: entry.uvMin,
+                                uvMax: entry.uvMax,
                                 color: severityColor.simd,
                                 isColorGlyph: entry.isColorGlyph ? 1 : 0,
                                 atlasPage: UInt32(page)
@@ -821,7 +880,6 @@ public struct FrameInstanceBuilder {
         }
 
         var gutterRects: [RectInstance] = []
-        var gutterGlyphs: [GlyphInstance] = []
         if !overlayBadgeRects.isEmpty {
             gutterRects.append(contentsOf: overlayBadgeRects)
             gutterGlyphs.append(contentsOf: overlayBadgeGlyphs)
@@ -896,8 +954,9 @@ public struct FrameInstanceBuilder {
                 }
 
                 for (index, character) in label.enumerated() {
+                    let growthBefore = atlas.growthGeneration
                     let (entry, page) = atlas.rasterizedGlyph(for: GlyphKey(text: String(character)))
-                    let dimension = Float(atlas.textures[page].width)
+                    syncAtlasGrowth(from: growthBefore)
                     guard entry.pixelWidth > 0 && entry.pixelHeight > 0 else { continue }
                     let cellX = startX + CGFloat(index) * cellWidth
                     let glyphX = snapToPixelGrid(cellX + CGFloat(entry.bearingX) / scale, scale: scale)
@@ -908,8 +967,8 @@ public struct FrameInstanceBuilder {
                         GlyphInstance(
                             origin: SIMD2<Float>(Float(glyphX), Float(glyphY)),
                             size: SIMD2<Float>(Float(glyphW), Float(glyphH)),
-                            uvMin: entry.uvMin * dimension,
-                            uvMax: entry.uvMax * dimension,
+                            uvMin: entry.uvMin,
+                            uvMax: entry.uvMax,
                             color: color,
                             atlasPage: UInt32(page)
                         )
@@ -953,7 +1012,7 @@ public struct FrameInstanceBuilder {
 
         return FrameInstances(
             rects: rects,
-            glyphs: glyphs.map { $0.normalized(in: atlas.textures) },
+            glyphs: glyphs,
             backgroundRectCount: backgroundRects.count,
             gutterRectCount: gutterRects.count,
             textGlyphCount: textGlyphs.count,
@@ -976,13 +1035,13 @@ public struct FrameInstanceBuilder {
         round(value * scale) / scale
     }
 
-    private struct ColumnOffset {
+    internal struct ColumnOffset {
         let utf8: Int
         let utf16: Int
         let column: Int
     }
 
-    private struct LineLayout {
+    internal struct LineLayout {
         let columnOffsets: [ColumnOffset]
         let totalColumns: Int
 
