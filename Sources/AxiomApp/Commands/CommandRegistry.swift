@@ -241,6 +241,7 @@ public final class CommandRegistry {
         register(id: "navigation.nextGitHunk", title: "Next Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+F8"))
         register(id: "navigation.previousGitHunk", title: "Previous Git Hunk", category: "Navigation", defaultBinding: KeystrokeBinding.parse("Option+Shift+F8"))
 
+        register(id: "lsp.signatureHelp", title: "Show Signature Help", category: "LSP", defaultBinding: KeystrokeBinding.parse("Cmd+Shift+Space"))
         register(id: "lsp.triggerCompletion", title: "Complete", category: "LSP", defaultBinding: KeystrokeBinding.parse("Ctrl+Space"))
         register(id: "lsp.codeActions", title: "Quick Fix / Code Actions…", category: "LSP", defaultBinding: KeystrokeBinding.parse("Cmd+."))
         register(id: "lsp.showHover", title: "Show Hover", category: "LSP", defaultBinding: KeystrokeBinding.parse("F1"))
