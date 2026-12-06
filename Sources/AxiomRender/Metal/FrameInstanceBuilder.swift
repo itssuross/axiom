@@ -599,10 +599,12 @@ public struct FrameInstanceBuilder {
 
             var hints = viewport.inlayHints[line, default: []][...]
             var virtualColumns = 0
+            var hintColumns: [Range<Int>] = []
             func appendHints() {
                 while let hint = hints.first, hint.position.character <= utf16Offset {
                     hints.removeFirst()
                     flushRun()
+                    let start = column
                     for character in EditorViewport.inlayText(hint) {
                         let text = String(character)
                         let growthBefore = atlas.growthGeneration
@@ -613,6 +615,7 @@ public struct FrameInstanceBuilder {
                         virtualColumns += advance
                         column += advance
                     }
+                    if column > start { hintColumns.append(start..<column) }
                 }
             }
 
@@ -661,7 +664,7 @@ public struct FrameInstanceBuilder {
             appendHints()
             flushRun()
             columnOffsets.append(ColumnOffset(utf8: utf8Offset, utf16: utf16Offset, column: column))
-            lineLayouts[line] = LineLayout(columnOffsets: columnOffsets, totalColumns: column)
+            lineLayouts[line] = LineLayout(columnOffsets: columnOffsets, totalColumns: column, hintColumns: hintColumns)
         }
 
         var backgroundRects: [RectInstance] = []
@@ -678,6 +681,15 @@ public struct FrameInstanceBuilder {
                     color: theme.currentLineHighlight.simd
                 )
             )
+        }
+
+        for line in visibleRange {
+            guard let layout = lineLayouts[line], !layout.hintColumns.isEmpty else { continue }
+            let y = viewport.topPadding + CGFloat(line) * lineHeight - viewport.scrollOffset.y
+            backgroundRects.append(contentsOf: Self.inlayBackgrounds(
+                layout.hintColumns, viewport: viewport, lineCount: lineCount, y: y,
+                color: theme.lineNumber.simd
+            ))
         }
 
         // Emit bracket and search highlights in backgroundRects so Metal draws them before text glyphs.
@@ -1048,6 +1060,7 @@ public struct FrameInstanceBuilder {
     internal struct LineLayout {
         let columnOffsets: [ColumnOffset]
         let totalColumns: Int
+        let hintColumns: [Range<Int>]
 
         func visualColumn(forUTF8Offset targetOffset: Int, roundUp: Bool = false) -> Int {
             visualColumn(at: targetOffset, roundUp: roundUp) { $0.utf8 }
@@ -1072,6 +1085,29 @@ public struct FrameInstanceBuilder {
                 return columnOffsets[low - 1].column
             }
             return columnOffsets[low].column
+        }
+    }
+}
+
+
+extension FrameInstanceBuilder {
+    static func inlayBackgrounds(
+        _ columns: [Range<Int>], viewport: EditorViewport, lineCount: Int, y: CGFloat,
+        color: SIMD4<Float>, flags: SIMD4<UInt32> = .zero
+    ) -> [RectInstance] {
+        let cellWidth = viewport.metrics.cellWidthPoints
+        let textOrigin = viewport.textAreaOriginX(lineCount: lineCount) - viewport.scrollOffset.x
+        let gutter = viewport.gutterWidth(lineCount: lineCount)
+        return columns.compactMap { range in
+            let left = max(gutter, textOrigin + CGFloat(range.lowerBound) * cellWidth)
+            let right = min(viewport.viewportSize.width, textOrigin + CGFloat(range.upperBound) * cellWidth)
+            guard right > left else { return nil }
+            return RectInstance(
+                origin: SIMD2(Float(left), Float(y + 1)),
+                size: SIMD2(Float(right - left), Float(max(0, viewport.metrics.lineHeightPoints - 2))),
+                color: SIMD4(color.x, color.y, color.z, color.w * 0.14),
+                flags: flags
+            )
         }
     }
 }
