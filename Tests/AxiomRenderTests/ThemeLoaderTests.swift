@@ -196,4 +196,44 @@ final class ThemeLoaderTests: XCTestCase {
         XCTAssertEqual(resolved.background, RGBAColor(hex: "#123456"))
     }
 
+    func testBuiltInThemesMeetWCAGAAContrast() {
+        for theme in [EditorTheme.axiomDark, .axiomLight] {
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.foreground, theme.background), 4.5, "\(theme.name) foreground")
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.lineNumber, theme.gutterBackground), 4.5, "\(theme.name) lineNumber")
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.activeLineNumber, theme.gutterBackground), 4.5, "\(theme.name) activeLineNumber")
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.diagnosticError, theme.background), 4.5, "\(theme.name) diagnosticError")
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.diagnosticWarning, theme.background), 4.5, "\(theme.name) diagnosticWarning")
+            XCTAssertGreaterThanOrEqual(contrastRatio(theme.diagnosticWarning, theme.currentLineHighlight), 4.5, "\(theme.name) diagnosticWarning on current line")
+
+            for (kind, color) in theme.syntaxColors {
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio(color, theme.background), 4.5, "\(theme.name) syntax \(kind) on background"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio(color, theme.currentLineHighlight), 4.5, "\(theme.name) syntax \(kind) on currentLine"
+                )
+            }
+
+            for (index, color) in theme.terminalPalette.enumerated() {
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio(color, theme.terminalBackground), 4.5, "\(theme.name) ansi_\(index)"
+                )
+            }
+        }
+    }
+
+    private func contrastRatio(_ lhs: RGBAColor, _ rhs: RGBAColor) -> Double {
+        let l1 = relativeLuminance(lhs)
+        let l2 = relativeLuminance(rhs)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    private func relativeLuminance(_ color: RGBAColor) -> Double {
+        func linearize(_ channel: Float) -> Double {
+            let value = Double(channel)
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(color.r) + 0.7152 * linearize(color.g) + 0.0722 * linearize(color.b)
+    }
+
 }
