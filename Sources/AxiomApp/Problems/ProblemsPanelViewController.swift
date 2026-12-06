@@ -180,6 +180,7 @@ public final class ProblemsPanelViewController: NSViewController, NSTableViewDat
 
     private var theme: EditorTheme
 
+    private let toolbarGlassView = NSGlassEffectView(chromeCornerRadius: 10)
     private let toolbarView = NSView()
     private let toolbarSeparator = NSView()
     private let filterControl: NSSegmentedControl
@@ -209,9 +210,11 @@ public final class ProblemsPanelViewController: NSViewController, NSTableViewDat
         container.wantsLayer = true
         self.view = container
 
+        toolbarGlassView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(toolbarGlassView)
+
         toolbarView.translatesAutoresizingMaskIntoConstraints = false
-        toolbarView.wantsLayer = true
-        container.addSubview(toolbarView)
+        toolbarGlassView.contentView = toolbarView
 
         toolbarSeparator.translatesAutoresizingMaskIntoConstraints = false
         toolbarSeparator.wantsLayer = true
@@ -263,10 +266,15 @@ public final class ProblemsPanelViewController: NSViewController, NSTableViewDat
         container.addSubview(emptyLabel)
 
         NSLayoutConstraint.activate([
-            toolbarView.topAnchor.constraint(equalTo: container.topAnchor),
-            toolbarView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            toolbarView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            toolbarView.heightAnchor.constraint(equalToConstant: Self.toolbarHeight),
+            toolbarGlassView.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            toolbarGlassView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
+            toolbarGlassView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
+            toolbarGlassView.heightAnchor.constraint(equalToConstant: Self.toolbarHeight),
+
+            toolbarView.topAnchor.constraint(equalTo: toolbarGlassView.topAnchor),
+            toolbarView.leadingAnchor.constraint(equalTo: toolbarGlassView.leadingAnchor),
+            toolbarView.trailingAnchor.constraint(equalTo: toolbarGlassView.trailingAnchor),
+            toolbarView.bottomAnchor.constraint(equalTo: toolbarGlassView.bottomAnchor),
 
             filterControl.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor, constant: 10),
             filterControl.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
@@ -275,10 +283,10 @@ public final class ProblemsPanelViewController: NSViewController, NSTableViewDat
             summaryLabel.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor, constant: -10),
             summaryLabel.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
 
-            toolbarSeparator.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
-            toolbarSeparator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            toolbarSeparator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            toolbarSeparator.heightAnchor.constraint(equalToConstant: 1),
+            toolbarSeparator.topAnchor.constraint(equalTo: toolbarGlassView.bottomAnchor, constant: 1),
+            toolbarSeparator.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            toolbarSeparator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            toolbarSeparator.heightAnchor.constraint(equalToConstant: 0.5),
 
             scrollView.topAnchor.constraint(equalTo: toolbarSeparator.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -464,10 +472,10 @@ public final class ProblemsPanelViewController: NSViewController, NSTableViewDat
 
     private func applyThemeStyling() {
         view.layer?.backgroundColor = Self.nsColor(theme.background).cgColor
-        toolbarView.layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        toolbarSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-        summaryLabel.textColor = Self.nsColor(theme.lineNumber)
-        emptyLabel.textColor = Self.nsColor(theme.lineNumber)
+        toolbarGlassView.applyChromeTheme(theme)
+        toolbarSeparator.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).withAlphaComponent(0.5).cgColor
+        summaryLabel.textColor = .secondaryLabelColor
+        emptyLabel.textColor = .secondaryLabelColor
     }
 
     private static func relativePath(for url: URL, workspaceRoot: URL?) -> String {
