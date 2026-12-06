@@ -7,6 +7,97 @@ import XCTest
 import simd
 
 final class DiagnosticRenderTests: XCTestCase {
+    func testDiagnosticIndexMatchesLinearIntersectionAndPreservesPublicationOrder() {
+        let diagnostics = (0..<300).map { index in
+            makeDiagnostic(from: index * 13 % 97, through: index * 13 % 97 + index % 31)
+        } + [
+            makeDiagnostic(from: -2, through: 3),
+            makeDiagnostic(from: 1, through: .max),
+            makeDiagnostic(from: 9, through: 2),
+            makeDiagnostic(from: 20, through: 23),
+            makeDiagnostic(from: 20, through: 23),
+        ]
+        let index = LSPDiagnosticIndex(diagnostics)
+
+        for lower in 0..<140 {
+            for width in [1, 7, 32] {
+                let range = lower..<(lower + width)
+                let expected = diagnostics.filter {
+                    let start = max(0, $0.range.start.line)
+                    let end = max(start, $0.range.end.line)
+                    return start < range.upperBound && end >= range.lowerBound
+                }
+                XCTAssertEqual(index.intersecting(range), expected)
+            }
+            XCTAssertEqual(index.starting(on: lower), diagnostics.filter { $0.range.start.line == lower })
+        }
+        XCTAssertEqual(index.intersecting((Int.max - 1)..<Int.max), [diagnostics[301]])
+        XCTAssertTrue(index.intersecting(5..<5).isEmpty)
+    }
+
+    @MainActor
+    func testMeasureViewportWithOnlyVisibleDiagnostics() throws {
+        try measureViewport(offscreenCount: 0)
+    }
+
+    @MainActor
+    func testMeasureSameViewportWithOneHundredThousandOffscreenDiagnostics() throws {
+        try measureViewport(offscreenCount: 100_000)
+    }
+
+    @MainActor
+    private func measureViewport(offscreenCount: Int) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available")
+        }
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13, backingScaleFactor: 2)
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let theme = EditorTheme.axiomDark
+        let document = TextDocument(text: String(repeating: "let line = 1\n", count: 1_000))
+        let viewport = EditorViewport(
+            viewportSize: CGSize(width: 720, height: metrics.lineHeightPoints * 6),
+            scrollOffset: CGPoint(x: 0, y: metrics.lineHeightPoints * 200),
+            metrics: metrics
+        )
+        let visible = viewport.visibleLineRange(lineCount: document.rope.lineCount)
+        let spanning = makeDiagnostic(from: 0, through: visible.upperBound + 1)
+        let onScreen = makeDiagnostic(from: visible.lowerBound + 1, through: visible.lowerBound + 1)
+        let onScreenIndex = LSPDiagnosticIndex([spanning, onScreen])
+        let offscreen = (0..<offscreenCount).map { number in
+            let line = number.isMultiple(of: 2) ? number % 80 : 500 + number
+            return makeDiagnostic(from: line, through: line + number % 5)
+        }
+        let index = LSPDiagnosticIndex(offscreen + [spanning, onScreen])
+
+        let expected = FrameInstanceBuilder.build(
+            document: document, viewport: viewport, theme: theme, atlas: atlas,
+            cursorVisible: false, diagnosticIndex: onScreenIndex
+        )
+        XCTAssertEqual(expected.rects.filter { $0.flags.x == 1 }.count, visible.count + 1)
+        XCTAssertEqual(FrameInstanceBuilder.build(
+            document: document, viewport: viewport, theme: theme, atlas: atlas,
+            cursorVisible: false, diagnosticIndex: index
+        ), expected)
+
+        measure(metrics: [XCTClockMetric()]) {
+            for _ in 0..<20 {
+                let frame = FrameInstanceBuilder.build(
+                    document: document, viewport: viewport, theme: theme, atlas: atlas,
+                    cursorVisible: false, diagnosticIndex: index
+                )
+                XCTAssertEqual(frame.rects.count, expected.rects.count)
+            }
+        }
+    }
+
+    private func makeDiagnostic(from start: Int, through end: Int) -> LSPDiagnostic {
+        LSPDiagnostic(
+            range: LSPRange(start: LSPPosition(line: start, character: 0), end: LSPPosition(line: end, character: 4)),
+            severity: .warning,
+            message: "Diagnostic from \(start) to \(end)"
+        )
+    }
+
     @MainActor
     func testDiagnosticWavyUnderlinesCoordinatesColorsAndUTF16Mapping() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
