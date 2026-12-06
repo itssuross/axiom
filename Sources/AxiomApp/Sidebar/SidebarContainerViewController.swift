@@ -86,7 +86,10 @@ public final class SidebarContainerViewController: NSViewController {
         container.addSubview(stripSeparator)
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.wantsLayer = true
+        contentContainer.layer?.masksToBounds = true
         container.addSubview(contentContainer)
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
 
         addChild(fileTreeViewController)
         addChild(searchViewController)
@@ -103,7 +106,7 @@ public final class SidebarContainerViewController: NSViewController {
         contentContainer.addSubview(sourceControlView)
 
         NSLayoutConstraint.activate([
-            modeStripView.topAnchor.constraint(equalTo: container.topAnchor),
+            modeStripView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             modeStripView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             modeStripView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             modeStripView.heightAnchor.constraint(equalToConstant: Self.modeStripHeight),
@@ -118,9 +121,9 @@ public final class SidebarContainerViewController: NSViewController {
             stripSeparator.heightAnchor.constraint(equalToConstant: 1),
 
             contentContainer.topAnchor.constraint(equalTo: stripSeparator.bottomAnchor),
-            contentContainer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            contentContainer.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: cornerSafeArea.trailingAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: cornerSafeArea.bottomAnchor),
 
             fileTreeView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
             fileTreeView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
