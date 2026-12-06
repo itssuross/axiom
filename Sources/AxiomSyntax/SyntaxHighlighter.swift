@@ -78,7 +78,8 @@ public struct SyntaxHighlighter: Sendable {
         }
 
         let unchanged = cachedRope?.sharesStorage(with: rope) == true
-        let start = unchanged ? min(cachedLines.count, clampedUpper) : 0
+        let prefix = unchanged ? cachedLines.count : cachedRope?.sharedPrefixLineCount(with: rope) ?? 0
+        let start = min(prefix, cachedLines.count, clampedUpper)
         if !unchanged, cachedLines.count > clampedUpper {
             cachedLines.removeLast(cachedLines.count - clampedUpper)
         }
