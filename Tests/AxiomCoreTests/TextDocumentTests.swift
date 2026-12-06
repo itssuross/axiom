@@ -29,6 +29,17 @@ final class TextDocumentTests: XCTestCase {
         XCTAssertEqual(document.rope.toString(), "Z")
     }
 
+    func testExtendSelectionFromInsideJoinedClusterSelectsTheWholeCluster() {
+        let text = "👨‍👩‍👧"
+        var document = TextDocument(text: text)
+        document.selections = .caret(at: 4)
+        document.moveRight(extendingSelection: true)
+        XCTAssertEqual(document.selections.primary, Selection(anchor: 0, head: text.utf8.count))
+        document.selections = .caret(at: 4)
+        document.moveLeft(extendingSelection: true)
+        XCTAssertEqual(document.selections.primary, Selection(anchor: text.utf8.count, head: 0))
+    }
+
     func testDeleteFromInsideJoinedClusterRemovesWholeCluster() {
         for backward in [true, false] {
             var document = TextDocument(text: "👨‍👩‍👧!")
