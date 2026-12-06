@@ -1,5 +1,5 @@
 import AxiomCore
-import AxiomRender
+@testable import AxiomRender
 import CoreGraphics
 import CoreText
 import Metal
@@ -354,6 +354,81 @@ final class GlyphAtlasAndViewportTests: XCTestCase {
             let rect = viewport.screenRect(forLine: line, columnRange: 4..<5, lineCount: rope.lineCount)
             XCTAssertEqual(viewport.textPoint(at: CGPoint(x: rect.x + cell / 2, y: rect.y), in: rope), expected)
         }
+    }
+
+    @MainActor
+    func testSoftWordWrapGeometryHitTestingVisualNavigationAndMetalFrameCache() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metrics = FontMetrics(fontFamily: "SF Mono", pointSize: 13.0, backingScaleFactor: 2.0)
+        let rope = Rope("hello world swift\n漢字語界天地\nshort")
+        var viewport = EditorViewport(
+            viewportSize: CGSize(width: 400, height: 220),
+            metrics: metrics,
+            showLineNumbers: true,
+            wordWrap: .column,
+            wordWrapColumn: 8
+        )
+
+        let line0Segments = viewport.wrappedSegments(forLine: 0, in: rope)
+        XCTAssertEqual(line0Segments.count, 3)
+        XCTAssertEqual(line0Segments[0].startUTF8Offset, 0)
+        XCTAssertEqual(line0Segments[0].endUTF8Offset, 6)
+        XCTAssertEqual(line0Segments[1].startUTF8Offset, 6)
+        XCTAssertEqual(line0Segments[1].endUTF8Offset, 12)
+        XCTAssertEqual(line0Segments[2].startUTF8Offset, 12)
+        XCTAssertEqual(line0Segments[2].endUTF8Offset, 17)
+
+        let cjkSegments = viewport.wrappedSegments(forLine: 1, in: rope)
+        XCTAssertEqual(cjkSegments.count, 2)
+        XCTAssertEqual(viewport.totalVisualRows(in: rope), 6)
+        XCTAssertEqual(viewport.visualRowStart(forLine: 2, in: rope), 5)
+
+        // Hit-test continuation row 1 ("world ") at column 2 ('r', utf8 offset 8).
+        let targetPoint = TextPoint(line: 0, utf8Column: 8)
+        let targetRect = viewport.screenRect(for: targetPoint, in: rope)
+        let hit = viewport.textPoint(
+            at: CGPoint(x: targetRect.x + metrics.cellWidthPoints * 0.25, y: targetRect.y + 2),
+            in: rope
+        )
+        XCTAssertEqual(hit, targetPoint)
+
+        // Vertical navigation steps through continuation rows inside logical line 0.
+        let down1 = viewport.moveVertically(from: TextPoint(line: 0, utf8Column: 2), direction: 1, in: rope)
+        XCTAssertEqual(down1.point, TextPoint(line: 0, utf8Column: 8))
+        let down2 = viewport.moveVertically(from: down1.point, direction: 1, preferredVisualColumn: down1.visualColumn, in: rope)
+        XCTAssertEqual(down2.point, TextPoint(line: 0, utf8Column: 14))
+        let up1 = viewport.moveVertically(from: down2.point, direction: -1, preferredVisualColumn: down2.visualColumn, in: rope)
+        XCTAssertEqual(up1.point, TextPoint(line: 0, utf8Column: 8))
+
+        // Render wrapped document through EditorFrameCache and MetalEditorRenderer.
+        let atlas = GlyphAtlas(device: device, metrics: metrics)
+        let cache = EditorFrameCache()
+        var document = TextDocument(text: rope.toString())
+        document.selections = SelectionSet([Selection(anchor: 2, head: 14)], primaryIndex: 0)
+        let wrappedFrame = cache.build(
+            document: document,
+            viewport: viewport,
+            theme: .axiomDark,
+            atlas: atlas,
+            cursorVisible: true
+        )
+
+        // Gutter draws line numbers only for the 3 logical lines ("1", "2", "3"), not continuation rows.
+        let gutterGlyphCount = wrappedFrame.glyphs.count - wrappedFrame.textGlyphCount
+        XCTAssertEqual(gutterGlyphCount, 3)
+
+        // Selection spanning 3 wrapped rows produces 3 distinct selection highlight rects.
+        let selectionRects = wrappedFrame.rects.filter { $0.color == EditorTheme.axiomDark.selection.simd }
+        XCTAssertEqual(selectionRects.count, 3)
+
+        // Toggling wrap mode invalidates cached lines cleanly.
+        viewport.wordWrap = .viewport
+        XCTAssertEqual(viewport.maxScrollX(maxLineColumns: 200, lineCount: rope.lineCount), 0)
+        _ = cache.build(document: document, viewport: viewport, theme: .axiomDark, atlas: atlas)
+        XCTAssertEqual(cache.lastRebuiltLineCount, 3)
+
+        let renderer = try MetalEditorRenderer(device: device, atlas: atlas)
+        XCTAssertNotNil(renderer.renderOffscreen(document: document, viewport: viewport, theme: .axiomDark))
     }
 
     private func assertValidUVs(
