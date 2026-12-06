@@ -5,7 +5,7 @@ import AxiomRender
 
 @MainActor
 public final class StatusBarView: NSView {
-    public static let height: CGFloat = 24.0
+    public static let height: CGFloat = 28.0
 
     public let gitBranchLabel: NSTextField
     public let fileLabel: NSTextField
@@ -15,10 +15,9 @@ public final class StatusBarView: NSView {
     public let encodingLabel: NSTextField
     public let themeLabel: NSTextField
 
-    private let separatorView: NSView
+    private let glassView = NSGlassEffectView(chromeCornerRadius: 12)
 
     public override init(frame frameRect: NSRect = .zero) {
-        self.separatorView = NSView()
         self.gitBranchLabel = Self.makeLabel(alignment: .left)
         self.fileLabel = Self.makeLabel(alignment: .left)
         self.diagnosticsLabel = Self.makeLabel(alignment: .right)
@@ -28,16 +27,18 @@ public final class StatusBarView: NSView {
         self.themeLabel = Self.makeLabel(alignment: .right)
 
         super.init(frame: frameRect)
-        wantsLayer = true
-
-        separatorView.translatesAutoresizingMaskIntoConstraints = false
-        separatorView.wantsLayer = true
-        addSubview(separatorView)
+        glassView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glassView)
+        let content = NSView()
+        content.autoresizingMask = [.width, .height]
+        glassView.contentView = content
+        let cornerSafeArea = layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
 
         gitBranchLabel.isHidden = true
         gitBranchLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
         gitBranchLabel.setContentHuggingPriority(.required, for: .horizontal)
-        gitBranchLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        gitBranchLabel.lineBreakMode = .byTruncatingMiddle
+        gitBranchLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         fileLabel.lineBreakMode = .byTruncatingMiddle
         fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -48,7 +49,7 @@ public final class StatusBarView: NSView {
         leftStack.spacing = 10
         leftStack.translatesAutoresizingMaskIntoConstraints = false
         leftStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        addSubview(leftStack)
+        content.addSubview(leftStack)
 
         diagnosticsLabel.isHidden = true
 
@@ -61,25 +62,29 @@ public final class StatusBarView: NSView {
         ])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
-        rightStack.spacing = 14
+        rightStack.spacing = 10
         rightStack.translatesAutoresizingMaskIntoConstraints = false
-        rightStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rightStack.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        for label in [diagnosticsLabel, cursorLabel, indentationLabel, encodingLabel, themeLabel] {
+            label.lineBreakMode = .byTruncatingTail
+        }
+        themeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         rightStack.setContentHuggingPriority(.required, for: .horizontal)
-        addSubview(rightStack)
+        content.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
 
-            separatorView.topAnchor.constraint(equalTo: topAnchor),
-            separatorView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separatorView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            separatorView.heightAnchor.constraint(equalToConstant: 1),
+            glassView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            glassView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            glassView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            glassView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
-            leftStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            leftStack.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor, constant: 12),
             leftStack.centerYAnchor.constraint(equalTo: centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
-            rightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            rightStack.trailingAnchor.constraint(equalTo: cornerSafeArea.trailingAnchor, constant: -12),
             rightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -146,20 +151,22 @@ public final class StatusBarView: NSView {
         let indentKind = controller.document.insertSpaces ? "Spaces" : "Tabs"
         indentationLabel.stringValue = "\(indentKind): \(controller.document.tabWidth)"
         encodingLabel.stringValue = "UTF-8"
-        themeLabel.stringValue = controller.theme.isDark ? "Axiom Dark" : "Axiom Light"
+        let theme = controller.theme
+        switch theme.name {
+        case "axiom-dark": themeLabel.stringValue = "Axiom Dark"
+        case "axiom-light": themeLabel.stringValue = "Axiom Light"
+        default: themeLabel.stringValue = theme.name
+        }
+        themeLabel.toolTip = themeLabel.stringValue
 
         applyTheme(controller.theme, hasErrors: errorCount > 0)
     }
 
     private func applyTheme(_ theme: EditorTheme, hasErrors: Bool) {
-        layer?.backgroundColor = Self.nsColor(theme.gutterBackground).cgColor
-        separatorView.layer?.backgroundColor = Self.nsColor(theme.gutterSeparator).cgColor
-
-        let primaryText = Self.nsColor(theme.activeLineNumber)
-        let secondaryText: NSColor = theme.isDark
-            ? NSColor(srgbRed: 0.596, green: 0.635, blue: 0.722, alpha: 1.0)
-            : NSColor(srgbRed: 0.294, green: 0.333, blue: 0.408, alpha: 1.0)
-        gitBranchLabel.textColor = Self.nsColor(theme.cursor)
+        glassView.applyChromeTheme(theme)
+        let primaryText = NSColor(themeColor: theme.foreground)
+        let secondaryText = NSColor(themeColor: theme.activeLineNumber)
+        gitBranchLabel.textColor = NSColor(themeColor: theme.uiAccent)
         fileLabel.textColor = primaryText
         diagnosticsLabel.textColor = Self.nsColor(hasErrors ? theme.diagnosticError : theme.diagnosticWarning)
         cursorLabel.textColor = primaryText
