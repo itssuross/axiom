@@ -408,20 +408,7 @@ public struct TerminalGrid: Sendable, Equatable {
         let effectiveCount = min(count, regionHeight)
 
         if !isAlternateScreen && scrollTop == 0 {
-            primaryLiveRow += effectiveCount
-        }
-        if !isAlternateScreen && scrollTop == 0 && maxScrollbackLines > 0 {
-            for i in 0..<effectiveCount {
-                if scrollback.count < maxScrollbackLines {
-                    scrollback.append(grid[i])
-                } else {
-                    scrollback[scrollbackStart] = grid[i]
-                    scrollbackStart = (scrollbackStart + 1) % maxScrollbackLines
-                }
-            }
-            if primaryViewportOffset > 0 {
-                primaryViewportOffset += min(effectiveCount, scrollback.count - primaryViewportOffset)
-            }
+            appendHistory(grid.prefix(effectiveCount))
         }
 
         if effectiveCount < regionHeight {
@@ -544,14 +531,87 @@ public struct TerminalGrid: Sendable, Equatable {
         guard clampedColumns != columns || clampedRows != rows else {
             return
         }
-        grid = Self.resizeRows(grid, columns: clampedColumns, rows: clampedRows)
+        if isAlternateScreen {
+            grid = Self.resizeRows(grid, columns: clampedColumns, rows: clampedRows)
+            if var backup = primaryBackup {
+                let (resized, shift) = resizePrimary(
+                    backup.rows, cursorRow: backup.cursor.row, columns: clampedColumns, rows: clampedRows
+                )
+                backup.rows = resized
+                backup.cursor.row += shift
+                backup.cursor.column = min(backup.cursor.column, clampedColumns - 1)
+                backup.savedCursor = Self.shiftSavedCursor(
+                    backup.savedCursor, by: shift, columns: clampedColumns, rows: clampedRows
+                )
+                backup.pendingWrap = backup.pendingWrap && clampedColumns == columns
+                backup.scrollTop = 0
+                backup.scrollBottom = clampedRows
+                primaryBackup = backup
+            }
+        } else {
+            let (resized, shift) = resizePrimary(
+                grid, cursorRow: cursor.row, columns: clampedColumns, rows: clampedRows
+            )
+            grid = resized
+            cursor.row += shift
+            savedCursor = Self.shiftSavedCursor(savedCursor, by: shift, columns: clampedColumns, rows: clampedRows)
+        }
+        pendingWrap = pendingWrap && clampedColumns == columns
         columns = clampedColumns
         rows = clampedRows
         scrollTop = 0
         scrollBottom = clampedRows
         cursor.row = clampRow(cursor.row)
         cursor.column = clampColumn(cursor.column)
-        pendingWrap = false
+    }
+
+    private mutating func appendHistory(_ lines: ArraySlice<[TerminalCell]>) {
+        primaryLiveRow += lines.count
+        guard maxScrollbackLines > 0 else { return }
+        for line in lines {
+            if scrollback.count < maxScrollbackLines {
+                scrollback.append(line)
+            } else {
+                scrollback[scrollbackStart] = line
+                scrollbackStart = (scrollbackStart + 1) % maxScrollbackLines
+            }
+        }
+        if primaryViewportOffset > 0 {
+            primaryViewportOffset = min(scrollback.count, primaryViewportOffset + lines.count)
+        }
+    }
+
+    private mutating func resizePrimary(
+        _ source: [[TerminalCell]], cursorRow: Int, columns: Int, rows: Int
+    ) -> (rows: [[TerminalCell]], cursorShift: Int) {
+        if rows < source.count {
+            let removed = min(cursorRow, source.count - rows)
+            appendHistory(source.prefix(removed))
+            return (Self.resizeRows(Array(source.dropFirst(removed)), columns: columns, rows: rows), -removed)
+        }
+        let restored = min(rows - source.count, scrollback.count)
+        guard restored > 0 else {
+            return (Self.resizeRows(source, columns: columns, rows: rows), 0)
+        }
+        if scrollbackStart != 0 {
+            scrollback = Array(scrollback[scrollbackStart...] + scrollback[..<scrollbackStart])
+            scrollbackStart = 0
+        }
+        let prefix = Array(scrollback.suffix(restored))
+        scrollback.removeLast(restored)
+        primaryLiveRow -= restored
+        primaryViewportOffset = max(0, primaryViewportOffset - restored)
+        return (Self.resizeRows(prefix + source, columns: columns, rows: rows), restored)
+    }
+
+    private static func shiftSavedCursor(
+        _ saved: SavedCursorState?, by shift: Int, columns: Int, rows: Int
+    ) -> SavedCursorState? {
+        guard var saved else { return nil }
+        saved.row = min(max(0, saved.row + shift), rows - 1)
+        saved.column = min(saved.column, columns - 1)
+        saved.pendingWrap = saved.pendingWrap && saved.column == columns - 1
+        return saved
     }
 
     public func visibleRow(_ row: Int, scrollbackOffset: Int = 0) -> [TerminalCell] {
