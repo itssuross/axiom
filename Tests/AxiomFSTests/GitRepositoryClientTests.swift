@@ -7,6 +7,7 @@ final class GitRepositoryClientTests: XCTestCase {
         let root = try makeTemporaryRepository()
         defer { try? FileManager.default.removeItem(at: root) }
         let client = GitRepositoryClient(repositoryRoot: root)
+        try runGit(["config", "core.autocrlf", "false"], in: root)
         let path = "notes with spaces.txt"
         let url = root.appending(path: path)
         let baseline = (1...12).map { "line \($0)" }.joined(separator: "\r\n")
