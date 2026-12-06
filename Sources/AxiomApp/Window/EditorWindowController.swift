@@ -108,6 +108,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             self?.acceptCompletion(item)
         }
     }()
+    private var appliedOverlayTheme: EditorTheme?
     private var isSavingBeforeClose = false
     private var isReopeningTab = false
     private var binaryFileNotice: String?
@@ -637,6 +638,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
             pane.focusEditor()
         }
         controller.present(in: editorView.controller.document.rope, relativeTo: window)
+        controller.applyTheme(workspace.theme)
     }
 
     @discardableResult
@@ -1933,6 +1935,7 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         )
         terminalPanelController.defaultWorkingDirectory = workspace.rootURL
         terminalPanelController.updateAppearance(theme: workspace.theme, config: workspace.config)
+        syncOverlayThemes()
         terminalPanelController.updateDiagnostics(
             workspace.diagnosticsByURL,
             workspaceRoot: workspace.rootURL
@@ -1940,6 +1943,28 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
         splitContainerViewController.syncAllPanes()
         syncWindowMetadata()
         scheduleDebouncedSessionSave()
+    }
+
+    private func syncOverlayThemes() {
+        let theme = workspace.theme
+        guard appliedOverlayTheme != theme else { return }
+        defer { appliedOverlayTheme = theme }
+        guard appliedOverlayTheme != nil else { return }
+        if quickOpenController.window?.isVisible == true {
+            quickOpenController.applyTheme(theme)
+        }
+        if completionPopupController.isVisible {
+            completionPopupController.applyTheme(theme)
+        }
+        if hoverPopoverController.isShown {
+            hoverPopoverController.applyTheme(theme)
+        }
+        commandPaletteController?.applyTheme(theme)
+        symbolPaletteController?.applyTheme(theme)
+        codeActionPopoverController?.applyTheme(theme)
+        renameSymbolPopoverController?.applyTheme(theme)
+        referencesPaletteController?.applyTheme(theme)
+        goToLineController?.applyTheme(theme)
     }
 
     private func scheduleDebouncedSessionSave() {
