@@ -1580,28 +1580,13 @@ public final class WorkspaceController {
 
     static func lspPosition(forByteOffset byteOffset: Int, in rope: Rope) -> LSPPosition {
         let clamped = min(max(byteOffset, 0), rope.byteCount)
-        let point = rope.point(forByteOffset: clamped)
-        let lineText = rope.line(at: point.line)
-        let prefixBytes = min(point.utf8Column, lineText.utf8.count)
-        let utf16Col = String(decoding: lineText.utf8.prefix(prefixBytes), as: UTF8.self).utf16.count
-        return LSPPosition(line: point.line, character: utf16Col)
+        let location = rope.utf16Location(forByteOffset: clamped)
+        return LSPPosition(line: location.line, character: location.column)
     }
 
     static func byteOffset(for position: LSPPosition, in rope: Rope) -> Int {
-        let lineCount = max(1, rope.lineCount)
-        let clampedLine = max(0, min(lineCount - 1, position.line))
-        let lineText = rope.line(at: clampedLine)
-        let targetUTF16 = max(0, position.character)
-        var utf16Count = 0
-        var utf8Offset = 0
-        for scalar in lineText.unicodeScalars {
-            if utf16Count >= targetUTF16 {
-                break
-            }
-            utf16Count += scalar.utf16.count
-            utf8Offset += scalar.utf8.count
-        }
-        return rope.byteOffset(for: TextPoint(line: clampedLine, utf8Column: utf8Offset))
+        let line = max(0, min(rope.lineCount - 1, position.line))
+        return rope.byteOffset(atLine: line, utf16Column: position.character)
     }
 
     private static func rangesOverlap(_ lhs: LSPRange, _ rhs: LSPRange) -> Bool {
