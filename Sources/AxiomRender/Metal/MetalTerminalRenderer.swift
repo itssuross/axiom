@@ -8,68 +8,51 @@ import simd
 
 @MainActor
 public final class MetalTerminalRenderer {
-    public let device: MTLDevice
+    public let context: MetalRenderContext
+    public var device: MTLDevice { context.device }
     public private(set) var glyphAtlas: GlyphAtlas
+
+    private let usesSharedAtlas: Bool
 
     public var metrics: FontMetrics {
         glyphAtlas.metrics
     }
 
-    private let commandQueue: MTLCommandQueue
-    private let rectPipeline: MTLRenderPipelineState
-    private let glyphPipeline: MTLRenderPipelineState
-
     private static let ringBufferCount = 3
 
     private let inFlightSemaphore = DispatchSemaphore(value: MetalTerminalRenderer.ringBufferCount)
     private let frameCache = TerminalFrameCache()
-    private var rectBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalTerminalRenderer.ringBufferCount)
-    private var glyphBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalTerminalRenderer.ringBufferCount)
+    private var quadBuffers: [MTLBuffer?] = Array(repeating: nil, count: MetalTerminalRenderer.ringBufferCount)
+    private var quadsScratch: [QuadInstance] = []
     private var bufferSlot: Int = 0
 
     public private(set) var lastUploadedByteCount: Int = 0
     public private(set) var lastDrawCallCount: Int = 0
+    public private(set) var lastPipelineSwitchCount: Int = 0
     public private(set) var lastReusedRowCount: Int = 0
     public private(set) var lastRebuiltRowCount: Int = 0
     public private(set) var lastGPUDurationSeconds: Double = 0
 
     public convenience init(device: MTLDevice, metrics: FontMetrics = FontMetrics()) throws {
-        let atlas = GlyphAtlas(device: device, metrics: metrics)
-        try self.init(device: device, glyphAtlas: atlas)
+        let context = try MetalRenderContext.shared(for: device)
+        self.init(context: context, metrics: metrics)
     }
 
-    public init(device: MTLDevice, glyphAtlas: GlyphAtlas) throws {
-        guard let commandQueue = device.makeCommandQueue() else {
-            throw MetalRendererError.commandQueueUnavailable
-        }
+    public convenience init(device: MTLDevice, glyphAtlas: GlyphAtlas) throws {
+        let context = try MetalRenderContext.shared(for: device)
+        self.init(context: context, glyphAtlas: glyphAtlas)
+    }
 
-        let library = try Self.makeShaderLibrary(device: device)
-        guard let rectVertex = library.makeFunction(name: "rect_vertex") else {
-            throw MetalRendererError.shaderFunctionMissing("rect_vertex")
-        }
-        guard let rectFragment = library.makeFunction(name: "rect_fragment") else {
-            throw MetalRendererError.shaderFunctionMissing("rect_fragment")
-        }
-        guard let glyphVertex = library.makeFunction(name: "glyph_vertex") else {
-            throw MetalRendererError.shaderFunctionMissing("glyph_vertex")
-        }
-        guard let glyphFragment = library.makeFunction(name: "glyph_fragment") else {
-            throw MetalRendererError.shaderFunctionMissing("glyph_fragment")
-        }
+    public init(context: MetalRenderContext, metrics: FontMetrics = FontMetrics()) {
+        self.context = context
+        self.glyphAtlas = context.glyphAtlas(for: metrics)
+        self.usesSharedAtlas = true
+    }
 
-        self.device = device
+    public init(context: MetalRenderContext, glyphAtlas: GlyphAtlas) {
+        self.context = context
         self.glyphAtlas = glyphAtlas
-        self.commandQueue = commandQueue
-        self.rectPipeline = try Self.makePipelineState(
-            device: device,
-            vertexFunction: rectVertex,
-            fragmentFunction: rectFragment
-        )
-        self.glyphPipeline = try Self.makePipelineState(
-            device: device,
-            vertexFunction: glyphVertex,
-            fragmentFunction: glyphFragment
-        )
+        self.usesSharedAtlas = false
     }
 
     public func updateFont(
@@ -84,9 +67,7 @@ public final class MetalTerminalRenderer {
             lineHeightMultiplier: lineHeightMultiplier ?? glyphAtlas.metrics.lineHeightMultiplier,
             backingScaleFactor: backingScaleFactor
         )
-        if updated != glyphAtlas.metrics {
-            glyphAtlas.reset(metrics: updated)
-        }
+        applyMetrics(updated)
     }
 
     public func gridDimensions(for viewportSize: CGSize, padding: CGFloat = 8.0) -> (columns: Int, rows: Int) {
@@ -140,7 +121,7 @@ public final class MetalTerminalRenderer {
             acquiredDrawable = layer.nextDrawable()
         }
         guard let drawable = acquiredDrawable,
-            let commandBuffer = commandQueue.makeCommandBuffer()
+            let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return false
         }
@@ -212,7 +193,7 @@ public final class MetalTerminalRenderer {
         descriptor.storageMode = .shared
 
         guard let targetTexture = device.makeTexture(descriptor: descriptor),
-            let commandBuffer = commandQueue.makeCommandBuffer()
+            let commandBuffer = context.commandQueue.makeCommandBuffer()
         else {
             return nil
         }
@@ -267,7 +248,17 @@ public final class MetalTerminalRenderer {
             lineHeightMultiplier: glyphAtlas.metrics.lineHeightMultiplier,
             backingScaleFactor: scale
         )
-        glyphAtlas.reset(metrics: updated)
+        applyMetrics(updated)
+    }
+
+    private func applyMetrics(_ updated: FontMetrics) {
+        guard updated != glyphAtlas.metrics else { return }
+        if usesSharedAtlas {
+            glyphAtlas = context.glyphAtlas(for: updated)
+        } else {
+            glyphAtlas.reset(metrics: updated)
+        }
+        frameCache.invalidate()
     }
 
     private func encodeFrame(
@@ -292,91 +283,91 @@ public final class MetalTerminalRenderer {
         let slot = bufferSlot
         bufferSlot = (bufferSlot + 1) % Self.ringBufferCount
 
-        var uploadedBytes = 0
-        let rectBuffer = uploadInstances(frames.rects, into: &rectBuffers[slot], uploadedBytes: &uploadedBytes)
-        let glyphBuffer = uploadInstances(frames.glyphs, into: &glyphBuffers[slot], uploadedBytes: &uploadedBytes)
-
-        var uniforms = ViewportUniforms(
-            viewportSize: SIMD2<Float>(Float(viewportSize.width), Float(viewportSize.height)),
-            scrollOffset: .zero
-        )
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
-
-        var drawCalls = 0
-        if let rectBuffer, frames.backgroundRectCount > 0 {
-            drawRects(
-                encoder: encoder,
-                buffer: rectBuffer,
-                baseInstance: 0,
-                count: frames.backgroundRectCount
-            )
-            drawCalls += 1
+        quadsScratch.removeAll(keepingCapacity: true)
+        quadsScratch.reserveCapacity(frames.rects.count + frames.glyphs.count)
+        for rect in frames.rects.prefix(frames.backgroundRectCount) {
+            quadsScratch.append(QuadInstance(rect: rect))
+        }
+        for glyph in frames.glyphs {
+            quadsScratch.append(QuadInstance(glyph: glyph))
+        }
+        if frames.backgroundRectCount < frames.rects.count {
+            for rect in frames.rects[frames.backgroundRectCount..<frames.rects.count] {
+                quadsScratch.append(QuadInstance(rect: rect))
+            }
         }
 
-        if let glyphBuffer, !frames.glyphs.isEmpty {
-            for (range, texture) in frames.glyphBatches(in: 0..<frames.glyphs.count) {
-                drawGlyphs(
-                    encoder: encoder,
-                    buffer: glyphBuffer,
-                    texture: texture,
-                    baseInstance: range.lowerBound,
-                    count: range.count
+        var uploadedBytes = 0
+        let quadBuffer = uploadInstances(quadsScratch, into: &quadBuffers[slot], uploadedBytes: &uploadedBytes)
+        var drawCalls = 0
+
+        if let quadBuffer, !quadsScratch.isEmpty {
+            encoder.setRenderPipelineState(context.quadPipeline)
+            encoder.setVertexBuffer(quadBuffer, offset: 0, index: 0)
+            var uniforms = ViewportUniforms(
+                viewportSize: SIMD2<Float>(Float(viewportSize.width), Float(viewportSize.height)),
+                scrollOffset: .zero
+            )
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 1)
+
+            let textures = frames.atlasTextures
+            let fallbackTexture = textures.first ?? glyphAtlas.texture
+            if textures.count <= 1 {
+                encoder.setFragmentTexture(fallbackTexture, index: 0)
+                encoder.drawPrimitives(
+                    type: .triangleStrip,
+                    vertexStart: 0,
+                    vertexCount: 4,
+                    instanceCount: quadsScratch.count,
+                    baseInstance: 0
+                )
+                drawCalls = 1
+            } else {
+                var batchStart = 0
+                var activePage: Int? = nil
+                var boundTexture: MTLTexture?
+                for index in quadsScratch.indices {
+                    let quad = quadsScratch[index]
+                    guard quad.kind >= QuadInstance.kindMonochromeGlyph else { continue }
+                    let page = Int(quad.atlasPage)
+                    if let current = activePage, current != page {
+                        let tex = textures.indices.contains(current) ? textures[current] : fallbackTexture
+                        if boundTexture !== tex {
+                            encoder.setFragmentTexture(tex, index: 0)
+                            boundTexture = tex
+                        }
+                        encoder.drawPrimitives(
+                            type: .triangleStrip,
+                            vertexStart: 0,
+                            vertexCount: 4,
+                            instanceCount: index - batchStart,
+                            baseInstance: batchStart
+                        )
+                        drawCalls += 1
+                        batchStart = index
+                    }
+                    activePage = page
+                }
+                let finalTex = activePage.flatMap { textures.indices.contains($0) ? textures[$0] : nil } ?? fallbackTexture
+                if boundTexture !== finalTex {
+                    encoder.setFragmentTexture(finalTex, index: 0)
+                }
+                encoder.drawPrimitives(
+                    type: .triangleStrip,
+                    vertexStart: 0,
+                    vertexCount: 4,
+                    instanceCount: quadsScratch.count - batchStart,
+                    baseInstance: batchStart
                 )
                 drawCalls += 1
             }
         }
 
-        let overlayCount = frames.rects.count - frames.backgroundRectCount
-        if let rectBuffer, overlayCount > 0 {
-            drawRects(
-                encoder: encoder,
-                buffer: rectBuffer,
-                baseInstance: frames.backgroundRectCount,
-                count: overlayCount
-            )
-            drawCalls += 1
-        }
-
         encoder.endEncoding()
         lastUploadedByteCount = uploadedBytes
         lastDrawCallCount = drawCalls
+        lastPipelineSwitchCount = 0
         return true
-    }
-
-    private func drawRects(
-        encoder: MTLRenderCommandEncoder,
-        buffer: MTLBuffer,
-        baseInstance: Int,
-        count: Int
-    ) {
-        encoder.setRenderPipelineState(rectPipeline)
-        encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-        encoder.drawPrimitives(
-            type: .triangleStrip,
-            vertexStart: 0,
-            vertexCount: 4,
-            instanceCount: count,
-            baseInstance: baseInstance
-        )
-    }
-
-    private func drawGlyphs(
-        encoder: MTLRenderCommandEncoder,
-        buffer: MTLBuffer,
-        texture: MTLTexture,
-        baseInstance: Int,
-        count: Int
-    ) {
-        encoder.setRenderPipelineState(glyphPipeline)
-        encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-        encoder.setFragmentTexture(texture, index: 0)
-        encoder.drawPrimitives(
-            type: .triangleStrip,
-            vertexStart: 0,
-            vertexCount: 4,
-            instanceCount: count,
-            baseInstance: baseInstance
-        )
     }
 
     private func uploadInstances<T>(
@@ -414,180 +405,8 @@ public final class MetalTerminalRenderer {
         return result
     }
 
-    private static func makePipelineState(
-        device: MTLDevice,
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction
-    ) throws -> MTLRenderPipelineState {
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = vertexFunction
-        descriptor.fragmentFunction = fragmentFunction
-        if let attachment = descriptor.colorAttachments[0] {
-            attachment.pixelFormat = .bgra8Unorm
-            attachment.isBlendingEnabled = true
-            attachment.rgbBlendOperation = .add
-            attachment.alphaBlendOperation = .add
-            attachment.sourceRGBBlendFactor = .sourceAlpha
-            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            attachment.sourceAlphaBlendFactor = .one
-            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        }
-        return try device.makeRenderPipelineState(descriptor: descriptor)
-    }
-
-    private static func makeShaderLibrary(device: MTLDevice) throws -> MTLLibrary {
-        if let bundled = try? device.makeDefaultLibrary(bundle: .module) {
-            return bundled
-        }
-        if let url = Bundle.module.url(forResource: "EditorShaders", withExtension: "metal"),
-            let source = try? String(contentsOf: url, encoding: .utf8)
-        {
-            return try device.makeLibrary(source: source, options: nil)
-        }
-        return try device.makeLibrary(source: embeddedShaderSource, options: nil)
-    }
-
     private struct ViewportUniforms {
         var viewportSize: SIMD2<Float>
         var scrollOffset: SIMD2<Float>
     }
-
-    private static let embeddedShaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct ViewportUniforms {
-        float2 viewportSize;
-        float2 scrollOffset;
-    };
-
-    struct RectInstance {
-        float2 origin;
-        float2 size;
-        float4 color;
-        uint4 flags;
-    };
-
-    struct GlyphInstance {
-        float2 origin;
-        float2 size;
-        float2 uvMin;
-        float2 uvMax;
-        float4 color;
-        uint32_t isColorGlyph;
-        uint32_t atlasPage;
-        uint32_t flags;
-        uint32_t _padding2;
-    };
-
-    struct RectVertexOut {
-        float4 position [[position]];
-        float2 localPos;
-        float2 quadSize [[flat]];
-        float4 color;
-        uint4 flags [[flat]];
-    };
-
-    struct GlyphVertexOut {
-        float4 position [[position]];
-        float2 uv;
-        float4 color;
-        uint32_t isColorGlyph [[flat]];
-    };
-
-    constant float2 kQuadCorners[4] = {
-        float2(0.0, 0.0),
-        float2(1.0, 0.0),
-        float2(0.0, 1.0),
-        float2(1.0, 1.0),
-    };
-
-    static inline float4 pointToNDC(float2 point, float2 viewportSize) {
-        float2 safeSize = max(viewportSize, float2(1.0, 1.0));
-        float x = (point.x / safeSize.x) * 2.0 - 1.0;
-        float y = 1.0 - (point.y / safeSize.y) * 2.0;
-        return float4(x, y, 0.0, 1.0);
-    }
-
-    vertex RectVertexOut rect_vertex(
-        uint vertexID [[vertex_id]],
-        uint instanceID [[instance_id]],
-        constant RectInstance *instances [[buffer(0)]],
-        constant ViewportUniforms &uniforms [[buffer(1)]]
-    ) {
-        RectInstance instance = instances[instanceID];
-        float2 corner = kQuadCorners[vertexID];
-        float2 origin = instance.origin;
-        if (instance.flags.y != 0) {
-            origin.y -= uniforms.scrollOffset.y;
-        }
-        float2 point = origin + corner * instance.size;
-
-        RectVertexOut out;
-        out.position = pointToNDC(point, uniforms.viewportSize);
-        out.localPos = corner * instance.size;
-        out.quadSize = instance.size;
-        out.color = instance.color;
-        out.flags = instance.flags;
-        return out;
-    }
-
-    fragment float4 rect_fragment(RectVertexOut in [[stage_in]]) {
-        if (in.flags.x == 1) {
-            float midY = in.quadSize.y * 0.5;
-            float amplitude = max(0.5, in.quadSize.y * 0.3);
-            float waveY = midY + sin(in.localPos.x * 1.5707963) * amplitude;
-            float dist = abs(in.localPos.y - waveY);
-            float halfThickness = 0.55;
-            float aa = max(0.35, fwidth(in.localPos.y));
-            float alpha = 1.0 - smoothstep(halfThickness - aa * 0.5, halfThickness + aa * 0.5, dist);
-            return float4(in.color.rgb, in.color.a * alpha);
-        }
-        return in.color;
-    }
-
-    vertex GlyphVertexOut glyph_vertex(
-        uint vertexID [[vertex_id]],
-        uint instanceID [[instance_id]],
-        constant GlyphInstance *instances [[buffer(0)]],
-        constant ViewportUniforms &uniforms [[buffer(1)]]
-    ) {
-        GlyphInstance instance = instances[instanceID];
-        float2 corner = kQuadCorners[vertexID];
-        float2 origin = instance.origin;
-        if ((instance.flags & 1u) != 0u) {
-            origin.y -= uniforms.scrollOffset.y;
-        }
-        float2 point = origin + corner * instance.size;
-
-        GlyphVertexOut out;
-        out.position = pointToNDC(point, uniforms.viewportSize);
-        out.uv = mix(instance.uvMin, instance.uvMax, corner);
-        out.color = instance.color;
-        out.isColorGlyph = instance.isColorGlyph;
-        return out;
-    }
-
-    fragment float4 glyph_fragment(
-        GlyphVertexOut in [[stage_in]],
-        texture2d<float> atlasTexture [[texture(0)]]
-    ) {
-        constexpr sampler atlasSampler(
-            coord::normalized,
-            address::clamp_to_edge,
-            filter::linear
-        );
-        float4 texel = atlasTexture.sample(atlasSampler, in.uv);
-
-        if (in.isColorGlyph != 0) {
-            if (texel.a <= 0.0) {
-                return float4(0.0);
-            }
-            float3 unpremultiplied = texel.rgb / texel.a;
-            return float4(unpremultiplied, texel.a * in.color.a);
-        }
-
-        return float4(in.color.rgb, in.color.a * texel.a);
-    }
-    """
 }
