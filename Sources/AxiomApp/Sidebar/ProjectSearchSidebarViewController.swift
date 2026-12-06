@@ -60,7 +60,11 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     private var projectIndex: ProjectIndex?
     private var currentTheme: EditorTheme = .axiomDark
     private var fileGroups: [FileGroupItem] = []
-    private var currentReport: ProjectSearchReport?
+    private var currentReport: ProjectSearchReport? {
+        didSet { reportGeneration &+= 1 }
+    }
+    private var reportGeneration: UInt64 = 0
+    private var isPreparingReplacePreview = false
     private var searchErrorMessage: String?
     private var searchGeneration: UInt64 = 0
     private var debounceWorkItem: DispatchWorkItem?
@@ -323,18 +327,26 @@ public final class ProjectSearchSidebarViewController: NSViewController,
     }
 
     @objc private func replaceAllClicked(_ sender: Any?) {
-        presentReplacePreview()
+        Task { [weak self] in await self?.presentReplacePreview() }
     }
 
-    public func presentReplacePreview() {
+    public func presentReplacePreview() async {
         guard let report = currentReport,
-              report.totalMatchCount > 0
+              report.totalMatchCount > 0,
+              !isPreparingReplacePreview, activeReplacePreviewController == nil
         else {
             return
         }
 
+        isPreparingReplacePreview = true
+        defer { isPreparingReplacePreview = false }
         let replacement = replaceField.stringValue
-        let preview = ProjectSearcher.previewReplacements(in: report, replacement: replacement)
+        let generation = reportGeneration
+        let preview = await Task.detached(priority: .userInitiated) {
+            ProjectSearcher.previewReplacements(in: report, replacement: replacement)
+        }.value
+        guard reportGeneration == generation, replaceField.stringValue == replacement else { return }
+
         let previewController = ProjectReplacePreviewPanelController(
             preview: preview,
             theme: currentTheme,
