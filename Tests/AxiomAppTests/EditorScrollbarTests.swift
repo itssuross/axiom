@@ -1,5 +1,6 @@
 import AppKit
 import AxiomApp
+import AxiomCore
 import XCTest
 
 @MainActor
@@ -102,6 +103,41 @@ final class EditorScrollbarTests: XCTestCase {
 
         XCTAssertTrue(controller.document.undo())
         assertWidth(editor.viewport.visualColumn(in: longest, tabWidth: 8))
+    }
+
+    func testEditorPaneAndViewportReserveBottomClearanceAboveStatusBarAndHorizontalScroller() throws {
+        let workspace = WorkspaceController(config: .default)
+        let pane = EditorPaneViewController(paneID: workspace.activePaneID, workspace: workspace)
+        pane.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 780)
+        pane.view.layoutSubtreeIfNeeded()
+
+        let editorFrameInPane = pane.editorView.convert(pane.editorView.bounds, to: pane.view)
+        XCTAssertGreaterThanOrEqual(
+            editorFrameInPane.minY,
+            pane.statusBarView.frame.maxY + EditorPaneViewController.statusBarClearance - 0.5
+        )
+
+        let shortLines = (1...50).map { "line \($0)" }.joined(separator: "\n")
+        pane.editorView.controller.document = .init(text: shortLines)
+        pane.editorView.reloadFromController()
+        pane.editorView.layout()
+        XCTAssertEqual(pane.editorView.viewport.bottomPadding, pane.editorView.bottomContentInset, accuracy: 0.01)
+
+        let wideLine = String(repeating: "w", count: 300)
+        pane.editorView.controller.document = .init(text: shortLines + "\n" + wideLine)
+        pane.editorView.reloadFromController()
+        pane.editorView.layout()
+
+        let scrollerWidth = NSScroller.scrollerWidth(for: .small, scrollerStyle: .overlay)
+        XCTAssertGreaterThanOrEqual(
+            pane.editorView.viewport.bottomPadding,
+            pane.editorView.bottomContentInset + scrollerWidth - 0.5
+        )
+
+        let rope = pane.editorView.controller.document.rope
+        pane.editorView.reveal(point: TextPoint(line: rope.lineCount - 1, utf8Column: 0), in: rope)
+        let caretRect = pane.editorView.primaryCaretViewRect()
+        XCTAssertGreaterThanOrEqual(caretRect.minY, pane.editorView.bottomContentInset + scrollerWidth - 1.0)
     }
 
     private func mouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSWindow) throws -> NSEvent {
