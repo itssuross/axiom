@@ -183,6 +183,7 @@ public final class ProjectSearchSidebarViewController: NSViewController,
         scrollView.autohidesScrollers = true
         scrollView.documentView = outlineView
         container.addSubview(scrollView)
+        let cornerSafeArea = container.layoutGuide(for: .safeArea(cornerAdaptation: .both))
 
         NSLayoutConstraint.activate([
             controlsContainer.topAnchor.constraint(equalTo: container.topAnchor),
@@ -215,9 +216,9 @@ public final class ProjectSearchSidebarViewController: NSViewController,
             controlsSeparator.heightAnchor.constraint(equalToConstant: 1),
 
             scrollView.topAnchor.constraint(equalTo: controlsSeparator.bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: cornerSafeArea.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: rightBorder.leadingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: cornerSafeArea.bottomAnchor, constant: -4),
 
             rightBorder.topAnchor.constraint(equalTo: container.topAnchor),
             rightBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor),
