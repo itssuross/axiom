@@ -365,6 +365,20 @@ public final class WorkspaceController {
         onActiveTabChanged?()
     }
 
+    public func moveTab(from source: Int, to destination: Int, inPane paneID: UUID) {
+        guard let index = panes.firstIndex(where: { $0.id == paneID }),
+              source != destination,
+              panes[index].tabs.indices.contains(source),
+              panes[index].tabs.indices.contains(destination) else { return }
+        let active = panes[index].activeEditor
+        let tab = panes[index].tabs.remove(at: source)
+        panes[index].tabs.insert(tab, at: destination)
+        if let activeIndex = panes[index].tabs.firstIndex(where: { $0 === active }) {
+            panes[index].activeTabIndex = activeIndex
+        }
+        onWorkspaceChanged?()
+    }
+
     public func selectTab(atOneBasedIndex index: Int) {
         guard (1...9).contains(index) else { return }
         selectTab(at: index == 9 ? tabs.count - 1 : index - 1)
